@@ -1,5 +1,4 @@
-// CoreAudio AUHAL backend for Speaker. Based on examples/coreaudio/playback.cpp
-// and examples/rtp/uvgrtp_coreaudio_recv.cpp.
+// CoreAudio AUHAL backend for Speaker.
 
 #include "audio/Speaker.hpp"
 

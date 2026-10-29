@@ -1,5 +1,4 @@
-// PulseAudio threaded-mainloop backend for Mic. Based on
-// examples/pulseaudio/capture.cpp.
+// PulseAudio threaded-mainloop backend for Mic.
 
 #include "audio/Mic.hpp"
 #include "audio/PulseStream.hpp"

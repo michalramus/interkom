@@ -113,12 +113,6 @@ else()
     message(STATUS "interkom: needs an audio backend, skipping server and client")
 endif()
 
-option(INTERKOM_BUILD_EXAMPLES "Build backend examples" ON)
-
-if(INTERKOM_BUILD_EXAMPLES)
-    add_subdirectory(examples)
-endif()
-
 option(INTERKOM_BUILD_TESTS "Build tests" ON)
 
 if(INTERKOM_BUILD_TESTS)

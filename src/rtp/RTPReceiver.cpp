@@ -1,5 +1,3 @@
-// Based on examples/rtp/uvgrtp_recv.cpp.
-
 #include "rtp/RTPReceiver.hpp"
 
 #include <algorithm>

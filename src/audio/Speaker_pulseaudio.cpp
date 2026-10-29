@@ -1,5 +1,4 @@
-// PulseAudio threaded-mainloop backend for Speaker. Based on
-// examples/pulseaudio/playback.cpp.
+// PulseAudio threaded-mainloop backend for Speaker.
 
 #include "audio/PulseStream.hpp"
 #include "audio/Speaker.hpp"

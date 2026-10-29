@@ -1,5 +1,3 @@
-// Based on examples/rtp/uvgrtp_send.cpp, with the handoff from rtp.hpp.
-
 #include "rtp/RTPSender.hpp"
 
 #include "clock/ThreadPriority.hpp"

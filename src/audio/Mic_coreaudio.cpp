@@ -1,4 +1,4 @@
-// CoreAudio AUHAL backend for Mic. Based on examples/rtp/coreaudio_send.cpp.
+// CoreAudio AUHAL backend for Mic.
 
 #include "audio/CoreAudioDevice.hpp"
 #include "audio/Mic.hpp"
