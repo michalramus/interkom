@@ -1,0 +1,1 @@
+DO NOT MAKE ANY COMMITS BY YOURSELF except it is told to you. If commiting, split your changes into multiple commits if possible. Each commit should be a logical unit of work. Write clear and concise commit messages that explain the purpose of the commit.
