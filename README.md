@@ -12,8 +12,9 @@ cmake --build --preset debug
 
 uvgRTP (v4.0.1, without Crypto++) is fetched and built by CMake on the first
 configure; an installed copy found by `find_package(uvgrtp)` is used instead.
-`interkom_server` and `interkom_client` are only built when an audio backend
-(CoreAudio on macOS, PulseAudio elsewhere) is found.
+`interkom_server` needs no audio device and is always built; `interkom_client`
+is only built when an audio backend (CoreAudio on macOS, PulseAudio elsewhere)
+is found.
 
 ## Running
 

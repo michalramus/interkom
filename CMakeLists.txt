@@ -102,16 +102,18 @@ else()
     message(STATUS "interkom: uvgRTP not found, skipping RTP")
 endif()
 
-# The two programs need both the network and the audio side.
+# The server only mixes and needs no audio device; the client does.
+set(INTERKOM_PROGRAMS server)
 if(INTERKOM_AUDIO)
-    foreach(program server client)
-        add_executable(interkom_${program} src/${program}_main.cpp)
-        target_link_libraries(interkom_${program} PRIVATE interkom_core)
-        target_compile_options(interkom_${program} PRIVATE ${INTERKOM_WARNINGS})
-    endforeach()
+    list(APPEND INTERKOM_PROGRAMS client)
 else()
-    message(STATUS "interkom: needs an audio backend, skipping server and client")
+    message(STATUS "interkom: needs an audio backend, skipping client")
 endif()
+foreach(program ${INTERKOM_PROGRAMS})
+    add_executable(interkom_${program} src/${program}_main.cpp)
+    target_link_libraries(interkom_${program} PRIVATE interkom_core)
+    target_compile_options(interkom_${program} PRIVATE ${INTERKOM_WARNINGS})
+endforeach()
 
 option(INTERKOM_BUILD_TESTS "Build tests" ON)
 
