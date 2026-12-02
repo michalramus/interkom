@@ -19,7 +19,7 @@ is found.
 ## Running
 
 ```sh
-interkom_server <ip:recv:send>...                       # 1 to 32 clients
+interkom_server <ip:recv:send>...                       # 1 to 128 clients
 interkom_client <server-ip> <receive-port> <send-port>
 ```
 
@@ -36,6 +36,303 @@ Two clients on loopback:
 ./build/debug/interkom_client 127.0.0.1 5010 5008
 ```
 
-Both print jitter buffer counters once a second; ctrl-c stops them. Audio and
-jitter settings stay `constexpr` at the top of `src/server_main.cpp` and
-`src/client_main.cpp`.
+Both print one jitter buffer stats line per `statsInterval` (see
+[Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
+stops them. Settings are runtime structs, but the mains only build the
+defaults (`const ClientConfig config;`): there are no flags or files, change
+the defaults in source. Each main validates the config at startup (`validate()`,
+prints `config: <error>` and exits on a bad value) and passes the parts to the
+components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
+stay compile-time. See [Configuration](#configuration).
+
+## PipeWire (Linux)
+
+interkom asks for one chunk per period (`node.latency`). PipeWire's pulse layer
+clamps periods to at least 128/48000 (2.667 ms) by default, so with 2.5 ms
+chunks callbacks come in bursts and the jitter buffer needs one chunk more. The
+client prints a yellow warning when that happens.
+
+Two files fix it:
+
+- `scripts/pipewire/interkom.conf` (pulse layer): lowers the minimum period to
+  120/48000, so interkom's request for 2.5 ms gets through.
+- `scripts/pipewire/interkom-quantum.conf` (PipeWire daemon): turns off
+  rounding the graph period down to a power of two. Without it the card runs
+  at 64/48000 (1.333 ms, twice the wakeups); interkom still gets 2.5 ms, the
+  rest of the system pays.
+
+Install (restarts all audio):
+
+```sh
+mkdir -p ~/.config/pipewire/pipewire-pulse.conf.d ~/.config/pipewire/pipewire.conf.d
+cp scripts/pipewire/interkom.conf ~/.config/pipewire/pipewire-pulse.conf.d/
+cp scripts/pipewire/interkom-quantum.conf ~/.config/pipewire/pipewire.conf.d/
+systemctl --user restart pipewire pipewire-pulse wireplumber
+```
+
+Check: run the client. The `speaker:` and `mic:` lines should show 2.5 ms and
+no warning; `pw-top` shows QUANT 120 while interkom runs.
+
+Other apps: the files only lower the minimum and allow non-power-of-two
+periods, so other apps keep what they request. But while interkom runs the
+whole card runs at its period (more wakeups, less headroom). Start interkom
+before e.g. an OBS stream rather than during it.
+
+Undo: remove both files and restart `pipewire`, `pipewire-pulse` and `wireplumber`.
+
+## Real-time priority (Linux)
+
+The RTP sender and the server mixing threads ask for `SCHED_FIFO`. Without an
+`rtprio` limit Linux refuses, they run at normal priority, and scheduling
+delays add jitter (packets in bursts, deeper jitter buffer). The app prints a
+yellow warning when that happens.
+
+Fix:
+
+```sh
+echo "$USER - rtprio 95" | sudo tee /etc/security/limits.d/99-interkom.conf
+```
+
+Then log in again (new session). Check: `ulimit -r` prints 95.
+
+Safety: interkom uses priorities near the minimum, below PipeWire's own
+real-time threads.
+
+Undo: remove the file and log in again.
+
+macOS: nothing to do (uses a QoS class).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/jitter/` | `JitterBuffer` (heap store, grow/shrink, drift regulator), `Playout` (repeat/skip) |
+| `src/Mixer.*`, `src/Subtractor.*`, `src/Input.*` | the `Input` pull graph: mixer, mix-minus |
+| `src/rtp/` | uvgRTP sender/receiver |
+| `src/audio/` | `AudioConfig`/`DeviceConfig`, CoreAudio and PulseAudio backends |
+| `src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
+| `src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
+| `docs/mix-tree/` | plan for a mixer/subtractor tree and for audio quality (Polish, not implemented) |
+
+Audio is mono L16 on the wire and at the devices, int32 inside (`Converters.hpp`
+saturates, never wraps). One RTP packet is one chunk of `framesPerChunk`
+samples (40 at 16 kHz = 2.5 ms); one `pull()` yields exactly one chunk.
+
+## Jitter buffer
+
+`JitterBuffer` turns packets that arrive whenever the network delivers them
+into exactly one chunk per `pull()`, on time, forever. `add()` runs on the RTP
+receive thread and only copies into a lock-free SPSC inbox; `pull()` runs on
+the consumer (the speaker callback, or the server's mixing thread), never waits
+and never allocates. One stream (one SSRC) per buffer. Terms: **D** is the
+queued depth in samples, **T** the target depth in chunks, **f** =
+`framesPerChunk`, a **pull** is one chunk of wall time, a **slot** is the
+timeline interval of one chunk.
+
+### Timeline and playout
+
+- Packets wait in a min-heap on the timestamp (wrap-aware: 32-bit RTP
+  timestamps are compared by signed distance). A full store drops the new
+  packet (`dropped`). Duplicates (queued, or a slot already played with real
+  audio, `kHistory` = 64 slots back) are ignored.
+- The cursor is sample-granular, not chunk-granular. A normal pull consumes `f`
+  samples from the cursor and plays `f`. To change D by one sample it consumes
+  `f - 1` (one sample repeated, D + 1) or `f + 1` (one sample skipped, D - 1).
+  That is the only lever: no resampling, no bulk drops.
+- `Playout::assemble` puts the repeat or skip where the signal changes slowest:
+  the first pair `(i, i+1)` with the smallest `|in[i+1] - in[i]|` (not the
+  smallest amplitude: a sine changes slowest at its peaks).
+- No PLC. A slot with no complete packet plays silence (counted as `concealed`;
+  the name is historical, nothing is concealed). A slot is real only if every
+  sample of it came from its own packet.
+- D = the run of queued chunks that starts at the cursor's slot and has no hole,
+  times `f`, minus the samples the cursor already played of its own chunk
+  (0 when the cursor's own slot is missing). Packets behind the cursor are thrown
+  away. A packet that arrives after its slot started is **late**: discarded
+  (or, for the partly played current slot, still played) and counted.
+
+### Policy: levels
+
+T is one of `depthLevelsChunks`; it only moves to a neighbouring level.
+
+- **Grow.** More than `growLateEvents` late events within one tumbling window
+  of `growWindowMs` raise the level. Consecutive late slots are one event, so a
+  single spike that delays a whole run of packets does not grow alone. A run
+  counts as `1 + floor((length - 1) / growLateRunChunks)` events, so lasting
+  starvation (every slot late) still grows. The buffer then inserts
+  `ceil((T * f - D) / f)` pulls of silence: the cursor waits while packets keep
+  arriving, so D reaches the new T at once. That silence is not a loss.
+- **Shrink.** The smallest D seen over a window of `shrinkHoldMs` (minD) must
+  satisfy `minD >= (T - Tlow + shrinkMarginChunks) * f`, where Tlow is the level
+  below, and at most `shrinkAllowedLost` slots were lost (played without their
+  own packet) in the window. If so, the level drops. minD counts queued chunks
+  across holes; a dip of the contiguous D behind a hole counts only if that
+  slot then played real audio (reordering), not if its packet was lost. The window restarts at its end
+  and on every level change.
+- No pumping by design: right after a grow minD is about T minus the jitter, so
+  a shrink is refused until the jitter really went away.
+- Level changes also restart the late counter. Idle or a new stream returns to
+  `startLevel`.
+
+### Drift regulator
+
+`est` is an exponential average of D (time constant `depthSmoothingPulls`).
+With `err = est - T * f`, while `|err| > adjustDeadbandSamples` the pull
+consumes `f + 1` (skip, `err > 0`) or `f - 1` (repeat, `err < 0`), at most once
+per `adjustEveryPulls` pulls, and `est` moves by one sample for each. Nothing
+happens while D is 0. The same mechanism brings D down after a shrink and
+absorbs sender clock drift: at the defaults it corrects up to 1 / (2 * f) =
+12 500 ppm. `est` is set to D after silence insertion and at start.
+
+### Restart and anchoring
+
+- A packet further than `resyncChunks` from the stream (the cursor once
+  running, the newest packet while anchoring) means the sender restarted or
+  jumped: the old stream is given up (store and policy reset, level back to
+  `startLevel`). `resyncChunks` slots missing in a row mean the sender stopped:
+  also a restart (idle).
+- Anchoring: whatever piled up before the first pull is not jitter. The cursor
+  starts at `newest - T * f` and anything older is flushed, so a slow start
+  costs no latency.
+
+## Configuration
+
+All fields have defaults (pinned by `defaultsKeepToday` in
+`tests/config_test.cpp`). Chunks are `framesPerChunk` samples (2.5 ms at the
+defaults), "pulls" are chunks of wall time (2.5 ms). Limits are enforced by
+`validate()`; the first problem is returned as a string.
+
+### AudioConfig (`src/audio/AudioConfig.hpp`)
+
+| Field | Default | Unit | Meaning |
+|---|---|---|---|
+| `sampleRate` | 16000 | Hz | both ends must agree; 1..192000 |
+| `framesPerChunk` | 40 | samples | one RTP packet / one pull; 1..`kMaxFrames` (960); must match the sender's |
+
+### DeviceConfig (client only)
+
+| Field | Default | Unit | Meaning |
+|---|---|---|---|
+| `playoutChunks` | 2 | chunks | PulseAudio speaker `tlength`; 1..64 |
+| `minreqChunks` | 1 | chunks | PulseAudio speaker `minreq`; 1..64, <= `playoutChunks` |
+| `captureChunks` | 1 | chunks | PulseAudio mic `fragsize`; 1..64 |
+| `maxFramesPerSlice` | 4096 | device frames | CoreAudio; 1..16384, >= `framesPerChunk` (checked in `ClientConfig`) |
+
+### ClientConfig / ServerConfig
+
+`ClientConfig` = `audio`, `device`, `jitter` + the fields below; `ServerConfig`
+the same without `device`. One `JitterConfig` per server client.
+
+| Field | Default | Unit | Meaning |
+|---|---|---|---|
+| `bindAddress` | `0.0.0.0` | address | local address RTP receives on; not empty |
+| `statsInterval` | 1 | s | period of the stats print; > 0 |
+| `rtPriorityOffset` | 10 | priority | added to the base real-time priority of the RTP and mixing threads; 0..98 |
+
+### JitterConfig (`src/jitter/JitterBuffer.hpp`)
+
+Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
+
+| Field | Default | Unit | Meaning / limit |
+|---|---|---|---|
+| `depthLevelsChunks` | {2, 3, 4, 10, 40} | chunks | allowed T (5..100 ms); strictly increasing, 1..16 levels, each >= 1, top <= `storeChunks` |
+| `startLevel` | 2 | index | level at start and after every restart (T = 4, 10 ms); < number of levels |
+| `inboxChunks` | 256 | chunks | `add()` to `pull()` handoff (640 ms); 1..4096 |
+| `storeChunks` | 256 | chunks | packets waiting for their slot (640 ms); 1..4096 |
+| `resyncChunks` | 200 | chunks | further off = new stream; that many slots missing in a row = stopped (500 ms); > top level |
+| `growLateEvents` | 3 | events | more late events than this in one window raise the level; a run of consecutive late slots is one event; 1..65535 |
+| `growLateRunChunks` | 20 | slots | a run of consecutive late slots counts as one more event per this many slots; 1..65535 |
+| `growWindowMs` | 1000 | ms | the window of the late events; 1..60000 |
+| `shrinkHoldMs` | 5000 | ms | how long D must keep its spare before the level drops; 1..600000 |
+| `shrinkMarginChunks` | 1 | chunks | spare chunks that must remain above the observed worst dip of D after shrinking; <= top level |
+| `shrinkAllowedLost` | 2 | slots | a shrink is refused when more slots were lost in the window; 0..65535; **a value to tune from measurements** |
+| `depthSmoothingPulls` | 400 | pulls | time constant of the depth average (1 s); 1..65535 |
+| `adjustDeadbandSamples` | 20 | samples | no correction while `est` is this close to T; < `framesPerChunk` (cross-check) |
+| `adjustEveryPulls` | 2 | pulls | at most one skip or repeat per this many pulls; 1..65535 |
+
+Cross-checks run only by `validate(ClientConfig)` and `validate(ServerConfig)`:
+
+- `resyncFits`: `resyncChunks * framesPerChunk` fits int32.
+- `bandsFit`: `adjustDeadbandSamples < framesPerChunk`, so a one-chunk change
+  of T is always acted on.
+
+Plus, for the client, `maxFramesPerSlice >= framesPerChunk`.
+
+## Stats line
+
+`JitterBuffer::Stats`, printed by `operator<<` once per `statsInterval`:
+
+    rx N, late N, concealed N, dropped N, grows N, shrinks N, depth N, smoothed N, target N, repeats N, skips N, inserted N, minDepth N, lost N, lateRun N
+
+| Field | Meaning |
+|---|---|
+| `rx` | packets received (taken from the inbox) |
+| `late` | packets that arrived after their slot started (cumulative; slots, not events) |
+| `concealed` | slots not played wholly from their packet, all or part silence (losses, cumulative; no PLC) |
+| `dropped` | packets lost to a full inbox or store (cumulative) |
+| `grows` / `shrinks` | times the level went up / down |
+| `depth` | packets queued in the store after the last pull, chunks |
+| `smoothed` | smoothed D (est), samples; compare with `target * framesPerChunk` |
+| `target` | T, chunks; the start level's T while idle |
+| `repeats` / `skips` | single-sample corrections: one sample played twice (D + 1) / skipped (D - 1) |
+| `inserted` | pulls of silence inserted after a grow (not losses) |
+| `minDepth` | TEMP: smallest D of the last finished shrink window, samples |
+| `lost` | TEMP: lost slots in the last finished shrink window |
+| `lateRun` | TEMP: longest run of consecutive late slots in the last finished grow window |
+
+When the stream is idle or has just restarted, depth and smoothed are 0 and
+target is the start level's T.
+
+## Mixer
+
+`Mixer` (`src/Mixer.hpp`) is an `Input` that sums its inputs into one chunk,
+each times an integer weight: `sum(weight * x)`, accumulated in int64 and
+saturated (never wrapped) to int32; clipping to int16 happens on the way out.
+Mixers nest. Mix-minus is one `Mixer` of everyone plus a `Subtractor` per
+listener that takes the listener's own input back out of the sum, exactly. The
+server publishes every client's jitter buffer with weight 1.
+
+- **Layout.** The list of `Entry {input, weight}` being mixed. An input appears
+  at most once, weight is `1..kMaxWeight` (255), at most `kMaxInputs` (128)
+  inputs. The layout changes as a whole by publishing a new one; all inputs
+  must have the mixer's `frames()`, and a mixer cannot contain itself.
+- **Threads.** One control thread calls everything public; the thread that
+  pulls the mixer (real time) runs `produce()` and never allocates, frees,
+  locks or waits.
+- **Published layout pool.** The mixer owns a fixed pool of `kLayouts` = 3
+  layout vectors, each reserved to `kMaxInputs`, so a layout change allocates
+  nothing. `publish()` / `setWeight()` copy into a free vector, give it the
+  next version and expose it through one atomic pointer; each `produce()` loads
+  that pointer at the start of its tick and afterwards stores the version it
+  used.
+- **API (control thread).**
+  - `publish(layout)`: publish a copy as the next version. False, nothing
+    changed, if the layout has a null input, a duplicate, weight 0, more than
+    `kMaxInputs` entries, an input with other `frames()` or the mixer itself, or
+    if no pool vector is free.
+  - `setWeight(input, weight)`: publish the latest layout with that weight
+    changed; 0 removes the input. False on the same grounds (null, absent with
+    weight 0, new with the mixer full, no free vector, itself, other frames);
+    true without publishing if unchanged.
+  - `weight(input)`: weight in the latest published layout (0 if absent),
+    whether or not the real-time side mixes with it yet.
+  - `synced()`: the real-time side has mixed with the latest published layout,
+    so the mix is exactly what `weight()` says.
+  - `version()` / `seenVersion()`: version of the latest published layout / of
+    the one the real-time side last mixed with (`seenVersion() <= version()`,
+    both only grow).
+- **"No free vector" is transient.** A vector is free once `seenVersion()` is
+  newer than its version; with 3 vectors, two changes can be pending between
+  ticks and a third fails until the next tick. Retry after `synced()`.
+- **Lifetime rule.** Inputs are not owned. An input left out of the layout
+  published as version v may be destroyed (on the control thread) once
+  `seenVersion() >= v`, provided nothing else pulls it. The mixer itself is
+  destroyed once nothing pulls it any more (for instance its parent's layout
+  without it has been seen). A mixer nobody pulls never advances
+  `seenVersion()`, so do not wait on it: once it is no longer pulled, its inputs
+  may be destroyed with it without `seenVersion()` reaching `version()`.
+
+The tree design (many mixers and subtractors for group talk, fewer operations
+per sample) is a plan, not implemented: see
+[docs/mix-tree/README.md](docs/mix-tree/README.md) (Polish); the audio-quality
+plan is its section 11.

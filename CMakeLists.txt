@@ -23,16 +23,13 @@ set(INTERKOM_WARNINGS
 
 # Components. The audio backend is picked by platform; RTP needs uvgRTP.
 add_library(interkom_core STATIC
-    src/buffer/source/CommunicateBuffer.cpp
-    src/buffer/jitter/DepthPolicy.cpp
-    src/buffer/jitter/HeapStore.cpp
-    src/buffer/Input.cpp
-    src/buffer/mix/Mixer.cpp
-    src/buffer/jitter/RepeatFadePlc.cpp
-    src/buffer/mix/Subtractor.cpp
-    src/clock/DeviceClock.cpp
-    src/clock/ThreadPriority.cpp
-    src/clock/TimerClock.cpp
+    src/Config.cpp
+    src/jitter/JitterBuffer.cpp
+    src/Input.cpp
+    src/Mixer.cpp
+    src/jitter/Playout.cpp
+    src/Subtractor.cpp
+    src/ThreadPriority.cpp
 )
 target_include_directories(interkom_core PUBLIC src)
 find_package(Threads REQUIRED)
@@ -47,9 +44,7 @@ endif()
 set(INTERKOM_AUDIO ON)
 if(APPLE)
     target_sources(interkom_core PRIVATE
-        src/audio/CoreAudioDevice.cpp
-        src/audio/Mic_coreaudio.cpp
-        src/audio/Speaker_coreaudio.cpp
+        src/audio/coreaudio.cpp
     )
     target_link_libraries(interkom_core PUBLIC
         "-framework AudioToolbox"
@@ -59,9 +54,7 @@ if(APPLE)
     )
 elseif(TARGET PkgConfig::PULSE)
     target_sources(interkom_core PRIVATE
-        src/audio/PulseStream.cpp
-        src/audio/Mic_pulseaudio.cpp
-        src/audio/Speaker_pulseaudio.cpp
+        src/audio/pulseaudio.cpp
     )
     target_link_libraries(interkom_core PUBLIC PkgConfig::PULSE)
 else()
@@ -90,17 +83,16 @@ if(NOT TARGET uvgrtp::uvgrtp)
     # warnings are not ours to fix.
     add_library(uvgrtp::uvgrtp ALIAS uvgrtp)
     target_compile_options(uvgrtp PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-w>)
+    # session.cc uses std::find_if without <algorithm>; GCC 14+ no longer pulls it in.
+    target_compile_options(uvgrtp PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-include algorithm>)
 endif()
 
-if(TARGET uvgrtp::uvgrtp)
-    target_sources(interkom_core PRIVATE
-        src/rtp/RTPSender.cpp
-        src/rtp/RTPReceiver.cpp
-    )
-    target_link_libraries(interkom_core PUBLIC uvgrtp::uvgrtp)
-else()
-    message(STATUS "interkom: uvgRTP not found, skipping RTP")
-endif()
+target_sources(interkom_core PRIVATE
+    src/rtp/RTPStream.cpp
+    src/rtp/RTPSender.cpp
+    src/rtp/RTPReceiver.cpp
+)
+target_link_libraries(interkom_core PUBLIC uvgrtp::uvgrtp)
 
 # The server only mixes and needs no audio device; the client does.
 set(INTERKOM_PROGRAMS server)
@@ -120,7 +112,7 @@ option(INTERKOM_BUILD_TESTS "Build tests" ON)
 if(INTERKOM_BUILD_TESTS)
     enable_testing()
     add_executable(jitter_buffer_test tests/jitter_buffer_test.cpp)
-    target_link_libraries(jitter_buffer_test PRIVATE interkom_core)
+    target_link_libraries(jitter_buffer_test PRIVATE interkom_core Threads::Threads) # concurrentAddAndPull
     target_compile_options(jitter_buffer_test PRIVATE ${INTERKOM_WARNINGS})
     add_test(NAME jitter_buffer COMMAND jitter_buffer_test)
 
@@ -128,4 +120,14 @@ if(INTERKOM_BUILD_TESTS)
     target_link_libraries(buffer_test PRIVATE interkom_core)
     target_compile_options(buffer_test PRIVATE ${INTERKOM_WARNINGS})
     add_test(NAME buffer COMMAND buffer_test)
+
+    add_executable(config_test tests/config_test.cpp)
+    target_link_libraries(config_test PRIVATE interkom_core)
+    target_compile_options(config_test PRIVATE ${INTERKOM_WARNINGS})
+    add_test(NAME config COMMAND config_test)
+
+    add_executable(playout_test tests/playout_test.cpp)
+    target_link_libraries(playout_test PRIVATE interkom_core)
+    target_compile_options(playout_test PRIVATE ${INTERKOM_WARNINGS})
+    add_test(NAME playout COMMAND playout_test)
 endif()
