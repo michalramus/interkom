@@ -1,449 +1,585 @@
 // Jitter buffer behaviour, driven one pull at a time. Chunks are 4 frames so
 // the arithmetic stays readable; packet n carries the value (n + 1) * 100.
+// A buffer with depth T plays packet n at pull n + T when packets arrive one per pull.
 
-#include "buffer/jitter/JitterBuffer.hpp"
+#include "audio/AudioConfig.hpp"
 #include "check.hpp"
+#include "Input.hpp"
+#include "jitter/JitterBuffer.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <thread>
+#include <vector>
+
+// Friend of JitterBuffer: pins consumeSamples_, which the regulator then leaves alone.
+struct JitterBufferTestAccess {
+    static void setConsume(JitterBuffer& jb, std::uint16_t samples) {
+        jb.consumePinned_ = true;
+        jb.setConsume(samples);
+    }
+    static std::uint32_t getDepthSamples(JitterBuffer& jb) {
+        return jb.getDepthSamples();
+    }
+    static std::uint32_t getSlot(const JitterBuffer& jb) {
+        return jb.getSlotTimestamp();
+    }
+    static std::uint16_t getOffset(const JitterBuffer& jb) {
+        return jb.cursorOffset_;
+    }
+};
 
 namespace {
 
-constexpr std::size_t kFrames = 4;
+constexpr std::uint16_t kFrames = 4;
+const AudioConfig kAudio{.framesPerChunk = kFrames}; // 16 kHz: one pull is 0.25 ms
 
-using Static = JitterBuffer<HeapStore, RepeatFadePlc, StaticDepth>;
-using Adaptive = JitterBuffer<HeapStore, RepeatFadePlc, AdaptiveDepth>;
-using Samples = std::array<std::int16_t, kFrames>;
+using Samples = std::array<std::int32_t, kFrames>; // what pull() plays
 
-JitterConfig config(std::size_t depth) {
+constexpr std::int32_t getValue(std::uint32_t n) {
+    return static_cast<std::int32_t>((n + 1) * 100);
+}
+
+constexpr Samples getChunkOf(std::int32_t value) {
+    return {value, value, value, value};
+}
+
+constexpr Samples kSilence{};
+
+// Small windows: grow 100 ms (400 pulls), shrink 200 ms (800 pulls), smoothing 400 pulls.
+// The deadband is under the 4-sample chunk.
+JitterConfig makeConfig(std::vector<std::uint32_t> levels = {4}, std::uint32_t startLevel = 0) {
     JitterConfig c;
-    c.framesPerChunk = kFrames;
-    c.depthChunks = depth;
-    c.minChunks = 1;
-    c.maxChunks = 8;
+    c.depthLevelsChunks = std::move(levels);
+    c.startLevel = startLevel;
     c.inboxChunks = 16;
     c.storeChunks = 16;
-    c.latenessWindow = 10;
-    c.shrinkWindow = 10;
+    c.resyncChunks = 20;
+    c.growLateEvents = 3;
+    c.growLateRunChunks = 20;
+    c.shrinkAllowedLost = 2;
+    c.shrinkMarginChunks = 2;
+    c.growWindowMs = 100;
+    c.shrinkHoldMs = 200;
+    c.depthSmoothingPulls = 400;
+    c.adjustDeadbandSamples = 2;
     return c;
 }
 
-std::int16_t value(int packet) {
-    return static_cast<std::int16_t>((packet + 1) * 100);
-}
+// A buffer, the packets sent to it and the tick count.
+struct Rig {
+    explicit Rig(const JitterConfig& config, std::uint32_t baseTimestamp = 0) : jb(kAudio, config), base(baseTimestamp) {}
 
-template <class Buffer>
-void add(Buffer& jb, std::uint32_t base, int packet) {
-    Samples samples;
-    samples.fill(value(packet));
-    jb.add(base + static_cast<std::uint32_t>(packet * static_cast<int>(kFrames)), samples.data(),
-           kFrames);
-}
-
-// Every call is a new tick.
-Samples pull(Input& jb) {
-    static std::uint64_t tick = 0;
-    Samples out{};
-    std::copy_n(jb.pull(tick++), kFrames, out.begin());
-    return out;
-}
-
-// Depth 2: pull i plays packet i - 2.
-void inOrder(std::uint32_t base) {
-    Static jb{config(2)};
-    for (int i = 0; i < 20; ++i) {
-        add(jb, base, i);
-        const Samples out = pull(jb);
-        CHECK(out[0] == (i >= 2 ? value(i - 2) : 0));
+    void send(std::uint32_t n) {
+        std::array<std::int16_t, kFrames> data{};
+        data.fill(static_cast<std::int16_t>(getValue(n)));
+        jb.add(base + n * kFrames, data.data(), kFrames);
     }
-    const auto stats = jb.stats();
-    CHECK(stats.received == 20 && stats.concealed == 0 && stats.late == 0);
-    CHECK(stats.depth == 2);
-}
 
-void reorder(std::uint32_t base) {
-    Static jb{config(2)};
-    for (int i = 0; i < 21; ++i) {
-        // 0, 2, 1, 3, 5, 4, ...: every third pair swapped.
-        const int packet = (i % 3 == 1) ? i + 1 : (i % 3 == 2) ? i - 1 : i;
-        add(jb, base, packet);
-        const Samples out = pull(jb);
-        CHECK(out[0] == (i >= 2 ? value(i - 2) : 0));
+    Samples pull() {
+        const std::int32_t* out = jb.pull(tick++);
+        Samples samples{};
+        std::copy_n(out, kFrames, samples.begin());
+        return samples;
     }
-    CHECK(jb.stats().concealed == 0);
+
+    JitterBuffer jb;
+    std::uint32_t base;
+    std::uint64_t tick = 0;
+};
+
+// One packet per pull, sent just before it: packet n plays at pull n + T.
+void playInOrder(Rig& rig, std::uint32_t from, std::uint32_t to) {
+    for (std::uint32_t n = from; n < to; ++n) {
+        rig.send(n);
+        rig.pull();
+    }
 }
 
-void lossIsConcealed() {
-    Static jb{config(2)};
-    for (int i = 0; i < 10; ++i) {
-        if (i != 5) {
-            add(jb, 0, i);
+void inOrder() {
+    Rig rig{makeConfig()};
+    for (std::uint32_t k = 0; k < 20; ++k) {
+        rig.send(k);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(k - 4))));
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.received == 20 && stats.late == 0 && stats.concealed == 0 && stats.dropped == 0);
+    CHECK(stats.depth == 4 && stats.targetDepthChunks == 4);
+    CHECK(stats.repeats == 0 && stats.skips == 0);
+}
+
+void reordered() {
+    Rig rig{makeConfig()};
+    // 0, 1, 3, 2, 4, 5, ...
+    const std::uint32_t order[] = {0, 1, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11};
+    std::uint32_t k = 0;
+    for (const std::uint32_t n : order) {
+        rig.send(n);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(k - 4))));
+        ++k;
+    }
+    CHECK(rig.jb.getStats().late == 0 && rig.jb.getStats().concealed == 0);
+}
+
+void lossPlaysSilence() {
+    Rig rig{makeConfig()};
+    for (std::uint32_t k = 0; k < 20; ++k) {
+        if (k != 6) {
+            rig.send(k); // packet 6 is lost
         }
-        const Samples out = pull(jb);
-        if (i == 7) {
-            // Packet 4 repeated, fading.
-            CHECK(out[0] == value(4));
-            CHECK(out[kFrames - 1] < value(4) && out[kFrames - 1] > 0);
-        } else if (i >= 2) {
-            CHECK(out[0] == value(i - 2));
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 || k == 10 ? kSilence : getChunkOf(getValue(k - 4))));
+    }
+    CHECK(rig.jb.getStats().concealed == 1);
+    CHECK(rig.jb.getStats().late == 0);
+}
+
+void lateIsDiscardedAndCounted() {
+    Rig rig{makeConfig()};
+    for (std::uint32_t k = 0; k < 20; ++k) {
+        if (k != 6) {
+            rig.send(k);
         }
-    }
-    CHECK(jb.stats().concealed == 1);
-}
-
-// Depth 1: pull i plays packet i - 1. Packet 5 shows up two pulls late, after
-// its slot was concealed.
-// minChunks 0: nothing holds, so the slot really is concealed and the late
-// packet is what moves the depth.
-template <class Buffer>
-auto lateOnce(std::array<std::int16_t, 12>& played) {
-    JitterConfig c = config(1);
-    c.minChunks = 0;
-    Buffer jb{c};
-    for (int i = 0; i < 12; ++i) {
-        if (i == 7) {
-            add(jb, 0, 5);
+        if (k == 11) {
+            rig.send(6); // after its slot played at pull 10
         }
-        if (i != 5) {
-            add(jb, 0, i);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 || k == 10 ? kSilence : getChunkOf(getValue(k - 4))));
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.late == 1 && stats.concealed == 1);
+}
+
+void duplicatesAreIgnored() {
+    Rig rig{makeConfig()};
+    for (std::uint32_t k = 0; k < 20; ++k) {
+        rig.send(k);
+        if (k == 5) {
+            rig.send(5); // still queued
         }
-        played[static_cast<std::size_t>(i)] = pull(jb)[0];
-    }
-    return jb.stats();
-}
-
-void lateIsDiscardedByStatic() {
-    std::array<std::int16_t, 12> played{};
-    const auto stats = lateOnce<Static>(played);
-    CHECK(stats.late == 1 && stats.grows == 0 && stats.concealed == 1);
-    CHECK(played[7] == value(6)); // slot moved on without it
-}
-
-void lateRewindsAdaptive() {
-    std::array<std::int16_t, 12> played{};
-    const auto stats = lateOnce<Adaptive>(played);
-    CHECK(stats.late == 0 && stats.grows == 1 && stats.concealed == 1);
-    // Pull 6 concealed packet 5's slot; pull 7 rewinds and plays it, and from
-    // there on everything is one chunk later.
-    CHECK(played[6] == value(4));
-    for (std::size_t i = 7; i < played.size(); ++i) {
-        CHECK(played[i] == value(static_cast<int>(i) - 2));
-    }
-    CHECK(stats.depth == 2);
-}
-
-void shrinksToMinimum() {
-    Adaptive jb{config(4)};
-    std::int16_t last = 0;
-    for (int i = 0; i < 100; ++i) {
-        add(jb, 0, i);
-        const std::int16_t now = pull(jb)[0];
-        CHECK(now == 0 || now > last); // drops skip ahead, never repeat
-        last = now == 0 ? last : now;
-    }
-    const auto stats = jb.stats();
-    CHECK(stats.shrinks == 3 && stats.depth == 1 && stats.concealed == 0);
-}
-
-void duplicates() {
-    Static jb{config(2)};
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, i);
-        if (i == 3) {
-            add(jb, 0, 3); // still queued
+        if (k == 9) {
+            rig.send(2); // already played
         }
-        if (i == 6) {
-            add(jb, 0, 1); // played at pull 3
-        }
-        const Samples out = pull(jb);
-        CHECK(out[0] == (i >= 2 ? value(i - 2) : 0));
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(k - 4))));
     }
-    const auto stats = jb.stats();
-    CHECK(stats.duplicates == 2 && stats.late == 0 && stats.concealed == 0);
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.received == 22 && stats.late == 0 && stats.concealed == 0 && stats.depth == 4);
 }
 
-void resync() {
-    Static jb{config(2)};
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, i);
-        pull(jb);
+void farPacketRestartsTheStream() {
+    Rig rig{makeConfig()};
+    playInOrder(rig, 0, 10);
+    // 100 chunks away is beyond resyncChunks (20): a new stream, anchored at T behind it.
+    for (std::uint32_t k = 0; k < 8; ++k) {
+        rig.send(100 + k);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(100 + k - 4))));
     }
-    // Sender restarted with a new random timestamp.
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 1'000'000, i);
-        const Samples out = pull(jb);
-        if (i >= 2) {
-            CHECK(out[0] == value(i - 2));
-        }
-    }
-    CHECK(jb.stats().resyncs == 1);
+    CHECK(rig.jb.getStats().concealed == 0);
 }
 
-// The consumer starts late: ten packets wait before the first pull. Playout
-// anchors on the newest, so the backlog costs no latency.
-template <class Buffer>
-void startupBacklog() {
-    JitterConfig c = config(2);
-    c.shrinkWindow = 100; // keep the depth still while this looks at it
-    Buffer jb{c};
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, i);
+void idleSenderRestarts() {
+    Rig rig{makeConfig()};
+    playInOrder(rig, 0, 10);
+    // Nothing more arrives: resyncChunks (20) concealed slots in a row, then idle.
+    for (std::uint32_t k = 0; k < 80; ++k) {
+        rig.pull();
     }
-    CHECK(pull(jb)[0] == value(7));
-    auto stats = jb.stats();
-    CHECK(stats.depth == 2 && stats.flushed == 7 && stats.shrinks == 0);
-    for (int i = 10; i < 20; ++i) {
-        add(jb, 0, i);
-        CHECK(pull(jb)[0] == value(i - 2));
+    CHECK(rig.jb.getStats().concealed == 20);
+    // The sender comes back near the old position: a new stream anyway.
+    for (std::uint32_t k = 0; k < 8; ++k) {
+        rig.send(30 + k);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(30 + k - 4))));
     }
-    stats = jb.stats();
-    CHECK(stats.depth == 2 && stats.concealed == 0);
+    CHECK(rig.jb.getStats().concealed == 20);
 }
 
-// The first window (10 pulls) trims depth 2 to minChunks 1. Then five extra
-// packets land at once and stay queued; the next window sees a low-water mark
-// of 6 and drops all 5 above minChunks in one go.
-void marginShrinksInOneWindow() {
-    Adaptive jb{config(2)};
-    int packet = 0;
-    for (; packet < 10; ++packet) {
-        add(jb, 0, packet);
-        pull(jb);
+void startupBacklogIsAnchored() {
+    Rig rig{makeConfig()};
+    for (std::uint32_t n = 0; n < 10; ++n) {
+        rig.send(n);
     }
-    for (int i = 0; i < 5; ++i) {
-        add(jb, 0, packet++);
+    // Newest is 9, T is 4: playing starts at packet 5, older ones are thrown away.
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        CHECK(rig.pull() == getChunkOf(getValue(5 + k)));
     }
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, packet++);
-        pull(jb);
-    }
-    const auto stats = jb.stats();
-    CHECK(stats.shrinks == 6 && stats.depth == 1 && stats.concealed == 0);
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.received == 10 && stats.concealed == 0 && stats.late == 0);
+    CHECK(stats.depth == 1); // 9 is the last one left
 }
 
-// A burst past maxChunks goes back to the target depth, not to maxChunks.
-void burstTrimsToTarget() {
-    Adaptive jb{config(2)};
-    for (int i = 0; i < 5; ++i) {
-        add(jb, 0, i);
-        pull(jb);
-    }
-    for (int i = 5; i < 15; ++i) { // ten at once: 12 queued > maxChunks 8
-        add(jb, 0, i);
-    }
-    CHECK(pull(jb)[0] == value(3));
-    const auto stats = jb.stats();
-    CHECK(stats.depth == 2 && stats.shrinks == 9);
-}
-
-// Same late packet with minChunks 1: the buffer refuses to play its last
-// queued chunk, holds a stand-in instead, and packet 5 is then on time.
-void lowQueueHoldsAdaptive() {
-    std::array<std::int16_t, 12> played{};
-    Adaptive jb{config(1)};
-    for (int i = 0; i < 12; ++i) {
-        if (i == 7) {
-            add(jb, 0, 5);
-        }
-        if (i != 5) {
-            add(jb, 0, i);
-        }
-        played[static_cast<std::size_t>(i)] = pull(jb)[0];
-        if (i >= 1) {
-            CHECK(jb.stats().depth >= 1);
+void depthStopsAtTheFirstHole() {
+    Rig rig{makeConfig({8})};
+    for (std::uint32_t n = 0; n < 10; ++n) {
+        if (n != 7) {
+            rig.send(n);
         }
     }
-    const auto stats = jb.stats();
-    CHECK(stats.late == 0 && stats.concealed == 0 && stats.grows == 1);
-    CHECK(played[5] == value(3)); // stand-in: packet 3 repeated
-    for (std::size_t i = 6; i < played.size(); ++i) {
-        CHECK(played[i] == value(static_cast<int>(i) - 2));
-    }
+    // Anchored at 9 - 8 = 1; after one pull the cursor is at 2 and the run 2..6 is 5 chunks, the rest lies behind the hole.
+    rig.pull();
+    CHECK(JitterBufferTestAccess::getDepthSamples(rig.jb) == 5 * kFrames);
+    CHECK(rig.jb.getStats().depth == 7);
 }
 
-// Packets arrive one per tick, the consumer pulls four at a time (a sound
-// server asking for a whole period). The depth grows until a burst fits, then
-// the queue never empties and every packet is played in order.
-void burstyConsumerHolds() {
-    Adaptive jb{config(2)};
-    std::int16_t last = 0;
-    int packet = 0;
-    for (int period = 0; period < 30; ++period) {
-        for (int i = 0; i < 4; ++i) {
-            add(jb, 0, packet++);
-        }
-        for (int i = 0; i < 4; ++i) {
-            const std::int16_t now = pull(jb)[0];
-            if (period >= 5) {
-                CHECK(jb.stats().depth >= 1);
-                CHECK(now == last + 100); // real audio, no gaps, no repeats
+void inboxFullDropsPackets() {
+    Rig rig{makeConfig()}; // inbox of 16
+    for (std::uint32_t n = 0; n < 20; ++n) {
+        rig.send(n);
+    }
+    CHECK(rig.jb.getStats().dropped == 4);
+    rig.pull();
+    CHECK(rig.jb.getStats().received == 16);
+}
+
+void storeFullDropsNewPackets() {
+    JitterConfig c = makeConfig();
+    c.storeChunks = 8;
+    c.inboxChunks = 64;
+    Rig rig{c};
+    playInOrder(rig, 0, 10); // 4 queued
+    for (std::uint32_t n = 10; n < 20; ++n) {
+        rig.send(n);
+    }
+    rig.pull();
+    // Room for 4 more: the other 6 are dropped.
+    CHECK(rig.jb.getStats().dropped == 6);
+    CHECK(rig.jb.getStats().depth <= 8);
+}
+
+void consumeOneMoreAndOneFewerSamples() {
+    JitterConfig c = makeConfig({8});
+    Rig rig{c};
+    for (std::uint32_t n = 0; n < 16; ++n) {
+        rig.send(n);
+    }
+    // Anchored at 15 - 8 = 7. Consuming 5 samples skips one: [v7 v7 v7 v7 v8] -> v7 v7 v7 v8.
+    JitterBufferTestAccess::setConsume(rig.jb, kFrames + 1);
+    CHECK(rig.pull() == (Samples{getValue(7), getValue(7), getValue(7), getValue(8)}));
+    CHECK(JitterBufferTestAccess::getOffset(rig.jb) == 1);
+    CHECK(rig.jb.getStats().skips == 1);
+    // Four more such pulls: 5 * 5 = 25 samples = 6 chunks and one sample.
+    for (int i = 0; i < 4; ++i) {
+        rig.pull();
+    }
+    CHECK(JitterBufferTestAccess::getOffset(rig.jb) == 1 && rig.jb.getStats().concealed == 0);
+    CHECK(JitterBufferTestAccess::getSlot(rig.jb) == 13 * kFrames);
+    // Consuming 3 samples repeats one: [v13 v13 v13] -> v13 v13 v13 v13 (offset 1 is inside chunk 13).
+    JitterBufferTestAccess::setConsume(rig.jb, kFrames - 1);
+    CHECK(rig.pull() == getChunkOf(getValue(13)));
+    CHECK(JitterBufferTestAccess::getOffset(rig.jb) == 0);
+    CHECK(rig.jb.getStats().repeats == 1);
+    CHECK(rig.jb.getStats().concealed == 0);
+}
+
+void concurrentAddAndPull() {
+    constexpr std::uint32_t kPackets = 2000;
+    JitterConfig c = makeConfig();
+    c.inboxChunks = kMaxInboxChunks; // nothing is dropped at the inbox
+    c.storeChunks = 64;
+    c.resyncChunks = 200;
+    JitterBuffer jb{kAudio, c};
+    std::atomic<bool> isDone{false};
+    std::thread adder{[&] {
+        for (std::uint32_t n = 0; n < kPackets; ++n) {
+            const std::array<std::int16_t, kFrames> data{static_cast<std::int16_t>(n + 1), static_cast<std::int16_t>(n + 1),
+                                                         static_cast<std::int16_t>(n + 1), static_cast<std::int16_t>(n + 1)};
+            jb.add(n * kFrames, data.data(), kFrames);
+            if (n % 4 == 0) {
+                std::this_thread::yield();
             }
-            last = now;
         }
-    }
-    const auto stats = jb.stats();
-    CHECK(stats.late == 0 && stats.concealed == 0 && stats.shrinks == 0);
-}
-
-// The startup stall seen on loopback: seven holds take depth 4 to 11. Once the
-// stream flows again, one shrink window brings it back down to minChunks.
-void stallRecoversInOneWindow() {
-    JitterConfig c = config(4);
-    c.maxChunks = 16;
-    c.inboxChunks = 32;
-    c.storeChunks = 32;
-    Adaptive jb{c};
-    int packet = 0;
-    for (; packet < 8; ++packet) {
-        add(jb, 0, packet);
-        pull(jb);
-    }
-    for (int i = 0; i < 10; ++i) { // play 3, hold 7
-        pull(jb);
-    }
-    for (int i = 0; i < 10; ++i) { // the stalled packets land at once
-        add(jb, 0, packet++);
-    }
-    add(jb, 0, packet++);
-    pull(jb);
-    CHECK(jb.stats().grows == 7 && jb.stats().depth == 11);
-    for (int i = 0; i < 10; ++i) { // one shrink window
-        add(jb, 0, packet++);
-        pull(jb);
-    }
-    const auto stats = jb.stats();
-    CHECK(stats.depth == 1 && stats.concealed == 0 && stats.late == 0);
-}
-
-// Two holds deepen the buffer from 2 to 4. A burst past maxChunks then trims to
-// that adapted depth, not back to the starting 2.
-void burstTrimsToAdaptedDepth() {
-    JitterConfig c = config(2);
-    c.shrinkWindow = 1000;
-    Adaptive jb{c};
-    int packet = 0;
-    for (; packet < 5; ++packet) {
-        add(jb, 0, packet);
-        pull(jb);
-    }
-    for (int i = 0; i < 3; ++i) { // play, hold, hold
-        pull(jb);
-    }
-    for (int i = 0; i < 10; ++i) { // 1 queued + 10 > maxChunks 8
-        add(jb, 0, packet++);
-    }
-    pull(jb);
-    const auto stats = jb.stats();
-    CHECK(stats.grows == 2 && stats.depth == 4);
-}
-
-// The sender stops: after resyncChunks concealed chunks the buffer goes idle and
-// stops counting losses. When it comes back it anchors on the newest packet.
-void idleThenReturn() {
-    JitterConfig c = config(2);
-    c.resyncChunks = 5;
-    Static jb{c};
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, i);
-        pull(jb);
-    }
-    for (int i = 0; i < 20; ++i) { // 2 queued, 5 concealed, 13 idle
-        pull(jb);
-    }
-    auto stats = jb.stats();
-    CHECK(stats.concealed == 5 && stats.idle == 13);
-
-    for (int i = 40; i < 44; ++i) { // back, after a gap
-        add(jb, 0, i);
-    }
-    CHECK(pull(jb)[0] == value(41));
-    for (int i = 44; i < 50; ++i) {
-        add(jb, 0, i);
-        CHECK(pull(jb)[0] == value(i - 2));
-    }
-    stats = jb.stats();
-    CHECK(stats.concealed == 5 && stats.idle == 13 && stats.depth == 2);
-}
-
-// The sender stalls for 13 ticks, then resumes. The buffer holds its last
-// chunk (8 times, the cap), plays it, then holds on the empty queue, so the
-// cursor waits and nothing is lost or late: every packet plays in order, with
-// stand-ins in between.
-void underrunHolds() {
-    JitterConfig c = config(2);
-    c.shrinkWindow = 1000; // no shrinking: a drop would look like a skip
-    Adaptive jb{c};
-    int packet = 0;
-    std::int16_t expected = value(0);
-    const auto play = [&] {
-        const std::int16_t now = pull(jb)[0];
-        if (now == expected) {
-            expected = static_cast<std::int16_t>(expected + 100);
-        } else {
-            CHECK(now < expected); // a stand-in, never a skip
+        isDone.store(true);
+    }};
+    std::uint64_t tick = 0;
+    std::int32_t lastValue = 0;
+    const auto check = [&] {
+        const std::int32_t* out = jb.pull(tick++);
+        for (std::size_t i = 0; i < kFrames; ++i) {
+            // In-order packets: samples are silence or never go back, also across repeats and skips.
+            if (out[i] != 0) {
+                CHECK(out[i] >= lastValue && out[i] <= static_cast<std::int32_t>(kPackets));
+                lastValue = out[i];
+            }
         }
+        (void)jb.getStats();
     };
-    for (; packet < 10; ++packet) {
-        add(jb, 0, packet);
-        play();
+    while (!isDone.load()) {
+        check();
     }
-    for (int i = 0; i < 13; ++i) { // play 8, hold 9 x8, play 9, hold empty x3
-        play();
-        if (i < 9) {
-            CHECK(jb.stats().depth >= 1);
-        }
+    adder.join();
+    for (int i = 0; i < 10; ++i) {
+        check();
     }
-    for (; packet < 20; ++packet) {
-        add(jb, 0, packet);
-        play();
-    }
-    const auto stats = jb.stats();
-    CHECK(stats.concealed == 0 && stats.late == 0 && stats.grows == 12);
-    CHECK(stats.depth == 1 && expected == value(19));
+    CHECK(jb.getStats().received == kPackets);
 }
 
-// Holding is bounded: a sender that stops still drains and goes idle.
-void heldStreamStillGoesIdle() {
-    JitterConfig c = config(2);
-    c.resyncChunks = 5;
-    Adaptive jb{c};
-    for (int i = 0; i < 10; ++i) {
-        add(jb, 0, i);
-        pull(jb);
+// Packets 20, 22, 24, 26, 28 arrive 4 pulls late, after their slots (n + 2) started: 5 separate late events.
+void growsAfterTooManyLateEvents() {
+    Rig rig{makeConfig({2, 6}, 0)};
+    for (std::uint32_t k = 0; k < 60; ++k) {
+        const bool isHeld = k >= 20 && k <= 28 && k % 2 == 0;
+        if (!isHeld) {
+            rig.send(k);
+        }
+        if (k >= 24 && k <= 32 && k % 2 == 0) {
+            rig.send(k - 4);
+        }
+        rig.pull();
+        if (k == 10) {
+            CHECK(rig.jb.getStats().grows == 0);
+        }
     }
-    for (int i = 0; i < 30; ++i) { // played, 8 held, played, 4 held empty, idle
-        pull(jb);
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.late >= 4);
+    CHECK(stats.grows == 1 && stats.shrinks == 0 && stats.targetDepthChunks == 6);
+    CHECK(stats.insertedSilenceSlots > 0);
+    // The inserted silence filled the queue up to the new T.
+    const std::uint32_t depth = JitterBufferTestAccess::getDepthSamples(rig.jb);
+    CHECK(depth + kFrames >= 6 * kFrames && depth <= 6 * kFrames + kFrames);
+}
+
+void doesNotGrowWithFewLateEvents() {
+    Rig rig{makeConfig({2, 6}, 0)};
+    for (std::uint32_t k = 0; k < 60; ++k) {
+        const bool isHeld = k >= 20 && k <= 24 && k % 2 == 0;
+        if (!isHeld) {
+            rig.send(k);
+        }
+        if (k >= 24 && k <= 28 && k % 2 == 0) {
+            rig.send(k - 4); // only 3 late events: not more than growLateEvents
+        }
+        rig.pull();
     }
-    const auto stats = jb.stats();
-    CHECK(stats.grows == 12 && stats.concealed == 0 && stats.idle == 15);
+    CHECK(rig.jb.getStats().late == 3);
+    CHECK(rig.jb.getStats().grows == 0);
+}
+
+// One spike delays 8 packets in a row: 8 late slots, but a single event.
+void oneLateBurstDoesNotGrow() {
+    Rig rig{makeConfig({2, 6}, 0)};
+    for (std::uint32_t k = 0; k < 600; ++k) {
+        if (k < 20 || k > 27) {
+            rig.send(k);
+        }
+        if (k == 31) {
+            for (std::uint32_t n = 20; n <= 27; ++n) {
+                rig.send(n);
+            }
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.late == 8 && stats.grows == 0);
+    CHECK(stats.longestLateRun == 8); // the grow window of 400 pulls has ended
+}
+
+// The delay jumps permanently above T: every slot is late, one unbroken run. It counts as several events.
+void growsUnderLastingStarvation() {
+    JitterConfig c = makeConfig({4, 10}, 0);
+    c.resyncChunks = 200;
+    Rig rig{c};
+    for (std::uint32_t k = 0; k < 400; ++k) {
+        if (k < 20) {
+            rig.send(k);
+        } else if (k >= 32) {
+            rig.send(k - 12); // from packet 20 on, 12 pulls late
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.grows == 1 && stats.targetDepthChunks == 10);
+    CHECK(stats.concealed < 200); // grown before the resync restart
+}
+
+void shrinksAfterTheHoldWhenDepthStaysHigh() {
+    // T = 10, lower level 4: needs minD >= (10 - 4) + 2 = 8 chunks for the whole 800 pulls.
+    Rig rig{makeConfig({4, 10}, 1)};
+    playInOrder(rig, 0, 700);
+    CHECK(rig.jb.getStats().shrinks == 0); // hold not over yet
+    playInOrder(rig, 700, 3000);
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.shrinks == 1 && stats.grows == 0 && stats.targetDepthChunks == 4);
+    CHECK(stats.concealed == 0 && stats.late == 0);
+    CHECK(stats.skips > 0); // the regulator brought D down to the new T
+    const std::uint32_t depth = JitterBufferTestAccess::getDepthSamples(rig.jb);
+    CHECK(depth + 4 >= 4 * kFrames && depth <= 4 * kFrames + 4);
+}
+
+// In-order stream at T = 10 (lower level 4, which it could shrink to); the given packets never arrive.
+JitterBuffer::Stats playWithLostPackets(const std::vector<std::uint32_t>& lost, std::uint32_t pulls) {
+    Rig rig{makeConfig({4, 10}, 1)};
+    for (std::uint32_t n = 0; n < pulls; ++n) {
+        if (std::find(lost.begin(), lost.end(), n) == lost.end()) {
+            rig.send(n);
+        }
+        rig.pull();
+    }
+    return rig.jb.getStats();
+}
+
+void shrinksWithAllowedLostPackets() {
+    // Two lost packets (shrinkAllowedLost) in the first 800-pull window: they are not a dip, the shrink still happens.
+    const JitterBuffer::Stats stats = playWithLostPackets({100, 300}, 850);
+    CHECK(stats.shrinks == 1 && stats.concealed == 2 && stats.lostLastWindow == 2);
+}
+
+void doesNotShrinkWithTooManyLostPackets() {
+    // Three lost packets in the first window block its shrink; the clean window after it shrinks.
+    JitterBuffer::Stats stats = playWithLostPackets({100, 300, 500}, 850);
+    CHECK(stats.shrinks == 0 && stats.lostLastWindow == 3);
+    stats = playWithLostPackets({100, 300, 500}, 1700);
+    CHECK(stats.shrinks == 1 && stats.lostLastWindow == 0);
+}
+
+void doesNotShrinkWhenDepthDips() {
+    Rig rig{makeConfig({4, 10}, 1)};
+    // Packets 0..2 of every 50 arrive together 3 pulls late (not too late for T = 10): D dips to 7 chunks < 8.
+    for (std::uint32_t k = 0; k < 3000; ++k) {
+        if (k % 50 == 3) {
+            rig.send(k - 3);
+            rig.send(k - 2);
+            rig.send(k - 1);
+        }
+        if (k % 50 >= 3) {
+            rig.send(k);
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.shrinks == 0 && stats.grows == 0 && stats.late == 0 && stats.concealed == 0);
+}
+
+// Feeds 60 s of packets whose arrival pull is given per packet, and checks that the level settles:
+// at most one grow, and no change, late or concealed slot in the second half.
+void checkNoPumping(const JitterConfig& config, const std::vector<std::uint32_t>& arrivalPull) {
+    Rig rig{config};
+    const auto kPulls = static_cast<std::uint32_t>(arrivalPull.size());
+    std::vector<std::vector<std::uint32_t>> arrivals(kPulls + 64);
+    for (std::uint32_t n = 0; n < kPulls; ++n) {
+        arrivals[arrivalPull[n]].push_back(n);
+    }
+    JitterBuffer::Stats at30s;
+    for (std::uint32_t k = 0; k < kPulls; ++k) {
+        for (const std::uint32_t n : arrivals[k]) {
+            rig.send(n);
+        }
+        rig.pull();
+        if (k == kPulls / 2) {
+            at30s = rig.jb.getStats();
+        }
+    }
+    const JitterBuffer::Stats end = rig.jb.getStats();
+    CHECK(end.grows <= 1); // it may climb once at the start, then it only settles lower
+    CHECK(end.grows == at30s.grows && end.shrinks == at30s.shrinks);
+    CHECK(end.late == at30s.late && end.concealed == at30s.concealed);
+}
+
+constexpr std::uint32_t kMinute = 240'000; // pulls of 0.25 ms
+
+JitterConfig makeLongConfig(std::uint32_t startLevel) {
+    JitterConfig c;
+    c.depthLevelsChunks = {2, 3, 4, 10, 40};
+    c.startLevel = startLevel;
+    c.adjustDeadbandSamples = 2; // default 20 does not fit a 4-sample chunk
+    return c;
+}
+
+// A queue in front of the link: a packet never overtakes the one before it, and the delay falls by one per packet.
+// The delay swings between 5 and 12 pulls.
+void noPumpingWithQueueingDelay() {
+    std::vector<std::uint32_t> arrivalPull;
+    std::uint32_t delay = 8; // the first packet already carries a typical delay
+    for (std::uint32_t n = 0; n < kMinute; ++n) {
+        delay = std::max((n * 7) % 13, delay > 0 ? delay - 1 : 0);
+        arrivalPull.push_back(n + delay);
+    }
+    checkNoPumping(makeLongConfig(2), arrivalPull);
+}
+
+// Every packet has its own delay of 0..8 pulls, so packets overtake each other and holes open at the cursor.
+void noPumpingWithReordering() {
+    std::vector<std::uint32_t> arrivalPull;
+    for (std::uint32_t n = 0; n < kMinute; ++n) {
+        arrivalPull.push_back(n + (n * 7) % 9);
+    }
+    checkNoPumping(makeLongConfig(3), arrivalPull); // T = 10 covers it
+}
+
+// A sender clock off by 500 ppm: the regulator skips or repeats, nothing is concealed.
+void absorbsClockDrift(double ratio) {
+    Rig rig{makeConfig()};
+    constexpr std::uint32_t kPulls = 100'000; // 25 s
+    std::uint32_t next = 0;
+    for (std::uint32_t k = 0; k < kPulls; ++k) {
+        while (static_cast<double>(next) * ratio <= k) {
+            rig.send(next++);
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.concealed == 0 && stats.late == 0 && stats.dropped == 0);
+    CHECK(stats.grows == 0 && stats.shrinks == 0);
+    CHECK(ratio < 1 ? stats.skips > 0 : stats.repeats > 0);
+    const std::uint32_t depth = JitterBufferTestAccess::getDepthSamples(rig.jb);
+    CHECK(depth >= 4 * kFrames - 6 && depth <= 4 * kFrames + 6);
+}
+
+void driftIsAbsorbed() {
+    absorbsClockDrift(1.0 - 500e-6); // sender fast: queue grows, samples are skipped
+    absorbsClockDrift(1.0 + 500e-6); // sender slow: queue drains, samples are repeated
+}
+
+void timestampsWrapAround() {
+    // The stream crosses 2^32 after 8 packets; packets 9 and 10 swap places.
+    Rig rig{makeConfig(), 0xFFFF'FFFFu - 8 * kFrames};
+    const std::uint32_t order[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    std::uint32_t k = 0;
+    for (const std::uint32_t n : order) {
+        rig.send(n);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(k - 4))));
+        ++k;
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.late == 0 && stats.concealed == 0 && stats.dropped == 0);
 }
 
 } // namespace
 
 int main() {
-    inOrder(0);
-    inOrder(0xFFFF'FFF0); // timestamp wraps after four packets
-    reorder(0);
-    reorder(0xFFFF'FFF0);
-    lossIsConcealed();
-    lateIsDiscardedByStatic();
-    lateRewindsAdaptive();
-    lowQueueHoldsAdaptive();
-    burstyConsumerHolds();
-    shrinksToMinimum();
-    duplicates();
-    resync();
-    startupBacklog<Static>();
-    startupBacklog<Adaptive>();
-    burstTrimsToTarget();
-    burstTrimsToAdaptedDepth();
-    stallRecoversInOneWindow();
-    marginShrinksInOneWindow();
-    idleThenReturn();
-    heldStreamStillGoesIdle();
-    underrunHolds();
+    inOrder();
+    reordered();
+    lossPlaysSilence();
+    lateIsDiscardedAndCounted();
+    duplicatesAreIgnored();
+    farPacketRestartsTheStream();
+    idleSenderRestarts();
+    startupBacklogIsAnchored();
+    depthStopsAtTheFirstHole();
+    inboxFullDropsPackets();
+    storeFullDropsNewPackets();
+    consumeOneMoreAndOneFewerSamples();
+    concurrentAddAndPull();
+    growsAfterTooManyLateEvents();
+    doesNotGrowWithFewLateEvents();
+    oneLateBurstDoesNotGrow();
+    growsUnderLastingStarvation();
+    shrinksWithAllowedLostPackets();
+    doesNotShrinkWithTooManyLostPackets();
+    shrinksAfterTheHoldWhenDepthStaysHigh();
+    doesNotShrinkWhenDepthDips();
+    noPumpingWithQueueingDelay();
+    noPumpingWithReordering();
+    driftIsAbsorbed();
+    timestampsWrapAround();
     std::cout << "jitter buffer: all passed\n";
     return 0;
 }
