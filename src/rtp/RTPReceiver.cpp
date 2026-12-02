@@ -1,13 +1,20 @@
 #include "rtp/RTPReceiver.hpp"
 
+#include "rtp/RTPStream.hpp"
+
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <iostream>
+#include <memory>
+#include <utility>
 #include <uvgrtp/lib.hh>
 
 struct RTPReceiver::Hook {
     Callback callback;
-    std::array<std::int16_t, 4096> samples{}; // uvgRTP receive thread only
+    static constexpr std::uint16_t kMaxSamples{4096}; // on_frame's frames fit uint16
+    static_assert(kMaxSamples > 0);
+    std::array<std::int16_t, kMaxSamples> samples{};   // uvgRTP receive thread only
 };
 
 namespace {
@@ -15,19 +22,21 @@ namespace {
 // Runs on uvgRTP's receive thread. L16 is big-endian on the wire.
 void on_frame(void* arg, uvgrtp::frame::rtp_frame* frame) {
     auto* hook = static_cast<RTPReceiver::Hook*>(arg);
-    const std::size_t frames = std::min(frame->payload_len / 2, hook->samples.size());
-    for (std::size_t i = 0; i < frames; ++i) {
+    // payload_len is uvgRTP's size_t; capped at the 4096-sample scratch first.
+    const auto frames =
+        static_cast<std::uint16_t>(std::min(frame->payload_len / 2, hook->samples.size()));
+    for (std::uint16_t i = 0; i < frames; ++i) {
         hook->samples[i] =
             static_cast<std::int16_t>(frame->payload[i * 2] << 8 | frame->payload[i * 2 + 1]);
     }
-    hook->callback(frame->header.timestamp, frame->header.seq, hook->samples.data(), frames);
+    hook->callback(frame->header.timestamp, hook->samples.data(), frames);
     uvgrtp::frame::dealloc_frame(frame);
 }
 
 } // namespace
 
-RTPReceiver::RTPReceiver(RTPConfig config, Callback callback)
-    : config_(std::move(config)), hook_(std::make_unique<Hook>()) {
+RTPReceiver::RTPReceiver(RTPConfig config, std::uint32_t sampleRate, Callback callback)
+    : config_(std::move(config)), sampleRate_(sampleRate), hook_(std::make_unique<Hook>()) {
     hook_->callback = std::move(callback);
 }
 
@@ -36,22 +45,10 @@ RTPReceiver::~RTPReceiver() {
 }
 
 bool RTPReceiver::start() {
-    context_ = std::make_unique<uvgrtp::context>();
-    session_ = context_->create_session(config_.address);
-    if (session_ == nullptr) {
-        std::cerr << "create_session failed\n";
+    if (!rtp_.open(config_, RCE_RECEIVE_ONLY, sampleRate_)) {
         return false;
     }
-    uvgrtp::media_stream* stream =
-        session_->create_stream(config_.port, RTP_FORMAT_L16_MONO, RCE_RECEIVE_ONLY);
-    if (stream == nullptr) {
-        std::cerr << "create_stream failed\n";
-        return false;
-    }
-    // L16_MONO is RFC 3551 payload type 11, which fixes the clock at 44.1 kHz.
-    stream->configure_ctx(RCC_CLOCK_RATE, static_cast<int>(config_.sampleRate));
-
-    if (stream->install_receive_hook(hook_.get(), on_frame) != RTP_OK) {
+    if (rtp_.stream->install_receive_hook(hook_.get(), on_frame) != RTP_OK) {
         std::cerr << "install_receive_hook failed\n";
         return false;
     }
@@ -59,14 +56,7 @@ bool RTPReceiver::start() {
 }
 
 void RTPReceiver::stop() {
-    if (context_ == nullptr) {
-        return;
-    }
-    // Destroying the session stops and joins uvgRTP's receive thread, so the
-    // hook cannot fire after this returns.
-    if (session_ != nullptr) {
-        context_->destroy_session(session_);
-    }
-    context_.reset();
-    session_ = nullptr;
+    // Closing stops and joins uvgRTP's receive thread, so the hook cannot fire
+    // after this returns.
+    rtp_.close();
 }

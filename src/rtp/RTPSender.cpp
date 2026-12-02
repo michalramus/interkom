@@ -1,33 +1,34 @@
 #include "rtp/RTPSender.hpp"
 
-#include "clock/ThreadPriority.hpp"
+#include "audio/AudioConfig.hpp"
+#include "Clock.hpp"
+#include "Converters.hpp"
+#include "rtp/RTPStream.hpp"
+#include "ThreadPriority.hpp"
 
+#include <atomic>
+#include <cstdint>
 #include <iostream>
+#include <thread>
+#include <utility>
 #include <uvgrtp/lib.hh>
 
-RTPSender::RTPSender(RTPConfig config) : config_(std::move(config)) {}
+RTPSender::RTPSender(RTPConfig config, const AudioConfig& audio, int rtPriorityOffset)
+    : config_(std::move(config)), audio_(audio), rtPriorityOffset_(rtPriorityOffset) {}
 
 RTPSender::~RTPSender() {
     stop();
 }
 
 bool RTPSender::start() {
-    context_ = std::make_unique<uvgrtp::context>();
-    session_ = context_->create_session(config_.address);
-    if (session_ == nullptr) {
-        std::cerr << "create_session failed\n";
-        return false;
-    }
-    stream_ = session_->create_stream(config_.port, RTP_FORMAT_L16_MONO, RCE_SEND_ONLY);
-    if (stream_ == nullptr) {
-        std::cerr << "create_stream failed\n";
-        return false;
-    }
-    // L16_MONO is RFC 3551 payload type 11, which fixes the clock at 44.1 kHz.
-    stream_->configure_ctx(RCC_CLOCK_RATE, static_cast<int>(config_.sampleRate));
-
-    if (config_.framesPerChunk == 0 || config_.framesPerChunk > kMaxSamples) {
+    // Slot::payload holds kMaxFrames samples: refuse a config that skipped validate().
+    if (audio_.framesPerChunk == 0 || audio_.framesPerChunk > kMaxFrames) {
         std::cerr << "framesPerChunk out of range\n";
+        return false;
+    }
+    chunk_ = narrowed<std::uint16_t>(audio_.framesPerChunk); // <= kMaxFrames, checked above
+
+    if (!rtp_.open(config_, RCE_SEND_ONLY, audio_.sampleRate)) {
         return false;
     }
 
@@ -42,32 +43,24 @@ void RTPSender::stop() {
         ready_.release(); // wake run() so it sees quit_
         thread_.join();
     }
-    if (context_ != nullptr) {
-        if (session_ != nullptr) {
-            context_->destroy_session(session_);
-        }
-        context_.reset();
-        session_ = nullptr;
-        stream_ = nullptr;
-    }
+    rtp_.close();
 }
 
-void RTPSender::push(const std::int16_t* samples, std::size_t frames) {
-    const std::size_t chunk = config_.framesPerChunk;
-    for (std::size_t i = 0; i < frames; ++i) {
+void RTPSender::push(const std::int32_t* samples, std::uint32_t frames) {
+    const std::uint16_t chunk = chunk_;
+    for (std::uint32_t i = 0; i < frames; ++i) {
         // L16 is big-endian on the wire.
         Slot& slot = slots_[write_.load(std::memory_order_relaxed)];
-        slot.payload[filled_ * 2] = static_cast<std::uint8_t>(samples[i] >> 8);
-        slot.payload[filled_ * 2 + 1] = static_cast<std::uint8_t>(samples[i]);
+        writeL16BigEndian(samples[i], &slot.payload[filled_ * 2]);
         if (++filled_ < chunk) {
             continue;
         }
 
         slot.timestamp = timestamp_;
-        timestamp_ += static_cast<std::uint32_t>(chunk);
+        timestamp_ += chunk;
         filled_ = 0;
-        const std::size_t w = write_.load(std::memory_order_relaxed);
-        const std::size_t next = (w + 1) % kSlots;
+        const std::uint8_t w = write_.load(std::memory_order_relaxed);
+        const auto next = static_cast<std::uint8_t>((w + 1) % kSlots);
         if (next == read_.load(std::memory_order_acquire)) {
             continue; // ring full: this packet is lost, the slot is refilled
         }
@@ -77,19 +70,20 @@ void RTPSender::push(const std::int16_t* samples, std::size_t frames) {
 }
 
 void RTPSender::run() {
-    raiseThreadPriority();
-    const std::size_t bytes = config_.framesPerChunk * 2;
+    raiseThreadPriority(rtPriorityOffset_, getChunkPeriodNs(audio_));
+    // chunk_ <= kMaxFrames (checked in start()), so this fits (static_assert in Slot).
+    const auto bytes = static_cast<std::uint16_t>(chunk_ * 2);
     while (true) {
         ready_.acquire();
         if (quit_.load(std::memory_order_relaxed)) {
             return;
         }
-        const std::size_t r = read_.load(std::memory_order_relaxed);
+        const std::uint8_t r = read_.load(std::memory_order_relaxed);
         Slot& slot = slots_[r];
-        if (stream_->push_frame(slot.payload.data(), bytes, slot.timestamp, RTP_NO_FLAGS) !=
+        if (rtp_.stream->push_frame(slot.payload.data(), bytes, slot.timestamp, RTP_NO_FLAGS) !=
             RTP_OK) {
             std::cerr << "push_frame failed\n";
         }
-        read_.store((r + 1) % kSlots, std::memory_order_release);
+        read_.store(static_cast<std::uint8_t>((r + 1) % kSlots), std::memory_order_release);
     }
 }
