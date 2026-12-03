@@ -47,38 +47,10 @@ stay compile-time. See [Configuration](#configuration).
 
 ## PipeWire (Linux)
 
-interkom asks for one chunk per period (`node.latency`). PipeWire's pulse layer
-clamps periods to at least 128/48000 (2.667 ms) by default, so with 2.5 ms
-chunks callbacks come in bursts and the jitter buffer needs one chunk more. The
-client prints a yellow warning when that happens.
-
-Two files fix it:
-
-- `scripts/pipewire/interkom.conf` (pulse layer): lowers the minimum period to
-  120/48000, so interkom's request for 2.5 ms gets through.
-- `scripts/pipewire/interkom-quantum.conf` (PipeWire daemon): turns off
-  rounding the graph period down to a power of two. Without it the card runs
-  at 64/48000 (1.333 ms, twice the wakeups); interkom still gets 2.5 ms, the
-  rest of the system pays.
-
-Install (restarts all audio):
-
-```sh
-mkdir -p ~/.config/pipewire/pipewire-pulse.conf.d ~/.config/pipewire/pipewire.conf.d
-cp scripts/pipewire/interkom.conf ~/.config/pipewire/pipewire-pulse.conf.d/
-cp scripts/pipewire/interkom-quantum.conf ~/.config/pipewire/pipewire.conf.d/
-systemctl --user restart pipewire pipewire-pulse wireplumber
-```
-
-Check: run the client. The `speaker:` and `mic:` lines should show 2.5 ms and
-no warning; `pw-top` shows QUANT 120 while interkom runs.
-
-Other apps: the files only lower the minimum and allow non-power-of-two
-periods, so other apps keep what they request. But while interkom runs the
-whole card runs at its period (more wakeups, less headroom). Start interkom
-before e.g. an OBS stream rather than during it.
-
-Undo: remove both files and restart `pipewire`, `pipewire-pulse` and `wireplumber`.
+The defaults (device period 128/48000, stream 32 samples at 12 kHz) fit
+PipeWire's own defaults (128/48000 is the pulse layer minimum and a power of
+two), so no PipeWire config is needed. The client warns if a period is not
+one chunk.
 
 ## Real-time priority (Linux)
 
@@ -116,7 +88,7 @@ macOS: nothing to do (uses a QoS class).
 
 Audio is mono L16 on the wire and at the devices, int32 inside (`Converters.hpp`
 saturates, never wraps). One RTP packet is one chunk of `framesPerChunk`
-samples (40 at 16 kHz = 2.5 ms); one `pull()` yields exactly one chunk.
+samples (32 at 12 kHz = 2.67 ms); one `pull()` yields exactly one chunk.
 
 ## Jitter buffer
 
@@ -215,21 +187,23 @@ absorbs sender clock drift: at the defaults it corrects up to 1 / (2 * f) =
 ## Configuration
 
 All fields have defaults (pinned by `defaultsKeepToday` in
-`tests/config_test.cpp`). Chunks are `framesPerChunk` samples (2.5 ms at the
-defaults), "pulls" are chunks of wall time (2.5 ms). Limits are enforced by
+`tests/config_test.cpp`). Chunks are `framesPerChunk` samples (2.67 ms at the
+defaults), "pulls" are chunks of wall time (2.67 ms). Limits are enforced by
 `validate()`; the first problem is returned as a string.
 
 ### AudioConfig (`src/audio/AudioConfig.hpp`)
 
 | Field | Default | Unit | Meaning |
 |---|---|---|---|
-| `sampleRate` | 16000 | Hz | both ends must agree; 1..192000 |
-| `framesPerChunk` | 40 | samples | one RTP packet / one pull; 1..`kMaxFrames` (960); must match the sender's |
+| `sampleRate` | 12000 | Hz | both ends must agree; 1..192000 |
+| `framesPerChunk` | 32 | samples | one RTP packet / one pull; 1..`kMaxFrames` (960); must match the sender's |
 
 ### DeviceConfig (client only)
 
 | Field | Default | Unit | Meaning |
 |---|---|---|---|
+| `sampleRate` | 48000 | Hz | device rate the period is given at; 1..192000 |
+| `framesPerChunk` | 128 | device frames | period requested from the device (PipeWire `node.latency`, CoreAudio buffer size); 1..16384, <= `maxFramesPerSlice`; must last exactly one chunk (checked in `ClientConfig`: `device.framesPerChunk * sampleRate == framesPerChunk * device.sampleRate`) |
 | `playoutChunks` | 2 | chunks | PulseAudio speaker `tlength`; 1..64 |
 | `minreqChunks` | 1 | chunks | PulseAudio speaker `minreq`; 1..64, <= `playoutChunks` |
 | `captureChunks` | 1 | chunks | PulseAudio mic `fragsize`; 1..64 |
@@ -252,11 +226,11 @@ Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 
 | Field | Default | Unit | Meaning / limit |
 |---|---|---|---|
-| `depthLevelsChunks` | {2, 4, 10, 40} | chunks | allowed T (5..100 ms); strictly increasing, 1..16 levels, each >= 1, top <= `storeChunks` |
-| `startLevel` | 1 | index | level at start and after every restart (T = 4, 10 ms); < number of levels |
-| `inboxChunks` | 256 | chunks | `add()` to `pull()` handoff (640 ms); 1..4096 |
-| `storeChunks` | 256 | chunks | packets waiting for their slot (640 ms); 1..4096 |
-| `resyncChunks` | 200 | chunks | further off = new stream; that many slots missing in a row = stopped (500 ms); > top level |
+| `depthLevelsChunks` | {2, 4, 10, 40} | chunks | allowed T (5.3, 10.7, 27, 107 ms); strictly increasing, 1..16 levels, each >= 1, top <= `storeChunks` |
+| `startLevel` | 1 | index | level at start and after every restart (T = 4, 10.7 ms); < number of levels |
+| `inboxChunks` | 256 | chunks | `add()` to `pull()` handoff (683 ms); 1..4096 |
+| `storeChunks` | 256 | chunks | packets waiting for their slot (683 ms); 1..4096 |
+| `resyncChunks` | 200 | chunks | further off = new stream; that many slots missing in a row = stopped (533 ms); > top level |
 | `growLateEvents` | 3 | events | more late events than this in one window raise the level; a run of consecutive late slots is one event; 1..64 |
 | `growLateRunChunks` | 20 | slots | a run of consecutive late slots counts as one more event per this many slots; 1..65535 |
 | `growWindowMs` | 1000 | ms | the window of the late events; 1..60000 |
@@ -264,7 +238,7 @@ Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 | `shrinkMarginChunks` | 1 | chunks | spare chunks that must remain above the observed worst dip of D after shrinking, for levels of 10 chunks and more (smaller levels need none); <= top level |
 | `shrinkAllowedLost` | 2 | slots | a shrink is refused when more slots were lost in the window; 0..65535; **a value to tune from measurements** |
 | `depthSmoothingPulls` | 400 | pulls | time constant of the depth average (1 s); 1..65535 |
-| `adjustDeadbandSamples` | 20 | samples | no correction while `est` is this close to T; < `framesPerChunk` (cross-check) |
+| `adjustDeadbandSamples` | 16 | samples | no correction while `est` is this close to T; < `framesPerChunk` (cross-check) |
 | `adjustEveryPulls` | 2 | pulls | at most one skip or repeat per this many pulls; 1..65535 |
 
 Cross-checks run only by `validate(ClientConfig)` and `validate(ServerConfig)`:
@@ -273,7 +247,9 @@ Cross-checks run only by `validate(ClientConfig)` and `validate(ServerConfig)`:
 - `bandsFit`: `adjustDeadbandSamples < framesPerChunk`, so a one-chunk change
   of T is always acted on.
 
-Plus, for the client, `maxFramesPerSlice >= framesPerChunk`.
+Plus, for the client, `maxFramesPerSlice >= framesPerChunk`, and the device
+period must last exactly one chunk: `device.framesPerChunk * audio.sampleRate
+== audio.framesPerChunk * device.sampleRate` (128/48000 == 32/12000).
 
 ## Stats line
 
