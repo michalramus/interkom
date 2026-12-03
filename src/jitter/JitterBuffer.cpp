@@ -17,6 +17,11 @@
 
 namespace {
 
+// Levels from this T on keep the shrink margin; the small ones need none.
+constexpr std::uint32_t kMarginFromChunks = 10;
+// The queue is followed across holes of at most this many missing slots; a packet beyond a longer gap is a stray.
+constexpr std::uint32_t kMaxHoleChunks = 8;
+
 // Min-heap order: the earliest timestamp on top.
 bool isLaterChunk(const Chunk& a, const Chunk& b) {
     return isBefore(b.timestamp, a.timestamp);
@@ -80,6 +85,7 @@ JitterBuffer::Stats JitterBuffer::getStats() const {
             .insertedSilenceSlots = insertedCount_.load(relaxedOrder),
             .minDepthLastWindow = minDepthLastWindowStat_.load(relaxedOrder),
             .lostLastWindow = lostLastWindowStat_.load(relaxedOrder),
+            .lateChunks = lateChunksStat_.load(relaxedOrder),
             .longestLateRun = longestLateRunStat_.load(relaxedOrder)};
 }
 
@@ -91,7 +97,7 @@ std::ostream& operator<<(std::ostream& outStream, const JitterBuffer::Stats& jit
                      << jitterStats.targetDepthChunks << ", repeats " << jitterStats.repeats << ", skips "
                      << jitterStats.skips << ", inserted " << jitterStats.insertedSilenceSlots
                      << ", minDepth " << jitterStats.minDepthLastWindow << ", lost "
-                     << jitterStats.lostLastWindow << ", lateRun " << jitterStats.longestLateRun; // TEMP
+                     << jitterStats.lostLastWindow << ", lateChunks " << jitterStats.lateChunks << ", lateRun " << jitterStats.longestLateRun; // TEMP
 }
 
 std::uint32_t JitterBuffer::getTargetChunks() const {
@@ -107,6 +113,17 @@ std::uint32_t JitterBuffer::getDepthSamples() {
         if (aheadSamples >= 0 && aheadSamples % chunkFrames == 0 &&
             static_cast<std::size_t>(aheadSamples / chunkFrames) < presentSlots_.size()) {
             presentSlots_[static_cast<std::size_t>(aheadSamples / chunkFrames)] = 1;
+        }
+    }
+    // The span ends at the last packet reached across holes of at most kMaxHoleChunks slots.
+    depthSpanChunks_ = 0;
+    std::uint32_t gapChunks = 0;
+    for (std::size_t i = 0; i < presentSlots_.size() && gapChunks <= kMaxHoleChunks; ++i) {
+        if (presentSlots_[i] != 0) {
+            depthSpanChunks_ = static_cast<std::uint32_t>(i) + 1;
+            gapChunks = 0;
+        } else {
+            ++gapChunks;
         }
     }
     const auto runChunks = static_cast<std::int64_t>(
@@ -287,20 +304,22 @@ void JitterBuffer::updatePolicy() {
         restartGrowWindow();
     }
 
-    // Shrink: D stayed high enough for the whole window to cover the lower level plus the margin,
-    // and not too many slots were lost. D counts across holes here; a hole's dip counts once its slot played.
-    const std::int64_t queuedSamples = static_cast<std::int64_t>(store_.size()) * chunkFrames - cursorOffset_;
+    // Shrink: D stayed high enough for the whole window to fit a lower level, and not too many slots were lost.
+    // Here D reaches the newest queued packet, holes included; a hole's dip counts once its slot played.
+    const std::int64_t queuedSamples = static_cast<std::int64_t>(depthSpanChunks_) * chunkFrames - cursorOffset_;
     minDepthSamples_ = std::min(minDepthSamples_, static_cast<std::uint32_t>(std::max<std::int64_t>(queuedSamples, 0)));
-    if (depthRunChunks_ < store_.size()) {
+    if (depthRunChunks_ < depthSpanChunks_) {
         noteHoleDip(finishedSlots_ + depthRunChunks_, depthSamples);
     }
     if (++pullsInShrinkWindow_ >= shrinkHoldPulls_) {
         minDepthLastWindowStat_.store(minDepthSamples_, std::memory_order_relaxed); // TEMP
         lostLastWindowStat_.store(lostInWindow_, std::memory_order_relaxed);        // TEMP
         if (level_ > 0 && lostInWindow_ <= shrinkAllowedLost_) {
-            const std::uint32_t needChunks = getTargetChunks() - levels_[level_ - 1] + shrinkMarginChunks_;
-            if (minDepthSamples_ >= needChunks * chunkFrames) {
-                --level_;
+            // The jitter is what the queue never covered: T minus the smallest D.
+            const std::uint32_t keptChunks = std::min(minDepthSamples_ / chunkFrames, getTargetChunks());
+            const std::uint32_t newLevel = getLevelFor(getTargetChunks() - keptChunks);
+            if (newLevel < level_) {
+                level_ = newLevel;
                 shrinkCount_.fetch_add(1, std::memory_order_relaxed);
                 restartGrowWindow();
             }
@@ -332,8 +351,45 @@ void JitterBuffer::updatePolicy() {
     pullsSinceAdjust_ = 0;
 }
 
+std::uint32_t JitterBuffer::getLevelFor(std::uint32_t jitterChunks) const {
+    for (std::uint32_t i = 0; i + 1 < levelCount_; ++i) {
+        const std::uint32_t marginChunks = levels_[i] < kMarginFromChunks ? 0 : shrinkMarginChunks_;
+        if (levels_[i] >= jitterChunks + marginChunks) {
+            return i;
+        }
+    }
+    return levelCount_ - 1;
+}
+
+void JitterBuffer::insertLateLevel(std::uint32_t lateChunks) {
+    const std::size_t capacity = growLateEvents_ + 1U;
+    if (lateChunks == 0) {
+        return;
+    }
+    const auto lateLevel = static_cast<std::uint16_t>(std::min<std::uint32_t>(lateChunks, 0xFFFFU));
+    std::size_t index = lateLevelCount_;
+    if (lateLevelCount_ == capacity) {
+        if (lateLevel <= lateLevels_[capacity - 1]) {
+            return;
+        }
+        index = capacity - 1; // the smallest one falls out
+    } else {
+        ++lateLevelCount_;
+    }
+    for (; index > 0 && lateLevels_[index - 1] < lateLevel; --index) {
+        lateLevels_[index] = lateLevels_[index - 1];
+    }
+    lateLevels_[index] = lateLevel;
+}
+
 void JitterBuffer::growLevel(std::uint32_t depthSamples) {
-    ++level_;
+    // The run that is still going is an event too.
+    insertLateLevel(lateRunChunks_);
+    // The (X + 1)-th largest lateness: more than X events were at least that late.
+    const std::uint32_t lateChunks =
+        lateLevelCount_ == 0 ? 0 : lateLevels_[std::min(lateLevelCount_ - 1, growLateEvents_)];
+    lateChunksStat_.store(lateChunks, std::memory_order_relaxed); // TEMP
+    level_ = std::max(level_ + 1, getLevelFor(getTargetChunks() + lateChunks));
     growCount_.fetch_add(1, std::memory_order_relaxed);
     restartGrowWindow();
     restartShrinkWindow();
@@ -348,19 +404,25 @@ void JitterBuffer::restartGrowWindow() {
     pullsInGrowWindow_ = 0;
     lateEventsInWindow_ = 0;
     longestLateRunInWindow_ = 0;
+    lateRunChunks_ = 0;
+    lateLevelCount_ = 0;
 }
 
-void JitterBuffer::recordLate(std::uint32_t slotTimestamp) {
+void JitterBuffer::recordLate(std::uint32_t slotTimestamp, std::uint32_t lateChunks) {
     lateCount_.fetch_add(1, std::memory_order_relaxed);
     const bool isNextSlot = lateRunLength_ > 0 && slotTimestamp - lastLateTimestamp_ == frames();
     if (isNextSlot) {
         ++lateRunLength_;
+        lateRunChunks_ = std::max(lateRunChunks_, lateChunks);
         if ((lateRunLength_ - 1) % growLateRunChunks_ == 0) {
             ++lateEventsInWindow_; // a long run counts again every growLateRunChunks slots
+            insertLateLevel(lateRunChunks_);
         }
     } else {
+        insertLateLevel(lateRunChunks_); // the run before ends here
         ++lateEventsInWindow_;
         lateRunLength_ = 1;
+        lateRunChunks_ = lateChunks;
     }
     lastLateTimestamp_ = slotTimestamp;
     longestLateRunInWindow_ = std::max(longestLateRunInWindow_, lateRunLength_);
@@ -457,7 +519,7 @@ void JitterBuffer::accept(const Chunk& chunk) {
     if (aheadSamples >= 0) {
         if (pushChunk(chunk) && aheadSamples == 0 && cursorOffset_ > 0) {
             // It is the cursor's own slot, whose start already played as silence.
-            recordLate(chunk.timestamp);
+            recordLate(chunk.timestamp, 1);
         }
         return;
     }
@@ -468,7 +530,7 @@ void JitterBuffer::accept(const Chunk& chunk) {
     if (chunksBehind <= kHistory && ((playedHistory_ >> (chunksBehind - 1)) & 1U) != 0) {
         return; // a duplicate of a slot that played real audio
     }
-    recordLate(chunk.timestamp);
+    recordLate(chunk.timestamp, chunksBehind);
 }
 
 void JitterBuffer::restart() {

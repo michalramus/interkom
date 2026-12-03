@@ -88,7 +88,7 @@ std::optional<std::string> validate(const JitterConfig& c) {
         {c.resyncChunks == 0, "jitter resyncChunks must be > 0"},
         {c.resyncChunks <= topLevel, "jitter resyncChunks must be > the top depth level"},
         {c.growLateEvents == 0, "jitter growLateEvents must be > 0"},
-        {c.growLateEvents > kMaxGrowLateEvents, "jitter growLateEvents must be <= 65535"},
+        {c.growLateEvents > kMaxGrowLateEvents, "jitter growLateEvents must be <= 64"},
         {c.growLateRunChunks == 0, "jitter growLateRunChunks must be > 0"},
         {c.growLateRunChunks > kMaxGrowLateRunChunks, "jitter growLateRunChunks must be <= 65535"},
         {c.growWindowMs == 0, "jitter growWindowMs must be > 0"},

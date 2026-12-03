@@ -42,7 +42,7 @@ static_assert(kHistory > 0 && kHistory <= 64); // playedHistory_ is one 64-bit w
 constexpr std::uint32_t kMaxDepthLevels = 16;
 constexpr std::uint32_t kMaxInboxChunks = 4096;
 constexpr std::uint32_t kMaxStoreChunks = 4096;
-constexpr std::uint32_t kMaxGrowLateEvents = 65'535;
+constexpr std::uint32_t kMaxGrowLateEvents = 64;
 constexpr std::uint32_t kMaxGrowLateRunChunks = 65'535;
 constexpr std::uint32_t kMaxShrinkAllowedLost = 65'535;
 constexpr std::uint32_t kMaxGrowWindowMs = 60'000;   // one minute
@@ -105,6 +105,7 @@ class JitterBuffer final : public Input {
         std::uint64_t insertedSilenceSlots = 0; // pulls of silence inserted after a grow
         std::uint64_t minDepthLastWindow = 0;   // TEMP: smallest D of the last finished shrink window, samples
         std::uint64_t lostLastWindow = 0;       // TEMP: lost slots in the last finished shrink window
+        std::uint64_t lateChunks = 0;           // TEMP: the lateness in chunks that sized the last grow
         std::uint64_t longestLateRun = 0;       // TEMP: longest run of consecutive late slots in the last finished grow window
     };
 
@@ -157,8 +158,13 @@ class JitterBuffer final : public Input {
     void restartShrinkWindow();
     // The contiguous D is cut by a hole at this slot: remember the dip until the slot has played.
     void noteHoleDip(std::uint64_t holeSlot, std::uint32_t depthSamples);
-    // A packet arrived after its slot started; a run of consecutive late slots is one event.
-    void recordLate(std::uint32_t slotTimestamp);
+    // A packet arrived after its slot started, lateChunks chunks behind the cursor; a run of consecutive late slots
+    // is one event.
+    void recordLate(std::uint32_t slotTimestamp, std::uint32_t lateChunks);
+    // Keeps the growLateEvents + 1 largest event lateness values of the window, largest first.
+    void insertLateLevel(std::uint32_t lateChunks);
+    // The smallest level whose T covers the jitter plus its margin, or the top level.
+    std::uint32_t getLevelFor(std::uint32_t jitterChunks) const;
     void restartGrowWindow();
     // Copies the current numbers for getStats().
     void publish();
@@ -215,6 +221,9 @@ class JitterBuffer final : public Input {
     std::uint32_t lateRunLength_ = 0;       // consecutive late slots up to the last late one; 0 = none
     std::uint32_t lastLateTimestamp_ = 0;
     std::uint32_t longestLateRunInWindow_ = 0;
+    std::uint32_t lateRunChunks_ = 0;       // the largest lateness in the current late run
+    std::array<std::uint16_t, kMaxGrowLateEvents + 1> lateLevels_{};
+    std::uint32_t lateLevelCount_ = 0;
     std::uint32_t pullsInGrowWindow_ = 0;
     std::uint32_t pullsInShrinkWindow_ = 0;
     std::uint32_t minDepthSamples_ = std::numeric_limits<std::uint32_t>::max(); // smallest D in the shrink window
@@ -222,6 +231,7 @@ class JitterBuffer final : public Input {
     bool isSmoothedSeeded_ = false;
     std::uint32_t pullsSinceAdjust_ = 0;
     std::uint32_t depthRunChunks_ = 0;   // the run behind the last getDepthSamples()
+    std::uint32_t depthSpanChunks_ = 0;  // chunks from the cursor's slot to the newest queued one, holes included
     std::uint32_t lostInWindow_ = 0;     // lost slots in the current shrink window
     std::uint64_t finishedSlots_ = 0;    // slots the cursor has finished since the stream started
     // Lowest contiguous D while a hole sat at `slot`. Applied to minD only if that slot plays real audio:
@@ -248,6 +258,7 @@ class JitterBuffer final : public Input {
     std::atomic<std::uint32_t> smoothedDepthStat_{0};
     std::atomic<std::uint32_t> minDepthLastWindowStat_{0}; // TEMP
     std::atomic<std::uint32_t> lostLastWindowStat_{0};     // TEMP
+    std::atomic<std::uint32_t> lateChunksStat_{0};         // TEMP
     std::atomic<std::uint32_t> longestLateRunStat_{0};     // TEMP
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 };
