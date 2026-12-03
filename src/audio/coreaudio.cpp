@@ -43,16 +43,15 @@ AudioDeviceID default_device(AudioObjectPropertySelector selector, const char* w
     return device;
 }
 
-// Asks the device for one chunk per callback. The buffer size is in device
-// frames at the device's own rate, so a 2.5 ms chunk at 16 kHz on a 48 kHz
-// device is 120 device frames, not 40. The device may refuse and keep its own.
+// Asks the device for one period per callback: device.framesPerChunk frames at
+// device.sampleRate, scaled if the device's nominal rate differs. The device
+// may refuse and keep its own.
 // Returns the device's nominal sample rate.
-Float64 request_chunk_buffer(AudioDeviceID device, std::uint32_t framesPerChunk,
-                             std::uint32_t sampleRate) {
+Float64 request_chunk_buffer(AudioDeviceID device, const DeviceConfig& config) {
     AudioObjectPropertyAddress rate_address{kAudioDevicePropertyNominalSampleRate,
                                             kAudioObjectPropertyScopeGlobal,
                                             kAudioObjectPropertyElementMain};
-    Float64 deviceRate = sampleRate;
+    Float64 deviceRate = config.sampleRate;
     UInt32 size = sizeof(deviceRate);
     AudioObjectGetPropertyData(device, &rate_address, 0, nullptr, &size, &deviceRate);
 
@@ -60,7 +59,7 @@ Float64 request_chunk_buffer(AudioDeviceID device, std::uint32_t framesPerChunk,
                                               kAudioObjectPropertyScopeGlobal,
                                               kAudioObjectPropertyElementMain};
     auto frames = static_cast<UInt32>(
-        std::lround(static_cast<double>(framesPerChunk) * deviceRate / sampleRate));
+        std::lround(static_cast<double>(config.framesPerChunk) * deviceRate / config.sampleRate));
     AudioObjectSetPropertyData(device, &buffer_address, 0, nullptr, sizeof(frames), &frames);
 
     UInt32 actual = 0;
@@ -189,7 +188,7 @@ bool Mic::start() {
         return false;
     }
     impl_->deviceRate =
-        request_chunk_buffer(device, impl_->audio.framesPerChunk, impl_->audio.sampleRate);
+        request_chunk_buffer(device, impl_->device);
     if (!check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
                                     kAudioUnitScope_Global, kOutputElement, &device,
                                     sizeof(device)),
@@ -302,7 +301,7 @@ bool Speaker::start() {
     if (device == kAudioObjectUnknown) {
         return false;
     }
-    request_chunk_buffer(device, impl_->audio.framesPerChunk, impl_->audio.sampleRate);
+    request_chunk_buffer(device, impl_->device);
     if (!check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
                                     kAudioUnitScope_Global, kOutputElement, &device,
                                     sizeof(device)),

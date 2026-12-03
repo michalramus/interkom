@@ -20,13 +20,14 @@ namespace {
 
 // A stream that asks the sound server for one chunk per period. PulseAudio
 // takes that from the buffer attributes; PipeWire's pulse layer schedules by
-// its graph quantum instead, which defaults to ~21 ms and would hand out (or
-// ask for) several chunks at once, so the quantum is requested explicitly via
-// node.latency. Other servers ignore the property.
+// node.latency (the device period, in device frames at the device rate), which
+// is requested explicitly. The defaults, 128/48000, are PipeWire's minimum
+// period. Other servers ignore the property.
 pa_stream* new_chunk_stream(pa_context* context, const char* name, const pa_sample_spec& spec,
-                            std::uint32_t framesPerChunk) {
+                            const DeviceConfig& device) {
     pa_proplist* props = pa_proplist_new();
-    const std::string latency = std::to_string(framesPerChunk) + "/" + std::to_string(spec.rate);
+    const std::string latency =
+        std::to_string(device.framesPerChunk) + "/" + std::to_string(device.sampleRate);
     pa_proplist_sets(props, "node.latency", latency.c_str());
     pa_stream* stream = pa_stream_new_with_proplist(context, name, &spec, nullptr, props);
     pa_proplist_free(props);
@@ -55,8 +56,7 @@ void print_buffer_attr(pa_stream* stream, const char* name, const pa_sample_spec
     if (periodBytes != static_cast<std::uint32_t>(-1) && periodBytes != chunkBytes) {
         std::cerr << "\033[33mwarning: " << name << " period is " << ms(periodBytes)
                   << " ms, not one chunk (" << ms(chunkBytes)
-                  << " ms); audio comes in bursts and the jitter buffer runs deeper. On PipeWire "
-                     "install scripts/pipewire/interkom.conf (README, PipeWire).\033[0m\n";
+                  << " ms); audio comes in bursts and the jitter buffer runs deeper.\033[0m\n";
     }
 }
 
@@ -196,7 +196,7 @@ bool Mic::start() {
     }
 
     const pa_sample_spec spec{PA_SAMPLE_S16LE, impl_->audio.sampleRate, 1};
-    impl_->stream = new_chunk_stream(impl_->context, "mic", spec, impl_->audio.framesPerChunk);
+    impl_->stream = new_chunk_stream(impl_->context, "mic", spec, impl_->device);
     pa_stream_set_state_callback(impl_->stream, on_stream_state, impl_->mainloop);
     pa_stream_set_read_callback(impl_->stream, on_stream_read, impl_.get());
 
@@ -301,8 +301,7 @@ bool Speaker::start() {
 
     // Mono: the source hands out mono chunks.
     const pa_sample_spec spec{PA_SAMPLE_S16LE, impl_->audio.sampleRate, 1};
-    impl_->stream =
-        new_chunk_stream(impl_->context, "speaker", spec, impl_->audio.framesPerChunk);
+    impl_->stream = new_chunk_stream(impl_->context, "speaker", spec, impl_->device);
     pa_stream_set_state_callback(impl_->stream, on_stream_state, impl_->mainloop);
     pa_stream_set_write_callback(impl_->stream, on_stream_write, impl_.get());
 

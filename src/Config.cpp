@@ -54,6 +54,11 @@ std::optional<std::string> validate(const AudioConfig& c) {
 
 std::optional<std::string> validate(const DeviceConfig& c) {
     return first({
+        {c.sampleRate == 0, "device sampleRate must be > 0"},
+        {c.sampleRate > kMaxSampleRate, "device sampleRate must be <= 192000"},
+        {c.framesPerChunk == 0, "device framesPerChunk must be > 0"},
+        {c.framesPerChunk > kMaxFramesPerSlice, "device framesPerChunk must be <= 16384"},
+        {c.framesPerChunk > c.maxFramesPerSlice, "device framesPerChunk must be <= maxFramesPerSlice"},
         {c.playoutChunks == 0, "playoutChunks must be > 0"},
         {c.minreqChunks == 0, "minreqChunks must be > 0"},
         {c.captureChunks == 0, "captureChunks must be > 0"},
@@ -135,6 +140,11 @@ std::optional<std::string> validate(const ClientConfig& c) {
     // the least that can work.
     if (c.device.maxFramesPerSlice < c.audio.framesPerChunk) {
         return "maxFramesPerSlice must be >= framesPerChunk";
+    }
+    if (std::uint64_t{c.device.framesPerChunk} * c.audio.sampleRate !=
+        std::uint64_t{c.audio.framesPerChunk} * c.device.sampleRate) {
+        return "device period must last exactly one chunk (device.framesPerChunk / "
+               "device.sampleRate == framesPerChunk / sampleRate)";
     }
     return common(c.bindAddress, c.statsInterval, c.rtPriorityOffset);
 }

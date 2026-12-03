@@ -33,7 +33,7 @@ class RTPSender {
     void push(const std::int32_t* samples, std::uint32_t frames);
 
   private:
-    // 64 packets is 160 ms of 2.5 ms chunks (at the defaults): room for a device that hands
+    // 64 packets is 171 ms of 2.67 ms chunks (at the defaults): room for a device that hands
     // over a whole period at once, or a mixer catching up after a stall.
     static constexpr std::uint8_t kSlots{64};
     static_assert(kSlots > 0); // indices wrap modulo kSlots
