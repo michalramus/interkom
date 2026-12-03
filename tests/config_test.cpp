@@ -31,8 +31,8 @@ void defaultsKeepToday() {
     CHECK(device.playoutChunks == 2 && device.minreqChunks == 1 && device.captureChunks == 1);
     CHECK(device.maxFramesPerSlice == 4096);
     const JitterConfig jitter;
-    CHECK((jitter.depthLevelsChunks == std::vector<std::uint32_t>{2, 3, 4, 10, 40}));
-    CHECK(jitter.startLevel == 2);
+    CHECK((jitter.depthLevelsChunks == std::vector<std::uint32_t>{2, 4, 10, 40}));
+    CHECK(jitter.startLevel == 1);
     CHECK(jitter.inboxChunks == 256 && jitter.storeChunks == 256 && jitter.resyncChunks == 200);
     CHECK(jitter.growLateEvents == 3 && jitter.growLateRunChunks == 20 && jitter.growWindowMs == 1000);
     CHECK(jitter.shrinkHoldMs == 5000 && jitter.shrinkMarginChunks == 1);

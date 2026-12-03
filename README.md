@@ -252,8 +252,8 @@ Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 
 | Field | Default | Unit | Meaning / limit |
 |---|---|---|---|
-| `depthLevelsChunks` | {2, 3, 4, 10, 40} | chunks | allowed T (5..100 ms); strictly increasing, 1..16 levels, each >= 1, top <= `storeChunks` |
-| `startLevel` | 2 | index | level at start and after every restart (T = 4, 10 ms); < number of levels |
+| `depthLevelsChunks` | {2, 4, 10, 40} | chunks | allowed T (5..100 ms); strictly increasing, 1..16 levels, each >= 1, top <= `storeChunks` |
+| `startLevel` | 1 | index | level at start and after every restart (T = 4, 10 ms); < number of levels |
 | `inboxChunks` | 256 | chunks | `add()` to `pull()` handoff (640 ms); 1..4096 |
 | `storeChunks` | 256 | chunks | packets waiting for their slot (640 ms); 1..4096 |
 | `resyncChunks` | 200 | chunks | further off = new stream; that many slots missing in a row = stopped (500 ms); > top level |

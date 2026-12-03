@@ -56,9 +56,9 @@ static_assert(kMaxStoreChunks <= std::numeric_limits<std::uint16_t>::max());
 // What each field does: README, JitterConfig. The limits are checked by validate() in Config.hpp.
 struct JitterConfig {
     // Allowed target depths T, in chunks; T only moves to a neighbour in this list.
-    std::vector<std::uint32_t> depthLevelsChunks{2, 3, 4, 10, 40};
+    std::vector<std::uint32_t> depthLevelsChunks{2, 4, 10, 40};
     // Index of the level used at start and after every restart.
-    std::uint32_t startLevel = 2;
+    std::uint32_t startLevel = 1;
     std::uint32_t inboxChunks = 256;  // between add() and pull()
     std::uint32_t storeChunks = 256;  // packets waiting for their slot
     // A packet further than this from the stream is a new stream; this many missing slots in a row mean the sender stopped.
