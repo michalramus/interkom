@@ -153,24 +153,41 @@ timeline interval of one chunk.
 
 ### Policy: levels
 
-T is one of `depthLevelsChunks`; it only moves to a neighbouring level.
+T is one of `depthLevelsChunks`. Grow and shrink may jump several levels at
+once. Both use one rule: the level is the smallest `P` in the list with
+`P >= jitterChunks + margin(P)`, where `margin(P)` is 0 for `P < 10` and
+`shrinkMarginChunks` from 10 on (constant `kMarginFromChunks`). Because grow and
+shrink share it, a grow never lands higher than a shrink would allow.
 
 - **Grow.** More than `growLateEvents` late events within one tumbling window
   of `growWindowMs` raise the level. Consecutive late slots are one event, so a
   single spike that delays a whole run of packets does not grow alone. A run
   counts as `1 + floor((length - 1) / growLateRunChunks)` events, so lasting
-  starvation (every slot late) still grows. The buffer then inserts
-  `ceil((T * f - D) / f)` pulls of silence: the cursor waits while packets keep
-  arriving, so D reaches the new T at once. That silence is not a loss.
-- **Shrink.** The smallest D seen over a window of `shrinkHoldMs` (minD) must
-  satisfy `minD >= (T - Tlow + shrinkMarginChunks) * f`, where Tlow is the level
-  below, and at most `shrinkAllowedLost` slots were lost (played without their
-  own packet) in the window. If so, the level drops. minD counts queued chunks
-  across holes; a dip of the contiguous D behind a hole counts only if that
-  slot then played real audio (reordering), not if its packet was lost. The window restarts at its end
-  and on every level change.
+  starvation (every slot late) still grows.
+  - The lateness **L** of a late packet is how many chunks its slot is behind
+    the cursor's slot when it arrives, rounded up (1 for the partly played
+    cursor slot). The L of an event is the largest L of its run; each extra
+    event of a long run gets the run's current L.
+  - The window keeps the `growLateEvents + 1` largest event L values. On grow,
+    L is the (X + 1)-th largest (X = `growLateEvents`, at most 64) and the new
+    level is `max(level + 1, levelFor(T + L))`, capped at the top level.
+  - The buffer then inserts `ceil((T * f - D) / f)` pulls of silence: the
+    cursor waits while packets keep arriving, so D reaches the new T at once.
+    That silence is not a loss.
+- **Shrink.** minD is the smallest D over a window of `shrinkHoldMs`, measured
+  to the newest queued packet, so lost packets do not lower it. The queue is
+  followed only across holes of at most 8 missing slots (`kMaxHoleChunks`); a
+  stray packet beyond a longer gap is not counted until the stream reaches it. A dip of the contiguous
+  D behind a hole counts only if that slot then played real audio
+  (reordering), not if its packet was lost. At the window end, if at most
+  `shrinkAllowedLost` slots were lost (played without their own packet), the
+  jitter is `T - floor(minD / f)` and the level becomes `levelFor(jitter)` when
+  that is lower than the current one, in a single shrink. The regulator then
+  works D down to the new T. The window restarts at its end and on every level
+  change.
 - No pumping by design: right after a grow minD is about T minus the jitter, so
-  a shrink is refused until the jitter really went away.
+  the shrink rule lands on the same level and refuses to go lower until the
+  jitter really went away.
 - Level changes also restart the late counter. Idle or a new stream returns to
   `startLevel`.
 
@@ -240,11 +257,11 @@ Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 | `inboxChunks` | 256 | chunks | `add()` to `pull()` handoff (640 ms); 1..4096 |
 | `storeChunks` | 256 | chunks | packets waiting for their slot (640 ms); 1..4096 |
 | `resyncChunks` | 200 | chunks | further off = new stream; that many slots missing in a row = stopped (500 ms); > top level |
-| `growLateEvents` | 3 | events | more late events than this in one window raise the level; a run of consecutive late slots is one event; 1..65535 |
+| `growLateEvents` | 3 | events | more late events than this in one window raise the level; a run of consecutive late slots is one event; 1..64 |
 | `growLateRunChunks` | 20 | slots | a run of consecutive late slots counts as one more event per this many slots; 1..65535 |
 | `growWindowMs` | 1000 | ms | the window of the late events; 1..60000 |
 | `shrinkHoldMs` | 5000 | ms | how long D must keep its spare before the level drops; 1..600000 |
-| `shrinkMarginChunks` | 1 | chunks | spare chunks that must remain above the observed worst dip of D after shrinking; <= top level |
+| `shrinkMarginChunks` | 1 | chunks | spare chunks that must remain above the observed worst dip of D after shrinking, for levels of 10 chunks and more (smaller levels need none); <= top level |
 | `shrinkAllowedLost` | 2 | slots | a shrink is refused when more slots were lost in the window; 0..65535; **a value to tune from measurements** |
 | `depthSmoothingPulls` | 400 | pulls | time constant of the depth average (1 s); 1..65535 |
 | `adjustDeadbandSamples` | 20 | samples | no correction while `est` is this close to T; < `framesPerChunk` (cross-check) |
@@ -262,7 +279,7 @@ Plus, for the client, `maxFramesPerSlice >= framesPerChunk`.
 
 `JitterBuffer::Stats`, printed by `operator<<` once per `statsInterval`:
 
-    rx N, late N, concealed N, dropped N, grows N, shrinks N, depth N, smoothed N, target N, repeats N, skips N, inserted N, minDepth N, lost N, lateRun N
+    rx N, late N, concealed N, dropped N, grows N, shrinks N, depth N, smoothed N, target N, repeats N, skips N, inserted N, minDepth N, lost N, lateChunks N, lateRun N
 
 | Field | Meaning |
 |---|---|
@@ -278,6 +295,7 @@ Plus, for the client, `maxFramesPerSlice >= framesPerChunk`.
 | `inserted` | pulls of silence inserted after a grow (not losses) |
 | `minDepth` | TEMP: smallest D of the last finished shrink window, samples |
 | `lost` | TEMP: lost slots in the last finished shrink window |
+| `lateChunks` | TEMP: the lateness in chunks that sized the last grow |
 | `lateRun` | TEMP: longest run of consecutive late slots in the last finished grow window |
 
 When the stream is idle or has just restarted, depth and smoothed are 0 and
