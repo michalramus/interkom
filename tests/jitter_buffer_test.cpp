@@ -25,6 +25,10 @@ struct JitterBufferTestAccess {
     static std::uint32_t getDepthSamples(JitterBuffer& jb) {
         return jb.getDepthSamples();
     }
+    static std::uint32_t getSpanChunks(JitterBuffer& jb) {
+        jb.getDepthSamples();
+        return jb.depthSpanChunks_;
+    }
     static std::uint32_t getSlot(const JitterBuffer& jb) {
         return jb.getSlotTimestamp();
     }
@@ -62,7 +66,7 @@ JitterConfig makeConfig(std::vector<std::uint32_t> levels = {4}, std::uint32_t s
     c.growLateEvents = 3;
     c.growLateRunChunks = 20;
     c.shrinkAllowedLost = 2;
-    c.shrinkMarginChunks = 2;
+    c.shrinkMarginChunks = 1;
     c.growWindowMs = 100;
     c.shrinkHoldMs = 200;
     c.depthSmoothingPulls = 400;
@@ -362,6 +366,44 @@ void doesNotGrowWithFewLateEvents() {
     CHECK(rig.jb.getStats().grows == 0);
 }
 
+// Packets arriving `delay` pulls late at T = 2 are `delay - 2` chunks behind the cursor.
+// Late events of about 5 chunks at T = 2 need T = 2 + 5 = 7 and so level 10: one jump over levels 3 and 4.
+void growsSeveralLevelsAtOnce() {
+    Rig rig{makeConfig({2, 3, 4, 10, 40}, 0)};
+    for (std::uint32_t k = 0; k < 80; ++k) {
+        const bool isHeld = k >= 20 && k <= 26 && k % 2 == 0;
+        if (!isHeld) {
+            rig.send(k);
+        }
+        if (k >= 27 && k <= 33 && k % 2 == 1) {
+            rig.send(k - 7); // 7 pulls late, 5 chunks behind the cursor
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.grows == 1 && stats.targetDepthChunks == 10 && stats.lateChunks == 5);
+}
+
+// Three large events and one small one: the (X + 1)-th largest, the small one, sizes the level.
+void growIsSizedByTheSmallestOfTheTopEvents() {
+    Rig rig{makeConfig({2, 3, 4, 10, 40}, 0)};
+    for (std::uint32_t k = 0; k < 80; ++k) {
+        const bool isHeld = (k == 20 || k == 22 || k == 24 || k == 30);
+        if (!isHeld) {
+            rig.send(k);
+        }
+        if (k == 29 || k == 31 || k == 33) {
+            rig.send(k - 9); // 20, 22, 24: 9 pulls late, 7 chunks behind
+        }
+        if (k == 34) {
+            rig.send(30); // 4 pulls late, 2 chunks behind
+        }
+        rig.pull();
+    }
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.grows == 1 && stats.lateChunks == 2 && stats.targetDepthChunks == 4);
+}
+
 // One spike delays 8 packets in a row: 8 late slots, but a single event.
 void oneLateBurstDoesNotGrow() {
     Rig rig{makeConfig({2, 6}, 0)};
@@ -400,7 +442,7 @@ void growsUnderLastingStarvation() {
 }
 
 void shrinksAfterTheHoldWhenDepthStaysHigh() {
-    // T = 10, lower level 4: needs minD >= (10 - 4) + 2 = 8 chunks for the whole 800 pulls.
+    // T = 10 and a calm link: the whole 10 chunks stay queued for the 800 pulls, so level 4 fits.
     Rig rig{makeConfig({4, 10}, 1)};
     playInOrder(rig, 0, 700);
     CHECK(rig.jb.getStats().shrinks == 0); // hold not over yet
@@ -439,21 +481,107 @@ void doesNotShrinkWithTooManyLostPackets() {
     CHECK(stats.shrinks == 1 && stats.lostLastWindow == 0);
 }
 
-void doesNotShrinkWhenDepthDips() {
-    Rig rig{makeConfig({4, 10}, 1)};
-    // Packets 0..2 of every 50 arrive together 3 pulls late (not too late for T = 10): D dips to 7 chunks < 8.
-    for (std::uint32_t k = 0; k < 3000; ++k) {
-        if (k % 50 == 3) {
-            rig.send(k - 3);
-            rig.send(k - 2);
-            rig.send(k - 1);
+// Wide queues for levels up to 40.
+JitterConfig makeWideConfig(std::uint32_t startLevel) {
+    JitterConfig c = makeConfig({2, 3, 4, 10, 40}, startLevel);
+    c.inboxChunks = 64;
+    c.storeChunks = 64;
+    c.resyncChunks = 100;
+    return c;
+}
+
+// In-order stream where packets 0..held-1 of every 50 arrive together `held` pulls late, so the contiguous D
+// dips by `held` chunks. Not late while held < T.
+JitterBuffer::Stats playWithHeldBlocks(const JitterConfig& config, std::uint32_t held, std::uint32_t pulls) {
+    Rig rig{config};
+    for (std::uint32_t k = 0; k < pulls; ++k) {
+        if (held > 0 && k % 50 == held) {
+            for (std::uint32_t n = k - held; n < k; ++n) {
+                rig.send(n);
+            }
         }
-        if (k % 50 >= 3) {
+        if (held == 0 || k % 50 >= held) {
             rig.send(k);
         }
         rig.pull();
     }
-    const JitterBuffer::Stats stats = rig.jb.getStats();
+    return rig.jb.getStats();
+}
+
+void shrinksStraightToTheLowestFittingLevel() {
+    // A calm link at T = 40: the whole 40 chunks stay queued, so level 2 (T = 2) fits at once, in one shrink.
+    const JitterBuffer::Stats stats = playWithHeldBlocks(makeWideConfig(4), 0, 1000);
+    CHECK(stats.shrinks == 1 && stats.grows == 0 && stats.targetDepthChunks == 2);
+    CHECK(stats.concealed == 0 && stats.late == 0);
+}
+
+void shrinkLevelFollowsTheJitterWithoutMarginBelowTen() {
+    // From T = 10: a dip of m chunks needs a level P >= m (no margin below 10).
+    CHECK(playWithHeldBlocks(makeWideConfig(3), 2, 3000).targetDepthChunks == 2);
+    CHECK(playWithHeldBlocks(makeWideConfig(3), 3, 3000).targetDepthChunks == 3);
+    CHECK(playWithHeldBlocks(makeWideConfig(3), 4, 3000).targetDepthChunks == 4);
+    const JitterBuffer::Stats stats = playWithHeldBlocks(makeWideConfig(3), 4, 3000);
+    CHECK(stats.shrinks == 1 && stats.grows == 0 && stats.late == 0);
+    // 5 does not fit 4, and 10 is the next level.
+    CHECK(playWithHeldBlocks(makeWideConfig(3), 5, 3000).shrinks == 0);
+}
+
+void shrinkKeepsTheMarginFromTen() {
+    // From T = 40: a dip of 8 chunks fits level 10 (10 >= 8 + 1), a dip of 10 does not (10 < 10 + 1).
+    CHECK(playWithHeldBlocks(makeWideConfig(4), 8, 3000).targetDepthChunks == 10);
+    CHECK(playWithHeldBlocks(makeWideConfig(4), 9, 3000).targetDepthChunks == 10);
+    CHECK(playWithHeldBlocks(makeWideConfig(4), 10, 3000).shrinks == 0);
+}
+
+// Packets 0..3 and one more packet are queued at T = 16; returns the span after one pull.
+std::uint32_t getSpanWithLastPacket(std::uint32_t lastPacket) {
+    JitterConfig c = makeConfig({16});
+    c.inboxChunks = 64;
+    c.storeChunks = 32;
+    c.resyncChunks = 40;
+    Rig rig{c};
+    for (std::uint32_t n = 0; n < 4; ++n) {
+        rig.send(n);
+    }
+    rig.send(lastPacket);
+    rig.pull();
+    return JitterBufferTestAccess::getSpanChunks(rig.jb);
+}
+
+void gapsOfUpToEightSlotsAreBridged() {
+    // Cursor 3 slots before packet 0 (anchored 16 behind packet 12): packets 0..3 are 3..6 ahead, then 8 missing
+    // slots (7..14), then packet 12 at 15: it is part of the span.
+    CHECK(getSpanWithLastPacket(12) == 16);
+    // Anchored one slot later, packets 0..3 are 2..5 ahead and packet 13 follows 9 missing slots (6..14): a stray.
+    CHECK(getSpanWithLastPacket(13) == 6);
+}
+
+void strayPacketFarAheadStaysQueued() {
+    // Packet 40 arrives at pull 10, 30 slots ahead of the cursor: not counted in the span, but kept and played on time.
+    JitterConfig c = makeConfig({4});
+    c.resyncChunks = 100;
+    Rig rig{c};
+    for (std::uint32_t k = 0; k < 40; ++k) {
+        rig.send(k);
+        if (k == 10) {
+            rig.send(40);
+        }
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(k - 4))));
+        if (k == 20) {
+            CHECK(JitterBufferTestAccess::getSpanChunks(rig.jb) == 4);
+        }
+    }
+    for (std::uint32_t k = 40; k < 50; ++k) {
+        rig.send(k + 1);
+        CHECK(rig.pull() == getChunkOf(getValue(k - 4)));
+    }
+    CHECK(rig.jb.getStats().late == 0 && rig.jb.getStats().concealed == 0);
+}
+
+void reorderDipsBlockAShrink() {
+    // Dips of 7 chunks at T = 10 need level 10 itself (4 < 7, and 10 >= 7 + 1).
+    const JitterBuffer::Stats stats = playWithHeldBlocks(makeConfig({4, 10}, 1), 7, 3000);
     CHECK(stats.shrinks == 0 && stats.grows == 0 && stats.late == 0 && stats.concealed == 0);
 }
 
@@ -570,12 +698,19 @@ int main() {
     concurrentAddAndPull();
     growsAfterTooManyLateEvents();
     doesNotGrowWithFewLateEvents();
+    growsSeveralLevelsAtOnce();
+    growIsSizedByTheSmallestOfTheTopEvents();
     oneLateBurstDoesNotGrow();
     growsUnderLastingStarvation();
     shrinksWithAllowedLostPackets();
     doesNotShrinkWithTooManyLostPackets();
     shrinksAfterTheHoldWhenDepthStaysHigh();
-    doesNotShrinkWhenDepthDips();
+    shrinksStraightToTheLowestFittingLevel();
+    shrinkLevelFollowsTheJitterWithoutMarginBelowTen();
+    shrinkKeepsTheMarginFromTen();
+    reorderDipsBlockAShrink();
+    gapsOfUpToEightSlotsAreBridged();
+    strayPacketFarAheadStaysQueued();
     noPumpingWithQueueingDelay();
     noPumpingWithReordering();
     driftIsAbsorbed();

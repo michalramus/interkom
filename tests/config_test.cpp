@@ -220,7 +220,7 @@ void jitter() {
     c.growLateEvents = kMaxGrowLateEvents;
     CHECK(!validate(c));
     c.growLateEvents = kMaxGrowLateEvents + 1;
-    CHECK(error(c) == "jitter growLateEvents must be <= 65535");
+    CHECK(error(c) == "jitter growLateEvents must be <= 64");
     c = {};
     c.growLateRunChunks = 0;
     CHECK(error(c) == "jitter growLateRunChunks must be > 0");
