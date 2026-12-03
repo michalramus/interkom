@@ -53,7 +53,7 @@ std::array<std::int32_t, N> sine() {
 
 // On a sine the slowest change is at a peak, where the amplitude is largest;
 // the zero crossing, smallest in amplitude, is where it changes fastest. The
-// sample is repeated at a peak (40 frames, one 2.5 ms chunk at 16 kHz).
+// sample is repeated at a peak (40 frames, one chunk).
 void repeatsAtPeakNotAtZeroCrossing() {
     const auto in = sine<39>();
     std::array<std::int32_t, 40> out{};

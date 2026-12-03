@@ -25,10 +25,11 @@ void defaultsAreValid() {
 
 void defaultsKeepToday() {
     const AudioConfig audio;
-    CHECK(audio.sampleRate == 16000);
-    CHECK(audio.framesPerChunk == 40);
+    CHECK(audio.sampleRate == 12000);
+    CHECK(audio.framesPerChunk == 32);
     const DeviceConfig device;
     CHECK(device.playoutChunks == 2 && device.minreqChunks == 1 && device.captureChunks == 1);
+    CHECK(device.sampleRate == 48000 && device.framesPerChunk == 128);
     CHECK(device.maxFramesPerSlice == 4096);
     const JitterConfig jitter;
     CHECK((jitter.depthLevelsChunks == std::vector<std::uint32_t>{2, 4, 10, 40}));
@@ -38,7 +39,7 @@ void defaultsKeepToday() {
     CHECK(jitter.shrinkHoldMs == 5000 && jitter.shrinkMarginChunks == 1);
     CHECK(jitter.shrinkAllowedLost == 2);
     CHECK(jitter.depthSmoothingPulls == 400);
-    CHECK(jitter.adjustDeadbandSamples == 20 && jitter.adjustEveryPulls == 2);
+    CHECK(jitter.adjustDeadbandSamples == 16 && jitter.adjustEveryPulls == 2);
     const ClientConfig client;
     CHECK(client.bindAddress == "0.0.0.0");
     CHECK(client.statsInterval == std::chrono::seconds{1});
@@ -47,25 +48,25 @@ void defaultsKeepToday() {
     CHECK(server.bindAddress == "0.0.0.0");
     CHECK(server.statsInterval == std::chrono::seconds{1});
     CHECK(server.rtPriorityOffset == 10);
-    CHECK(server.audio.sampleRate == 16000 && server.audio.framesPerChunk == 40);
+    CHECK(server.audio.sampleRate == 12000 && server.audio.framesPerChunk == 32);
 }
 
 void tick() {
     using std::chrono::nanoseconds;
     const auto start = std::chrono::steady_clock::time_point{};
-    const AudioConfig audio; // 16 kHz, 40 frames: exactly 2500 us
-    CHECK(tickDeadline(start, 1, audio) - start == nanoseconds{2'500'000});
-    // 48 kHz / 40 frames = 833.33 us: 1200 ticks are exactly one second.
+    const AudioConfig audio; // 12 kHz, 32 frames: 2666.67 us, 3 ticks are exactly 8 ms
+    CHECK(tickDeadline(start, 3, audio) - start == nanoseconds{8'000'000});
+    // 48 kHz / 32 frames = 666.67 us: 1500 ticks are exactly one second.
     AudioConfig odd;
     odd.sampleRate = 48000;
-    CHECK(tickDeadline(start, 1200, odd) - start == std::chrono::seconds{1});
+    CHECK(tickDeadline(start, 1500, odd) - start == std::chrono::seconds{1});
     CHECK(tickDeadline(start, 0, odd) == start);
     // Rate above 1e6 * frames: the period is under 1 us, yet ticks still advance.
     AudioConfig fast;
     fast.sampleRate = 100'000'000;
-    CHECK(tickDeadline(start, 1'000'000, fast) - start == std::chrono::milliseconds{400});
+    CHECK(tickDeadline(start, 1'000'000, fast) - start == std::chrono::milliseconds{320});
     // A year of ticks does not overflow.
-    const std::uint64_t year = 400ull * 3600 * 24 * 365;
+    const std::uint64_t year = 375ull * 3600 * 24 * 365;
     CHECK(tickDeadline(start, year, audio) - start == std::chrono::seconds{3600ll * 24 * 365});
 }
 
@@ -93,6 +94,26 @@ void audio() {
 
 void device() {
     DeviceConfig c;
+    c.sampleRate = 0;
+    CHECK(validate(c));
+    c.sampleRate = kMaxSampleRate;
+    CHECK(!validate(c));
+    c.sampleRate = kMaxSampleRate + 1;
+    CHECK(validate(c));
+    c = {};
+    c.framesPerChunk = 0;
+    CHECK(validate(c));
+    c.framesPerChunk = c.maxFramesPerSlice;
+    CHECK(!validate(c));
+    c.framesPerChunk = c.maxFramesPerSlice + 1;
+    CHECK(validate(c));
+    c = {};
+    c.maxFramesPerSlice = kMaxFramesPerSlice;
+    c.framesPerChunk = kMaxFramesPerSlice;
+    CHECK(!validate(c));
+    c.framesPerChunk = kMaxFramesPerSlice + 1;
+    CHECK(validate(c));
+    c = {};
     c.playoutChunks = 0;
     CHECK(validate(c));
     c = {};
@@ -294,6 +315,8 @@ void resyncProduct() {
     constexpr std::uint32_t kInt32Max = 0x7FFF'FFFFu;
     ClientConfig client;
     client.audio.framesPerChunk = 1;
+    client.device.sampleRate = client.audio.sampleRate; // period of one chunk
+    client.device.framesPerChunk = 1;
     client.jitter.adjustDeadbandSamples = 0; // the band is under a chunk
     client.jitter.resyncChunks = kInt32Max;  // product == INT32_MAX
     CHECK(!validate(client));
@@ -303,6 +326,8 @@ void resyncProduct() {
     // product <= INT32_MAX (the next, 2'147'484'480, is over).
     client = {};
     client.audio.framesPerChunk = kMaxFrames;
+    client.device.sampleRate = client.audio.sampleRate;
+    client.device.framesPerChunk = kMaxFrames;
     client.jitter.resyncChunks = 2'236'962;
     CHECK(!validate(client));
     client.jitter.resyncChunks = 2'236'963;
@@ -358,9 +383,22 @@ void aggregates() {
     client.audio.framesPerChunk = 100'000'000;
     CHECK(validate(client));
     client = {};
-    client.device.maxFramesPerSlice = client.audio.framesPerChunk;
+    client.device.maxFramesPerSlice = client.device.framesPerChunk;
     CHECK(!validate(client));
     client.device.maxFramesPerSlice -= 1;
+    CHECK(validate(client));
+
+    // One device period must last exactly one chunk.
+    client = {};
+    client.device.framesPerChunk = 120; // 120/48000 = 2.5 ms, not 32/12000
+    CHECK(validate(client));
+    client.device.sampleRate = 45000; // 120/45000 == 32/12000
+    CHECK(!validate(client));
+    client = {};
+    client.device.sampleRate = 12000;
+    client.device.framesPerChunk = 32;
+    CHECK(!validate(client));
+    client.audio.framesPerChunk = 40;
     CHECK(validate(client));
 
     ServerConfig server;

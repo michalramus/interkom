@@ -40,7 +40,7 @@ struct JitterBufferTestAccess {
 namespace {
 
 constexpr std::uint16_t kFrames = 4;
-const AudioConfig kAudio{.framesPerChunk = kFrames}; // 16 kHz: one pull is 0.25 ms
+const AudioConfig kAudio{.sampleRate = 16000, .framesPerChunk = kFrames}; // one pull is 0.25 ms
 
 using Samples = std::array<std::int32_t, kFrames>; // what pull() plays
 
