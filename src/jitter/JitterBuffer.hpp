@@ -52,7 +52,7 @@ constexpr std::uint32_t kMaxSmoothingPulls = 65'535;
 static_assert(kMaxInboxChunks + 1 <= std::numeric_limits<std::uint16_t>::max());
 static_assert(kMaxStoreChunks <= std::numeric_limits<std::uint16_t>::max());
 
-// All settings of one JitterBuffer. Defaults are for 2.5 ms chunks (16 kHz, 40 samples).
+// All settings of one JitterBuffer. Defaults are for 2.67 ms chunks (12 kHz, 32 samples).
 // What each field does: README, JitterConfig. The limits are checked by validate() in Config.hpp.
 struct JitterConfig {
     // Allowed target depths T, in chunks; T only moves to a neighbour in this list.
@@ -77,7 +77,7 @@ struct JitterConfig {
     // Time constant of the depth average the drift regulator reads.
     std::uint32_t depthSmoothingPulls = 400;
     // The regulator does nothing while the average is this close to T.
-    std::uint32_t adjustDeadbandSamples = 20;
+    std::uint32_t adjustDeadbandSamples = 16;
     // The regulator repeats or skips at most one sample per this many pulls.
     std::uint32_t adjustEveryPulls = 2;
 };
