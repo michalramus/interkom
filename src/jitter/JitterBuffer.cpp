@@ -312,12 +312,18 @@ void JitterBuffer::updatePolicy() {
         noteHoleDip(finishedSlots_ + depthRunChunks_, depthSamples);
     }
     if (++pullsInShrinkWindow_ >= shrinkHoldPulls_) {
+        printf("\033[91mShrink event!\033[m\n");
+        printf("pullsInShrinkWindow_: %d\nshrinkHoldPulls_: %d\n", pullsInShrinkWindow_, shrinkHoldPulls_);
+
         minDepthLastWindowStat_.store(minDepthSamples_, std::memory_order_relaxed); // TEMP
         lostLastWindowStat_.store(lostInWindow_, std::memory_order_relaxed);        // TEMP
         if (level_ > 0 && lostInWindow_ <= shrinkAllowedLost_) {
             // The jitter is what the queue never covered: T minus the smallest D.
             const std::uint32_t keptChunks = std::min(minDepthSamples_ / chunkFrames, getTargetChunks());
-            const std::uint32_t newLevel = getLevelFor(getTargetChunks() - keptChunks);
+
+            //NOTE: To coś powoduje, że zmienia się rozmiar bufora
+            const std::uint32_t newLevel = getLevelFor2(keptChunks);
+
             if (newLevel < level_) {
                 level_ = newLevel;
                 shrinkCount_.fetch_add(1, std::memory_order_relaxed);
@@ -351,7 +357,8 @@ void JitterBuffer::updatePolicy() {
     pullsSinceAdjust_ = 0;
 }
 
-std::uint32_t JitterBuffer::getLevelFor(std::uint32_t jitterChunks) const {
+/*std::uint32_t JitterBuffer::getLevelFor(std::uint32_t jitterChunks) const {
+    printf("\033[36mDostań poziom dla: %d\033[m\n", jitterChunks);
     for (std::uint32_t i = 0; i + 1 < levelCount_; ++i) {
         const std::uint32_t marginChunks = levels_[i] < kMarginFromChunks ? 0 : shrinkMarginChunks_;
         if (levels_[i] >= jitterChunks + marginChunks) {
@@ -359,6 +366,23 @@ std::uint32_t JitterBuffer::getLevelFor(std::uint32_t jitterChunks) const {
         }
     }
     return levelCount_ - 1;
+}*/
+
+std::uint32_t JitterBuffer::getLevelFor2(std::uint32_t keptChunks) {
+    printf("\033[36mDostań poziom dla: %d\033[m\n", keptChunks);
+
+    // Aktualny rozmiar bufora
+    uint32_t rozmiar = levels_[level_]; // JitterBuffer::getTargetChunks()
+    unsigned long poziom = level_;
+
+    if (keptChunks > rozmiar)
+        poziom++;
+
+    if (poziom >= levels_.size())
+        poziom = levelCount_ - 1;
+
+    return poziom;
+
 }
 
 void JitterBuffer::insertLateLevel(std::uint32_t lateChunks) {
@@ -383,13 +407,21 @@ void JitterBuffer::insertLateLevel(std::uint32_t lateChunks) {
 }
 
 void JitterBuffer::growLevel(std::uint32_t depthSamples) {
+    printf("\033[94mGrow event!\033[m\n");
     // The run that is still going is an event too.
     insertLateLevel(lateRunChunks_);
     // The (X + 1)-th largest lateness: more than X events were at least that late.
     const std::uint32_t lateChunks =
         lateLevelCount_ == 0 ? 0 : lateLevels_[std::min(lateLevelCount_ - 1, growLateEvents_)];
     lateChunksStat_.store(lateChunks, std::memory_order_relaxed); // TEMP
-    level_ = std::max(level_ + 1, getLevelFor(getTargetChunks() + lateChunks));
+
+    // Taktyczne Printfy na ratunek.
+    printf("Grow level: %d or %d =", level_ + 1, getLevelFor2(lateChunks));
+    level_ = std::max(level_ + 1, getLevelFor2(lateChunks));
+    printf("%d\n", level_);
+
+    // level_ = getLevelFor2(lateChunks);
+
     growCount_.fetch_add(1, std::memory_order_relaxed);
     restartGrowWindow();
     restartShrinkWindow();

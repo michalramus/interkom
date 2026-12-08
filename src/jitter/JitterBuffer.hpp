@@ -56,13 +56,15 @@ static_assert(kMaxStoreChunks <= std::numeric_limits<std::uint16_t>::max());
 // What each field does: README, JitterConfig. The limits are checked by validate() in Config.hpp.
 struct JitterConfig {
     // Allowed target depths T, in chunks; T only moves to a neighbour in this list.
-    std::vector<std::uint32_t> depthLevelsChunks{2, 3, 4, 10, 40};
+    // std::vector<std::uint32_t> depthLevelsChunks{2, 3, 4, 10, 40};
+    std::vector<std::uint32_t> depthLevelsChunks{2, 10, 40, 80, 100, 150, 200, 256};
+
     // Index of the level used at start and after every restart.
     std::uint32_t startLevel = 2;
-    std::uint32_t inboxChunks = 256;  // between add() and pull()
-    std::uint32_t storeChunks = 256;  // packets waiting for their slot
+    std::uint32_t inboxChunks = 384;  // between add() and pull()
+    std::uint32_t storeChunks = 384;  // packets waiting for their slot
     // A packet further than this from the stream is a new stream; this many missing slots in a row mean the sender stopped.
-    std::uint32_t resyncChunks = 200;
+    std::uint32_t resyncChunks = 300;
     // More late events than this within one window raise the level; a run of consecutive late slots is one event.
     std::uint32_t growLateEvents = 3;
     // A run of consecutive late slots counts as one more event per this many slots, so lasting starvation grows too.
@@ -164,7 +166,7 @@ class JitterBuffer final : public Input {
     // Keeps the growLateEvents + 1 largest event lateness values of the window, largest first.
     void insertLateLevel(std::uint32_t lateChunks);
     // The smallest level whose T covers the jitter plus its margin, or the top level.
-    std::uint32_t getLevelFor(std::uint32_t jitterChunks) const;
+    std::uint32_t getLevelFor2(std::uint32_t keptChunks);
     void restartGrowWindow();
     // Copies the current numbers for getStats().
     void publish();
