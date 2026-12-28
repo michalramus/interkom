@@ -270,6 +270,24 @@ void compressorAttackAndReleaseTakeTheirTime() {
     CHECK(isNear(releaseDbfs[getSampleAfterMs(stepIndex, 400)], -30, 0.1));
 }
 
+// Output of a compressor on DC at firstLevel, then at secondLevel, after the given seconds.
+std::int32_t runCompressorDc(const CompressorConfig& config, std::int32_t firstLevel, std::int32_t secondLevel,
+                             std::size_t switchSecond, std::size_t totalSeconds) {
+    SignalSource source([=](std::uint64_t index) { return index < switchSecond * kSampleRate ? firstLevel : secondLevel; });
+    DspNode<Compressor> node(source, kSampleRate);
+    CHECK(node.setConfig(config));
+    return runNode(node, totalSeconds * kSampleRate).back();
+}
+
+void compressorSlowTimesStillConverge() {
+    const auto level = static_cast<std::int32_t>(convertFromDbfs(-50));
+    const std::int32_t expected = static_cast<std::int32_t>(convertFromDbfs(-60 + 10.0 / 4));
+    const std::int32_t attackOutput = runCompressorDc({true, -60, 4, 1000, 100, 0, 0}, level, level, 0, 10);
+    CHECK(std::abs(attackOutput - expected) <= 2);
+    const std::int32_t releaseOutput = runCompressorDc({true, -60, 4, 5, 5000, 0, 0}, level, 10, 1, 40);
+    CHECK(std::abs(releaseOutput - 10) <= 1);
+}
+
 std::int32_t getPeak(const std::vector<std::int32_t>& samples) {
     std::int64_t peak = 0;
     for (std::int32_t sample : samples) {
@@ -414,6 +432,7 @@ int main() {
     limiterPassesQuietSignalAndReleases();
     compressorSteadyStateFollowsRatio();
     compressorAttackAndReleaseTakeTheirTime();
+    compressorSlowTimesStillConverge();
     eqAppliesEnabledBandsOnly();
     highpassMatchesAnalyticMagnitude();
     lowpassMatchesAnalyticMagnitude();

@@ -16,6 +16,7 @@ constexpr int kEnvelopeFractionBits = 8;
 constexpr std::int64_t kDetectorLimit = (std::int64_t{1} << 23) - 1;
 constexpr int kGainFractionBits = 24;
 constexpr double kFullScale = 32767;
+constexpr std::int64_t kUnitCoefficient = std::int64_t{1} << 30;
 
 // Static curve with a soft knee, as the gain in dB at the given input level.
 double computeGainDb(const CompressorConfig& config, double levelDb) {
@@ -77,7 +78,9 @@ void Compressor::process(std::int32_t* samples, std::size_t count) {
         const std::int64_t detectorLevel = std::min(std::abs(sample), kDetectorLimit) << kEnvelopeFractionBits;
         const std::int64_t coefficient =
             detectorLevel > envelopeLevel_ ? parameters.attackCoefficient : parameters.releaseCoefficient;
-        envelopeLevel_ += ((detectorLevel - envelopeLevel_) * coefficient) >> 30;
+        const std::int64_t scaledStep = (detectorLevel - envelopeLevel_) * coefficient;
+        // Rounded toward the detector so the envelope always reaches it.
+        envelopeLevel_ += scaledStep > 0 ? (scaledStep + kUnitCoefficient - 1) >> 30 : scaledStep >> 30;
         const std::int64_t gain = lookupGain(parameters.gainTable, static_cast<std::uint32_t>(envelopeLevel_));
         const std::int64_t output = (sample * gain + (std::int64_t{1} << (kGainFractionBits - 1))) >> kGainFractionBits;
         samples[index] = static_cast<std::int32_t>(std::clamp<std::int64_t>(
