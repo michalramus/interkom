@@ -39,3 +39,8 @@ target_link_libraries(client_config_test PRIVATE interkom_core)
 target_compile_definitions(client_config_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_compile_options(client_config_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME client_config COMMAND client_config_test)
+
+add_executable(cli_test cli_test.cpp)
+target_link_libraries(cli_test PRIVATE interkom_core)
+target_compile_options(cli_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME cli COMMAND cli_test)
