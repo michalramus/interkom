@@ -10,6 +10,7 @@
 struct FileStamp {
     std::int64_t modifiedTicks = 0;
     std::uint64_t sizeBytes = 0;
+    std::uint64_t contentHash = 0; // FNV-1a 64 of the file bytes
     bool operator==(const FileStamp& other) const = default;
 };
 
@@ -25,6 +26,8 @@ public:
 
     // Call on every control tick; true once per change, after the file was stable for one poll.
     bool hasChanged();
+    // Takes the file as it is now as already seen, so it is not reported.
+    void syncToFile();
 
 private:
     std::string path_;

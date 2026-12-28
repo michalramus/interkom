@@ -1,6 +1,8 @@
 #include "config/ConfigWatcher.hpp"
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <utility>
 
 namespace {
@@ -11,7 +13,13 @@ std::optional<FileStamp> readFileStamp(const std::string& path) {
     if (error) return std::nullopt;
     const auto sizeBytes = std::filesystem::file_size(path, error);
     if (error) return std::nullopt;
-    return FileStamp{static_cast<std::int64_t>(modifiedTime.time_since_epoch().count()), sizeBytes};
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return std::nullopt;
+    std::uint64_t contentHash = 14695981039346656037ULL;
+    for (std::istreambuf_iterator<char> byteIt(file), endIt; byteIt != endIt; ++byteIt) {
+        contentHash = (contentHash ^ static_cast<unsigned char>(*byteIt)) * 1099511628211ULL;
+    }
+    return FileStamp{static_cast<std::int64_t>(modifiedTime.time_since_epoch().count()), sizeBytes, contentHash};
 }
 
 } // namespace
@@ -43,4 +51,9 @@ bool ConfigWatcher::hasChanged() {
     reportedStamp_ = latestStamp;
     pendingStamp_.reset();
     return true;
+}
+
+void ConfigWatcher::syncToFile() {
+    if (const std::optional<FileStamp> latestStamp = getStamp_(path_)) reportedStamp_ = latestStamp;
+    pendingStamp_.reset();
 }

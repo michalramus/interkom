@@ -4,6 +4,8 @@
 #include "config/ConfigWatcher.hpp"
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 
 using namespace std::chrono_literals;
@@ -83,9 +85,29 @@ void testChangeThenRevertDoesNotTrigger() {
     CHECK(!fixture.pollAfterInterval());
 }
 
+// Same size and modification time, different bytes: only the content tells.
+void testSameStampDifferentContentTriggers() {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "interkom_config_watcher_test.hcl";
+    const auto writeText = [&](const std::string& text) {
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    };
+    writeText("aaaa");
+    const auto modifiedTime = std::filesystem::last_write_time(path);
+    std::chrono::steady_clock::time_point now{std::chrono::seconds(1000)};
+    ConfigWatcher watcher{path.string(), 1000ms, {}, [&] { return now; }};
+    writeText("bbbb");
+    std::filesystem::last_write_time(path, modifiedTime);
+    now += 1000ms;
+    CHECK(!watcher.hasChanged());
+    now += 1000ms;
+    CHECK(watcher.hasChanged());
+    std::filesystem::remove(path);
+}
+
 } // namespace
 
 int main() {
+    testSameStampDifferentContentTriggers();
     testNoChangeNoTrigger();
     testChangeTriggersAfterOneStablePoll();
     testChangingFileWaitsUntilStable();
