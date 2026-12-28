@@ -293,6 +293,25 @@ void testExampleFile() {
 
 } // namespace
 
+void testSetFlagRequiresMembership() {
+    TempFile file;
+    StateDb db = loadOk(file.str());
+    const auto error = db.setMute(kUuidAnna, "other", true, {"stage"});
+    CHECK(error.has_value() && hasText(*error, "not a member"));
+    CHECK(db.setDeaf(kUuidAnna, "other", true, {"stage"}).has_value());
+    CHECK(db.getClientIds().empty());
+    CHECK(!fs::exists(file.path));
+}
+
+void testEmptyClientBlockIsDropped() {
+    TempFile file;
+    writeText(file.path, std::string("client \"") + kUuidAnna + "\" {\n}\n");
+    StateDb db = loadOk(file.str());
+    CHECK(db.getClientIds().empty());
+    CHECK(!db.cleanUp(makeSettings()));
+    CHECK(!hasText(readText(file.path), kUuidAnna));
+}
+
 int main() {
     testMissingFileIsEmpty();
     testLoadFullExample();
@@ -309,6 +328,8 @@ int main() {
     testIdsLowercased();
     testDescribe();
     testExampleFile();
+    testSetFlagRequiresMembership();
+    testEmptyClientBlockIsDropped();
     std::cout << "state_db_test ok\n";
     return 0;
 }

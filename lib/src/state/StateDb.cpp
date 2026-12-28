@@ -211,6 +211,9 @@ std::map<std::string, GroupState> StateDb::getClientStates(const std::string& cl
 std::vector<std::string> StateDb::getClientIds() const {
     std::vector<std::string> clientIds;
     for (const auto& entry : clients_) {
+        if (entry.second.empty()) {
+            continue;
+        }
         clientIds.push_back(entry.first);
     }
     return clientIds;
@@ -307,6 +310,9 @@ std::optional<std::string> StateDb::commit(Snapshot nextSnapshot) {
 std::optional<std::string> StateDb::setGroupFlags(const std::string& clientId, const std::optional<std::string>& groupId,
                                                   const std::vector<std::string>& memberGroupIds, bool GroupState::*flag,
                                                   bool value) {
+    if (groupId && std::find(memberGroupIds.begin(), memberGroupIds.end(), *groupId) == memberGroupIds.end()) {
+        return "client is not a member of group '" + *groupId + "'";
+    }
     Snapshot nextSnapshot = getSnapshot();
     const std::string canonicalId = toLowerAscii(clientId);
     const std::vector<std::string> groupIds = groupId ? std::vector<std::string>{*groupId} : memberGroupIds;
@@ -370,7 +376,7 @@ std::optional<std::string> StateDb::cleanUp(const ServerSettings& settings) {
                                       groupConfig->members.end();
             groupEntry = isMember ? std::next(groupEntry) : clientEntry->second.erase(groupEntry);
         }
-        ++clientEntry;
+        clientEntry = clientEntry->second.empty() ? nextSnapshot.clients.erase(clientEntry) : std::next(clientEntry);
     }
     for (auto unknownEntry = nextSnapshot.unknownClients.begin(); unknownEntry != nextSnapshot.unknownClients.end();) {
         unknownEntry = settings.findClient(unknownEntry->first) != nullptr ? nextSnapshot.unknownClients.erase(unknownEntry)
