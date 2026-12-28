@@ -6,6 +6,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <locale>
 #include <memory>
 #include <sstream>
@@ -298,36 +299,46 @@ private:
         return decodeQuoted(text_.substr(rawStart, rawEnd - rawStart));
     }
 
-    std::optional<Value> readNumber(TSNode node) {
+    // A number literal; an integer outside int64 reads as a double.
+    std::optional<Value> readNumber(TSNode node, bool isNegative) {
         std::string_view numberText = getText(node);
-        if (numberText.rfind("0x", 0) == 0) {
+        std::string signedText = (isNegative ? "-" : "") + std::string(numberText);
+        bool isHex = numberText.rfind("0x", 0) == 0;
+        if (!isHex && numberText.find_first_of(".eE") == std::string_view::npos) {
             std::int64_t intValue = 0;
             auto [numberEnd, errorCode] =
-                std::from_chars(numberText.data() + 2, numberText.data() + numberText.size(), intValue, 16);
+                std::from_chars(signedText.data(), signedText.data() + signedText.size(), intValue);
+            if (errorCode == std::errc() && numberEnd == signedText.data() + signedText.size()) {
+                return Value(intValue);
+            }
+            if (errorCode != std::errc::result_out_of_range) {
+                return setUnsupported(node);
+            }
+        }
+        if (isHex) {
+            std::uint64_t unsignedValue = 0;
+            auto [numberEnd, errorCode] =
+                std::from_chars(numberText.data() + 2, numberText.data() + numberText.size(), unsignedValue, 16);
             if (errorCode != std::errc() || numberEnd != numberText.data() + numberText.size()) {
                 return setUnsupported(node);
             }
-            return Value(intValue);
-        }
-        if (numberText.find_first_of(".eE") != std::string_view::npos) {
-            std::istringstream stream{std::string(numberText)};
-            stream.imbue(std::locale::classic());
-            double doubleValue = 0.0;
-            stream >> doubleValue;
-            if (stream.fail()) {
-                return setUnsupported(node);
+            if (unsignedValue <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+                std::int64_t intValue = static_cast<std::int64_t>(unsignedValue);
+                return Value(isNegative ? -intValue : intValue);
             }
-            return Value(doubleValue);
+            return Value(static_cast<double>(unsignedValue) * (isNegative ? -1 : 1));
         }
-        std::int64_t intValue = 0;
-        auto [numberEnd, errorCode] = std::from_chars(numberText.data(), numberText.data() + numberText.size(), intValue);
-        if (errorCode != std::errc() || numberEnd != numberText.data() + numberText.size()) {
+        std::istringstream stream{signedText};
+        stream.imbue(std::locale::classic());
+        double doubleValue = 0.0;
+        stream >> doubleValue;
+        if (stream.fail()) {
             return setUnsupported(node);
         }
-        return Value(intValue);
+        return Value(doubleValue);
     }
 
-    std::optional<Value> readLiteral(TSNode node) {
+    std::optional<Value> readLiteral(TSNode node, bool isNegative = false) {
         std::vector<TSNode> children = getChildren(node);
         if (children.size() != 1) {
             return setUnsupported(node);
@@ -335,7 +346,7 @@ private:
         TSNode literalNode = children.front();
         std::string_view literalType = getNodeType(literalNode);
         if (literalType == "numeric_lit") {
-            return readNumber(literalNode);
+            return readNumber(literalNode, isNegative);
         }
         if (literalType == "bool_lit") {
             return Value(getText(literalNode) == "true");
@@ -439,12 +450,9 @@ private:
             std::vector<TSNode> operationChildren = getChildren(children.front());
             if (operationChildren.size() == 2 && getText(operationChildren[0]) == "-" &&
                 getNodeType(operationChildren[1]) == "literal_value") {
-                std::optional<Value> numberValue = readLiteral(operationChildren[1]);
-                if (numberValue && numberValue->isInt()) {
-                    return Value(-numberValue->getInt());
-                }
-                if (numberValue && numberValue->isDouble()) {
-                    return Value(-numberValue->getDouble());
+                std::optional<Value> numberValue = readLiteral(operationChildren[1], true);
+                if (numberValue && numberValue->isNumber()) {
+                    return numberValue;
                 }
             }
         }

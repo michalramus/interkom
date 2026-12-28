@@ -54,7 +54,12 @@ bool isIdentifier(std::string_view text) {
             return false;
         }
     }
-    return text != "true" && text != "false" && text != "null";
+    for (std::string_view keyword : {"true", "false", "null", "for", "if", "in"}) {
+        if (text == keyword) {
+            return false;
+        }
+    }
+    return true;
 }
 
 double Value::getDouble() const {
@@ -82,8 +87,15 @@ std::string quoteString(const std::string& text) {
     std::string quotedText = "\"";
     for (std::size_t i = 0; i < text.size(); ++i) {
         char c = text[i];
-        bool isTemplateStart = (c == '$' || c == '%') && i + 1 < text.size() && text[i + 1] == '{';
-        if (isTemplateStart) {
+        std::size_t runEnd = i;
+        while ((c == '$' || c == '%') && runEnd < text.size() && text[runEnd] == c) {
+            ++runEnd;
+        }
+        bool isTemplateStart = runEnd > i && runEnd < text.size() && text[runEnd] == '{';
+        if (isTemplateStart && runEnd - i > 1) {
+            // Only the last character of the run may use the doubled form.
+            quotedText += c == '$' ? "\\u0024" : "\\u0025";
+        } else if (isTemplateStart) {
             quotedText += c;
             quotedText += c;
         } else if (c == '"') {

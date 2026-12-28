@@ -76,7 +76,7 @@ inline Value::Value(Object objectValue) : data(std::move(objectValue)) {}
 // Nullopt for a non-finite double.
 std::optional<std::string> formatValue(const Value& value);
 
-// True for a bare HCL identifier: ASCII letter or _ first, then letters, digits, _ or -.
+// True for a bare HCL identifier: ASCII letter or _ first, then letters, digits, _ or -; not a keyword.
 bool isIdentifier(std::string_view text);
 
 // A quoted, escaped HCL string literal.
