@@ -85,7 +85,8 @@ bool isReadable(std::intptr_t socketValue) {
 // True if the last send failed only because it would have waited or the OS had no buffers.
 bool isWouldBlock() {
 #ifdef _WIN32
-    return ::WSAGetLastError() == WSAEWOULDBLOCK;
+    const int error = ::WSAGetLastError();
+    return error == WSAEWOULDBLOCK || error == WSAENOBUFS;
 #else
     return errno == EWOULDBLOCK || errno == EAGAIN || errno == ENOBUFS;
 #endif
