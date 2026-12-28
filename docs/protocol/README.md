@@ -23,10 +23,20 @@ side to do something. **Response** = the answer to exactly one request.
   - The server compares bytes as they arrive; as soon as they cannot be the
     start of either prefix, it closes the connection.
 - Raw TCP: frames are lines, each ending with one LF (`\n`, 0x0A).
-- WebSocket: each text message carries exactly one frame, without the trailing
-  LF; a receiver strips one trailing LF if present. Binary messages close the
-  connection (status 1003).
+- WebSocket: see [WebSocket](#websocket).
 - Everything is UTF-8. Invalid UTF-8 is a bad frame (400).
+
+### WebSocket
+
+- Text messages only; a binary message closes the connection (status 1003).
+- One frame per message, without the trailing LF; a receiver strips one
+  trailing LF if present.
+- Fragmented messages are not supported: the receiver closes with 1003.
+- A message over 65536 bytes: the receiver closes with 1009.
+- Ping and pong as in RFC 6455; the close handshake is the normal one.
+- HTTP upgrade failures: a target other than `/raptor` gets HTTP `404`, a
+  malformed upgrade request gets HTTP `400`; the server then closes the
+  connection. Bytes that match neither prefix close it silently.
 
 ## Frame
 
@@ -79,11 +89,13 @@ Parsing rules:
    `CONF-CHG`, class 3, id 1, argc 0).
 4. Arg: split at its only `:` into key and value, then unescape the value.
 5. argc MUST equal the number of args. Keys MUST be unique within a frame.
-6. The command is identified by class and id; the command name MUST match the
-   one in [Classes and ids](#classes-and-ids).
+6. The command is identified by class and id, see
+   [Classes and ids](#classes-and-ids). A class/id pair that is not listed
+   there is unknown (501, even if the class is known). A known pair whose name
+   differs from the listed one is a bad frame (400).
 7. Args may come in any order. Receivers MUST ignore keys they do not know.
 
-Any violation is a bad frame (400). Because separators inside values are always
+Any other violation is a bad frame (400). Because separators inside values are always
 escaped, a raw frame contains `|`, `~` and `:` only as separators.
 
 ### Escaping
@@ -127,9 +139,21 @@ Any other character after `\` is a bad frame (400). Example: the group name
   the response's own args.
 - A `0` response has no args unless [commands.md](commands.md) lists some.
 - A non-zero response MAY carry `error:<text>`, a human-readable message.
-- If the request name could not be parsed, the response name is `ERROR-0-0`.
+- If the request name could not be parsed, the response name is
+  `ERROR-0-0-<argc>` (class 0, id 0, see [Classes and ids](#classes-and-ids)).
 - A request without a response for 5 s means the connection is broken (see
   [Lifecycle](#connection-lifecycle)).
+
+### Versions
+
+- The request prefix carries the sender's version. A receiver that does not
+  support it answers 505.
+- A response prefix carries the server's highest supported version, which may
+  differ from the request's. Receivers MUST accept it.
+- The REGISTER 0 response and every 505 response add the arg
+  `versions:<comma list>` with all versions the server supports.
+- After a 505 to REGISTER the client surfaces the error and retries
+  registration every 60 s, not faster. It MAY pick a version from `versions`.
 
 No ACK command exists: every request is answered over reliable TCP, so the
 response is the acknowledgement.
@@ -168,17 +192,18 @@ failed.
 | Code | Meaning | Sent when |
 |---|---|---|
 | 0 | OK | done |
-| 400 | Bad frame | grammar, escaping, argc, duplicate key, invalid UTF-8, name not matching class/id |
-| 404 | Not found | unknown group or client id, or the client is not a member of the group |
+| 400 | Bad frame | grammar, escaping, argc, duplicate key, invalid UTF-8, known class/id with another name |
+| 403 | Forbidden | a client unknown to the server config used SEND-TO, ALARM or RELOAD |
+| 404 | Not found | group or client id not in the config, or the client is not a member of the group |
 | 409 | Conflict | REGISTER: the SSRC is used by another session |
 | 413 | Frame too long | line over 65536 bytes |
 | 422 | Invalid argument | required arg missing, wrong type, out of range, wrong combination |
-| 440 | No session | this connection has no registered session |
+| 440 | No session | no session for this connection: it never registered, or its session ended |
 | 460 | Config invalid | RELOAD: the config file does not load; the old config stays |
-| 480 | Target offline | ALARM: no target client is connected |
+| 480 | Target offline | ALARM: no target client is connected (including a configured client that never connected) |
 | 500 | Internal error | unexpected failure on the receiver |
-| 501 | Unknown command | class/id not known, or not accepted in this direction |
-| 505 | Version not supported | prefix version is not 1; the receiver closes the connection after the response |
+| 501 | Unknown command | class/id pair not known (also a known class with an unknown id), or not accepted in this direction |
+| 505 | Version not supported | prefix version is not 1; the response carries `versions`; the receiver closes the connection after it |
 
 ## Classes and ids
 
@@ -187,7 +212,7 @@ connection, otherwise 440.
 
 | Class | Id | Command | Direction | Session | Retried |
 |---|---|---|---|---|---|
-| 0 | 0 | ERROR | response name only | | |
+| 0 | 0 | ERROR | response name only, never a request | | |
 | 1 session | 1 | REGISTER | C→S | no | |
 | | 2 | PING | C→S | yes | |
 | | 3 | BYE | both | yes | |
@@ -214,32 +239,43 @@ client connected". Classes 5-8 and 10 and up are free.
 Client:
 
 1. Connects to the server's TCP port. If that fails, it tries again every 1 s.
-2. Sends REGISTER first. Its response carries the server RTP port and the full
-   effective config.
+2. Sends REGISTER first. Its response carries the server RTP port
+   (`serverRtpPort`) and the full effective config.
 3. Sends PING every `ping.intervalMs` (1000), forever.
 4. The connection is broken when TCP fails, when a request gets no response for
    5 s, when a response is 440, or when the server sends BYE. Then the client
-   closes the connection and goes back to step 1.
-5. After a new REGISTER it keeps its pending retried commands (see
-   [Retried commands](#retried-commands)).
+   closes the connection and goes back to step 1. After a 505 it waits 60 s
+   instead (see [Versions](#versions)).
+5. After a new REGISTER it keeps its pending retried commands and resolves
+   them against the new config (see [Retried commands](#retried-commands)).
+   It re-sends an active SEND-TO if its user still holds it: the server
+   forgets the talk state with the old session.
 6. On shutdown it sends BYE and closes after the response (or after 5 s).
 
 Server:
 
 - REGISTER creates a session in memory: client id, SSRC, client RTP address
   (TCP peer IP + `rtpPort`), connection, last PING time, SEND-TO state. Nothing
-  of it is written to the DB except an unknown client id.
+  of it is written to the DB except an unknown client id. An SSRC held by
+  another session is refused with 409 before anything is created.
+- The session is bound to the client id, not to the socket. A TCP close
+  without BYE keeps the session, its SSRC and its RTP sending until the client
+  registers again or 5 minutes pass without PING.
 - A REGISTER with a client id that already has a session replaces it: the old
   SSRC is forgotten (RTP reset), its SEND-TO is dropped, its pending retried
-  commands are dropped, and its old connection, if another one, is closed.
-- 5 minutes without PING: the server drops the session (RTP reset) and closes
-  its connection.
-- BYE from the client: the server drops the session at once.
+  commands are dropped, and its old connection, if still open, is closed.
+- Only BYE from the client or 5 minutes without PING end a session (RTP reset,
+  connection closed if open). The server's pending slots end with it.
 - RTP packets with an SSRC that no session holds are dropped.
+
+Known limitation: two devices with the same client id (a cloned config) replace
+each other on every REGISTER and fight over the session. The newer REGISTER
+wins; the server logs each replacement.
 
 ## RTP rules
 
-- One server UDP port for all clients, sent in the REGISTER response. The
+- One server UDP port for all clients, sent as `serverRtpPort` in the REGISTER
+  response. The
   server tells clients apart by SSRC.
 - A client sends RTP only while it is unmuted in at least one of its groups or
   has an active SEND-TO.
@@ -253,17 +289,42 @@ repeats the request every 1 s, each time with a new frame id, until a response
 to any of the attempts arrives.
 
 - 0 confirms the state. A non-zero code ends the retries as failed.
-- One pending slot per state and group: mute (MUTE/UNMUTE), deaf (DEAF/UNDEAF)
-  and send (SEND-TO/SEND-STOP). A newer command replaces the pending one in its
-  slot; only responses to attempts of the newest command count. A command
-  without `group` (all groups) also clears the per-group slots of its state.
-- Client: pending slots survive a reconnect. After the new REGISTER response
-  the client drops slots for groups that are no longer in `groups`, then
-  resends the rest.
-- Server: pending slots die with the session; the REGISTER response carries
-  the server's state anyway.
+- Slots: per state (mute = MUTE/UNMUTE, deaf = DEAF/UNDEAF) one slot per group
+  plus one all-groups slot; one slot for send (SEND-TO/SEND-STOP). A slot holds
+  the newest unconfirmed command; only responses to its attempts count.
+- A newer command replaces every older slot of its state that it overlaps:
+  - a command without `group` (all groups) replaces all slots of its state;
+  - a command with `group` g first turns a pending all-groups slot into one
+    slot per group the sender has, with the same command, then replaces slot g.
+- Pending state wins on the client: while a slot is pending, server-sent state
+  for its groups (REGISTER response, CONF-CHG) does not override the client's
+  value; the retry continues and the server's response settles it. Likewise a
+  pending send slot decides the client's talk state.
+- Client reconnect: after the new REGISTER response the client drops mute/deaf
+  slots whose group is not in its `groups` (all-groups slots stay), keeps the
+  send slot, and resends the rest. A 404 to a SEND-TO makes the client clear
+  its talk state and show it.
+- Server: pending slots end with the session.
 
 The requests are idempotent: receiving one twice is harmless.
+
+### Client and server commands that cross
+
+The server is master: its DB is the truth and both ends end with its value.
+
+- The server applies C→S commands in arrival order; its 0 is final.
+- Server, on a C→S mute/deaf command while its own S→C slot overlapping it is
+  pending: applies the client's command, answers 0 and drops its slot (latest
+  wins at the server).
+- Client, on an S→C mute/deaf command overlapping its own pending slot:
+  answers 0 and does not apply it. Its pending command then reaches the
+  server, which applies it.
+
+An S→C command the server sent before it received the client's command is
+ignored by the client and replaced at the server. One the server sent after
+answering the client's command reaches the client after that answer, when no
+slot is left, so the client applies it.
+See [sequences.md](sequences.md#crossing-mute).
 
 ## Open questions
 
