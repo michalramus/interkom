@@ -27,6 +27,7 @@ std::optional<std::uint32_t> parseBoundedNumber(const std::string& text, std::ui
 }
 
 constexpr std::uint32_t kMaxAlarmSeconds = 60;
+constexpr int kMaxPercent = 200;
 
 constexpr auto kRetryInterval = std::chrono::seconds(1);
 
@@ -86,6 +87,33 @@ std::uint32_t ServerCommands::requestClientState(const std::string& clientId, co
     }
     if (const control::Session* session = registry_.findSession(clientId)) placeStateSlot(*session, kind, groupId, value);
     return protocol::code::kOk;
+}
+
+bool ServerCommands::requestClientVolume(const std::string& clientId, int volumePercent) {
+    return sendPercentRequest(clientId, "SET-VOLUME", 1, "volume", volumePercent);
+}
+
+bool ServerCommands::requestClientGain(const std::string& clientId, int gainPercent) {
+    return sendPercentRequest(clientId, "SET-GAIN", 2, "gain", gainPercent);
+}
+
+bool ServerCommands::sendPercentRequest(const std::string& clientId, const char* command, std::uint32_t commandId,
+                                        const char* key, int percent) {
+    if (percent < 0 || percent > kMaxPercent) return false;
+    const control::Session* session = registry_.findSession(clientId);
+    if (session == nullptr || !session->connectionId) return false;
+    protocol::Frame request;
+    request.command = command;
+    request.commandClass = 2;
+    request.commandId = commandId;
+    request.args.emplace_back(key, std::to_string(percent));
+    link_.sendRequest(*session->connectionId, std::move(request),
+                      [this, lifetime = std::weak_ptr<bool>(lifetimeToken_), clientId](std::optional<protocol::Frame> response) {
+                          if (lifetime.expired() || !response || *response->responseCode == protocol::code::kOk) return;
+                          writeLog_("client " + clientId + " refused " + response->command + ": " +
+                                    std::to_string(*response->responseCode));
+                      });
+    return true;
 }
 
 void ServerCommands::onTick() {

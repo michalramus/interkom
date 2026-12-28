@@ -552,6 +552,31 @@ void testAlarmErrors() {
     CHECK(fixture.link.takeNewLines().empty());
 }
 
+void testVolumeAndGainRequests() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(fixture.commands.requestClientVolume(kAnna, 80));
+    CHECK(fixture.commands.requestClientGain(kAnna, 120));
+    CHECK(fixture.link.takeNewLines() ==
+          (std::vector<std::string>{"RAPTOR:1:1|SET-VOLUME-2-1-1~volume:80", "RAPTOR:1:2|SET-GAIN-2-2-1~gain:120"}));
+    CHECK(fixture.link.sentRequests.back().connectionId == 1);
+    fixture.link.answer(1, 422);
+    CHECK(fixture.logLines.size() == 1);
+    fixture.tickAfter(2s); // not retried
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testVolumeAndGainNeedConnectedClientAndRange() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(!fixture.commands.requestClientVolume(kAnna, 201));
+    CHECK(!fixture.commands.requestClientGain(kAnna, -1));
+    CHECK(!fixture.commands.requestClientVolume(kCleo, 100));
+    CHECK(fixture.commands.requestClientGain(kAnna, 0));
+    CHECK(fixture.commands.requestClientVolume(kAnna, 200));
+    CHECK(fixture.link.takeNewLines().size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -587,6 +612,8 @@ int main() {
     testAlarmIsForwardedToTarget();
     testAlarmToOfflineTargetIs480();
     testAlarmErrors();
+    testVolumeAndGainRequests();
+    testVolumeAndGainNeedConnectedClientAndRange();
     std::cout << "server_commands: all tests passed\n";
     return 0;
 }

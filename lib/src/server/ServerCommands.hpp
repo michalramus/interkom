@@ -30,6 +30,9 @@ public:
     // Sets a client's mute or deaf state at the server and sends it to the client until answered; 0, 404 or 500.
     std::uint32_t requestClientState(const std::string& clientId, control::StateKind kind,
                                      const std::optional<std::string>& groupId, bool value);
+    // Sends SET-VOLUME or SET-GAIN once; false when the client is not connected or the percent is not 0..200.
+    bool requestClientVolume(const std::string& clientId, int volumePercent);
+    bool requestClientGain(const std::string& clientId, int gainPercent);
     // Resends pending server requests and drops the ones whose session ended.
     void onTick();
 
@@ -48,6 +51,9 @@ private:
                                        control::StateKind kind, bool value);
     protocol::Frame handleSendTo(control::ConnectionId connectionId, const protocol::Frame& request);
     protocol::Frame handleSendStop(control::ConnectionId connectionId, const protocol::Frame& request);
+    // Sends a not retried percent request; a refusal is only logged.
+    bool sendPercentRequest(const std::string& clientId, const char* command, std::uint32_t commandId, const char* key,
+                            int percent);
     protocol::Frame handleAlarm(control::ConnectionId connectionId, const protocol::Frame& request);
     bool isConfigGroup(const std::string& groupId) const;
     // The client's groups in config order.
