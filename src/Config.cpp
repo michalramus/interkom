@@ -106,6 +106,8 @@ std::optional<std::string> validate(const JitterConfig& c) {
         {c.depthSmoothingPulls > kMaxSmoothingPulls, "jitter depthSmoothingPulls must be <= 65535"},
         {c.adjustEveryPulls == 0, "jitter adjustEveryPulls must be > 0"},
         {c.adjustEveryPulls > kMaxAdjustEveryPulls, "jitter adjustEveryPulls must be <= 65535"},
+        {c.marginFromChunks == 0, "jitter marginFromChunks must be >= 1"},
+        {c.maxHoleChunks > c.storeChunks, "jitter maxHoleChunks must be <= storeChunks"},
     });
 }
 

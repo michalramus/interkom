@@ -80,6 +80,10 @@ struct JitterConfig {
     std::uint32_t adjustDeadbandSamples = 16;
     // The regulator repeats or skips at most one sample per this many pulls.
     std::uint32_t adjustEveryPulls = 2;
+    // Levels from this T on keep the shrink margin; the small ones need none.
+    std::uint32_t marginFromChunks = 10;
+    // The queue is followed across holes of at most this many missing slots; a packet beyond a longer gap is a stray.
+    std::uint32_t maxHoleChunks = 8;
 };
 
 // Turns packets that arrive whenever into exactly one chunk per pull, on time.
@@ -182,6 +186,8 @@ class JitterBuffer final : public Input {
     std::uint32_t smoothingPulls_;
     std::uint32_t deadbandSamples_;
     std::uint32_t adjustEveryPulls_;
+    std::uint32_t marginFromChunks_;
+    std::uint32_t maxHoleChunks_;
     std::uint32_t levelCount_;
     std::uint32_t startLevel_;
     std::array<std::uint16_t, kMaxDepthLevels> levels_{}; // depthLevelsChunks, copied

@@ -40,6 +40,7 @@ void defaultsKeepToday() {
     CHECK(jitter.shrinkAllowedLost == 2);
     CHECK(jitter.depthSmoothingPulls == 400);
     CHECK(jitter.adjustDeadbandSamples == 16 && jitter.adjustEveryPulls == 2);
+    CHECK(jitter.marginFromChunks == 10 && jitter.maxHoleChunks == 8);
     const ClientConfig client;
     CHECK(client.bindAddress == "0.0.0.0");
     CHECK(client.statsInterval == std::chrono::seconds{1});
@@ -177,6 +178,14 @@ void device() {
 void jitter() {
     const auto error = [](const JitterConfig& j) { return validate(j).value_or(""); };
     JitterConfig c;
+    c.marginFromChunks = 0;
+    CHECK(error(c) == "jitter marginFromChunks must be >= 1");
+    c = {};
+    c.maxHoleChunks = c.storeChunks + 1;
+    CHECK(error(c) == "jitter maxHoleChunks must be <= storeChunks");
+    c.maxHoleChunks = c.storeChunks;
+    CHECK(!validate(c));
+    c = {};
     c.depthLevelsChunks = {};
     CHECK(error(c) == "jitter depthLevelsChunks must not be empty");
     c = {};

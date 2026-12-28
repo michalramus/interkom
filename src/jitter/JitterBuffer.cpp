@@ -17,11 +17,6 @@
 
 namespace {
 
-// Levels from this T on keep the shrink margin; the small ones need none.
-constexpr std::uint32_t kMarginFromChunks = 10;
-// The queue is followed across holes of at most this many missing slots; a packet beyond a longer gap is a stray.
-constexpr std::uint32_t kMaxHoleChunks = 8;
-
 // Min-heap order: the earliest timestamp on top.
 bool isLaterChunk(const Chunk& a, const Chunk& b) {
     return isBefore(b.timestamp, a.timestamp);
@@ -39,6 +34,7 @@ JitterBuffer::JitterBuffer(const AudioConfig& audio, const JitterConfig& config)
       shrinkMarginChunks_(config.shrinkMarginChunks),
       shrinkAllowedLost_(config.shrinkAllowedLost), smoothingPulls_(std::max<std::uint32_t>(1, config.depthSmoothingPulls)),
       deadbandSamples_(config.adjustDeadbandSamples), adjustEveryPulls_(config.adjustEveryPulls),
+      marginFromChunks_(config.marginFromChunks), maxHoleChunks_(config.maxHoleChunks),
       levelCount_(narrowed<std::uint32_t>(config.depthLevelsChunks.size())), startLevel_(config.startLevel),
       inbox_(inboxChunks_ + 1U), consumeSamples_(frames()), level_(config.startLevel) {
     assert(audio.framesPerChunk <= kMaxFrames && "framesPerChunk exceeds Chunk::samples");
@@ -115,10 +111,10 @@ std::uint32_t JitterBuffer::getDepthSamples() {
             presentSlots_[static_cast<std::size_t>(aheadSamples / chunkFrames)] = 1;
         }
     }
-    // The span ends at the last packet reached across holes of at most kMaxHoleChunks slots.
+    // The span ends at the last packet reached across holes of at most maxHoleChunks_ slots.
     depthSpanChunks_ = 0;
     std::uint32_t gapChunks = 0;
-    for (std::size_t i = 0; i < presentSlots_.size() && gapChunks <= kMaxHoleChunks; ++i) {
+    for (std::size_t i = 0; i < presentSlots_.size() && gapChunks <= maxHoleChunks_; ++i) {
         if (presentSlots_[i] != 0) {
             depthSpanChunks_ = static_cast<std::uint32_t>(i) + 1;
             gapChunks = 0;
@@ -353,7 +349,7 @@ void JitterBuffer::updatePolicy() {
 
 std::uint32_t JitterBuffer::getLevelFor(std::uint32_t jitterChunks) const {
     for (std::uint32_t i = 0; i + 1 < levelCount_; ++i) {
-        const std::uint32_t marginChunks = levels_[i] < kMarginFromChunks ? 0 : shrinkMarginChunks_;
+        const std::uint32_t marginChunks = levels_[i] < marginFromChunks_ ? 0 : shrinkMarginChunks_;
         if (levels_[i] >= jitterChunks + marginChunks) {
             return i;
         }
