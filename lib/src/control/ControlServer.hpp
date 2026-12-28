@@ -46,6 +46,7 @@ struct ControlServerConfig {
     std::uint16_t controlPort = 7000; // 0 picks a free port
     std::chrono::milliseconds requestTimeout{5000};
     std::chrono::milliseconds tickInterval{1000};
+    std::chrono::milliseconds acceptRetryDelay{100}; // pause after a failed accept
 };
 
 // TCP server of the RAPTOR protocol; everything runs on the io_context's thread.
@@ -89,6 +90,8 @@ private:
     ControlServerConfig config_;
     asio::ip::tcp::acceptor acceptor_;
     asio::steady_timer tickTimer_;
+    asio::steady_timer acceptRetryTimer_;
+    bool isAcceptFailing_ = false;
     ControlHandler* handler_ = nullptr;
     bool isStopped_ = false;
     ConnectionId nextConnectionId_ = 1;

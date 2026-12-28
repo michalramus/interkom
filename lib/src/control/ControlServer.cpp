@@ -2,6 +2,7 @@
 
 #include <array>
 #include <deque>
+#include <iostream>
 #include <utility>
 
 namespace control {
@@ -46,7 +47,7 @@ struct ControlServer::Connection {
 };
 
 ControlServer::ControlServer(asio::io_context& ioContext, ControlServerConfig config)
-    : ioContext_(ioContext), config_(std::move(config)), acceptor_(ioContext), tickTimer_(ioContext) {}
+    : ioContext_(ioContext), config_(std::move(config)), acceptor_(ioContext), tickTimer_(ioContext), acceptRetryTimer_(ioContext) {}
 
 ControlServer::~ControlServer() {
     handler_ = nullptr;
@@ -70,6 +71,7 @@ void ControlServer::stop() {
     asio::error_code ignoredError;
     acceptor_.close(ignoredError);
     tickTimer_.cancel();
+    acceptRetryTimer_.cancel();
     while (!connections_.empty()) dropConnection(connections_.begin()->second);
 }
 
@@ -80,14 +82,23 @@ std::uint16_t ControlServer::getLocalPort() const {
 void ControlServer::acceptNext() {
     acceptor_.async_accept([this](asio::error_code acceptError, asio::ip::tcp::socket socket) {
         if (isStopped_ || acceptError == asio::error::operation_aborted || !acceptor_.is_open()) return;
-        if (!acceptError) {
-            auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket));
-            asio::error_code addressError;
-            asio::ip::tcp::endpoint remoteEndpoint = connection->socket.remote_endpoint(addressError);
-            if (!addressError) connection->peerAddress = remoteEndpoint.address().to_string();
-            connections_[connection->connectionId] = connection;
-            readNext(connection);
+        if (acceptError) {
+            if (!isAcceptFailing_) std::cerr << "control accept failed: " << acceptError.message() << "\n";
+            isAcceptFailing_ = true;
+            acceptRetryTimer_.expires_after(config_.acceptRetryDelay);
+            acceptRetryTimer_.async_wait([this](asio::error_code waitError) {
+                if (isStopped_ || waitError) return;
+                acceptNext();
+            });
+            return;
         }
+        isAcceptFailing_ = false;
+        auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket));
+        asio::error_code addressError;
+        asio::ip::tcp::endpoint remoteEndpoint = connection->socket.remote_endpoint(addressError);
+        if (!addressError) connection->peerAddress = remoteEndpoint.address().to_string();
+        connections_[connection->connectionId] = connection;
+        readNext(connection);
         acceptNext();
     });
 }
