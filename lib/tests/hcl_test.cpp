@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "hcl/HclDocument.hpp"
 
+#include <limits>
 #include <string>
 
 using namespace hcl;
@@ -154,6 +155,137 @@ void parseEmptyText() {
     CHECK(commentsOnly.getRoot().items.empty());
 }
 
+
+const std::string kEditText = R"(# server config
+audio {
+  rate = 12000 # samples per second
+  /* keep */
+  depth = [2, 4]
+}
+
+group "stage" {
+  # members
+  member "a" {
+    volume = 80
+  }
+}
+)";
+
+void setExistingAttributeKeepsComments() {
+    HclDocument document = parseOk(kEditText);
+    CHECK(!document.setAttribute({{"audio", {}}}, "rate", 48000));
+    std::string expectedText = kEditText;
+    expectedText.replace(expectedText.find("12000"), 5, "48000");
+    CHECK(document.toString() == expectedText);
+    CHECK(getValue(*document.findBody({{"audio", {}}}), "rate").getInt() == 48000);
+}
+
+void setMissingAttributeAppendsIndented() {
+    HclDocument document = parseOk(kEditText);
+    CHECK(!document.setAttribute({{"audio", {}}}, "name", "main \"mix\""));
+    CHECK(!document.setAttribute({}, "version", 2));
+    std::string expectedText = kEditText;
+    expectedText.insert(expectedText.find("}\n\ngroup"), "  name = \"main \\\"mix\\\"\"\n");
+    expectedText += "version = 2\n";
+    CHECK(document.toString() == expectedText);
+    CHECK(getValue(*document.findBody({{"audio", {}}}), "name").getString() == "main \"mix\"");
+}
+
+void setAttributeInNestedBlockByLabels() {
+    HclDocument document = parseOk(kEditText);
+    BlockPath memberPath = {{"group", {"stage"}}, {"member", {"a"}}};
+    CHECK(!document.setAttribute(memberPath, "volume", 55));
+    CHECK(!document.setAttribute(memberPath, "mute", true));
+    CHECK(!document.setAttribute(memberPath, "tags", List{"x", 1.5, Object{{"k", nullptr}}}));
+    std::string expectedText = kEditText;
+    expectedText.replace(expectedText.find("80"), 2, "55\n    mute = true\n    tags = [\"x\", 1.5, { k = null }]");
+    CHECK(document.toString() == expectedText);
+    std::optional<HclError> missingError = document.setAttribute({{"group", {"nope"}}}, "a", 1);
+    CHECK(missingError && missingError->kind == HclError::Kind::NotFound);
+    CHECK(document.toString() == expectedText);
+}
+
+void addAndRemoveBlocks() {
+    HclDocument document = parseOk(kEditText);
+    CHECK(!document.addBlock({}, "group", {"foh"}));
+    CHECK(!document.addBlock({{"group", {"foh"}}}, "member", {"b"}));
+    CHECK(!document.setAttribute({{"group", {"foh"}}, {"member", {"b"}}}, "volume", 70));
+    CHECK(document.toString() == kEditText + "group \"foh\" {\n  member \"b\" {\n    volume = 70\n  }\n}\n");
+    CHECK(!document.removeBlock({{"group", {"stage"}}, {"member", {"a"}}}));
+    CHECK(!document.removeBlock({{"group", {"foh"}}}));
+    std::string expectedText = kEditText;
+    expectedText.erase(expectedText.find("  member \"a\""), std::string("  member \"a\" {\n    volume = 80\n  }\n").size());
+    CHECK(document.toString() == expectedText);
+    std::optional<HclError> missingError = document.removeBlock({{"group", {"foh"}}});
+    CHECK(missingError && missingError->kind == HclError::Kind::NotFound);
+}
+
+void addToInlineEmptyBlock() {
+    HclDocument document = parseOk("a {\n  b {}\n}\n");
+    CHECK(!document.setAttribute({{"a", {}}, {"b", {}}}, "x", 1));
+    CHECK(document.toString() == "a {\n  b {\n    x = 1\n  }\n}\n");
+    HclDocument noNewline = parseOk("a = 1");
+    CHECK(!noNewline.setAttribute({}, "b", 2));
+    CHECK(noNewline.toString() == "a = 1\nb = 2\n");
+}
+
+void removeAttributes() {
+    HclDocument document = parseOk(kEditText);
+    CHECK(!document.removeAttribute({{"audio", {}}}, "rate"));
+    CHECK(!document.removeAttribute({{"audio", {}}}, "depth"));
+    CHECK(document.toString() == "# server config\naudio {\n  /* keep */\n}\n" + kEditText.substr(kEditText.find("\ngroup")));
+    std::optional<HclError> missingError = document.removeAttribute({{"audio", {}}}, "rate");
+    CHECK(missingError && missingError->kind == HclError::Kind::NotFound);
+}
+
+void editsInSequenceRoundTrip() {
+    HclDocument document = parseOk(kEditText);
+    std::printf("before:\n%s", document.toString().c_str());
+    CHECK(!document.setAttribute({{"audio", {}}}, "depth", List{1, 2, 3}));
+    CHECK(!document.addBlock({}, "client", {"c1"}));
+    CHECK(!document.setAttribute({{"client", {"c1"}}}, "name", "Ben"));
+    CHECK(!document.setAttribute({{"client", {"c1"}}}, "name", "Cleo"));
+    CHECK(!document.removeAttribute({{"audio", {}}}, "rate"));
+    CHECK(!document.setAttribute({{"group", {"stage"}}, {"member", {"a"}}}, "volume", -3));
+    std::printf("after:\n%s", document.toString().c_str());
+    const std::string expectedText = R"(# server config
+audio {
+  /* keep */
+  depth = [1, 2, 3]
+}
+
+group "stage" {
+  # members
+  member "a" {
+    volume = -3
+  }
+}
+client "c1" {
+  name = "Cleo"
+}
+)";
+    CHECK(document.toString() == expectedText);
+    HclDocument reparsed = parseOk(document.toString());
+    CHECK(reparsed.toString() == expectedText);
+    CHECK(getValue(*reparsed.findBody({{"audio", {}}}), "depth") == Value(List{1, 2, 3}));
+    CHECK(getValue(*reparsed.findBody({{"client", {"c1"}}}), "name").getString() == "Cleo");
+    CHECK(getValue(*reparsed.findBody({{"group", {"stage"}}, {"member", {"a"}}}), "volume").getInt() == -3);
+}
+
+void formatValuesRoundTrip() {
+    Value values[] = {Value(0.1), Value(-2.5), Value(1e20), Value(3.0), Value("a${b}%{c}\x01\r"), Value(Object{{"has space", 1}, {"ok_key", List{}}})};
+    for (const Value& value : values) {
+        HclDocument document = parseOk("");
+        CHECK(!document.setAttribute({}, "v", value));
+        CHECK(getValue(parseOk(document.toString()).getRoot(), "v") == value);
+    }
+    HclDocument document = parseOk("");
+    std::optional<HclError> nanError = document.setAttribute({}, "v", Value(std::numeric_limits<double>::infinity()));
+    CHECK(nanError && nanError->kind == HclError::Kind::InvalidValue);
+    std::optional<HclError> nameError = document.setAttribute({}, "bad name", 1);
+    CHECK(nameError && nameError->kind == HclError::Kind::InvalidValue);
+}
+
 } // namespace
 
 int main() {
@@ -163,6 +295,14 @@ int main() {
     reportUnsupportedExpressions();
     reportSyntaxErrorLine();
     parseEmptyText();
+    setExistingAttributeKeepsComments();
+    setMissingAttributeAppendsIndented();
+    setAttributeInNestedBlockByLabels();
+    addAndRemoveBlocks();
+    addToInlineEmptyBlock();
+    removeAttributes();
+    editsInSequenceRoundTrip();
+    formatValuesRoundTrip();
     std::printf("hcl tests passed\n");
     return 0;
 }
