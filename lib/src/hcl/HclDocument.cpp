@@ -191,14 +191,15 @@ std::optional<TSNode> findFirstErrorNode(TSNode node) {
     return node;
 }
 
-std::string getMissingName(std::string_view nodeType) {
-    if (nodeType == "block_end" || nodeType == "object_end") {
-        return "\"}\"";
+// What a syntax error node stands for: a missing closing bracket or the unexpected text.
+std::string getSyntaxErrorDetail(TSNode errorNode, std::string_view text) {
+    std::string_view missingType = getNodeType(errorNode);
+    if (ts_node_is_missing(errorNode) && (missingType == "}" || missingType == "]" || missingType == ")")) {
+        return "missing \"" + std::string(missingType) + "\"";
     }
-    if (nodeType == "tuple_end") {
-        return "\"]\"";
-    }
-    return std::string(nodeType);
+    std::string_view restText = text.substr(ts_node_start_byte(errorNode));
+    restText = restText.substr(0, std::min<std::size_t>(restText.find('\n'), 20));
+    return restText.empty() ? "unexpected end of file" : "unexpected \"" + std::string(restText) + "\"";
 }
 
 // Builds the Body model of a parsed file.
@@ -514,15 +515,7 @@ ParseResult HclDocument::parse(std::string text, std::string sourceName) {
 
     if (std::optional<TSNode> errorNode = findFirstErrorNode(rootNode)) {
         TSPoint errorPoint = ts_node_start_point(*errorNode);
-        std::string detailText;
-        if (ts_node_is_missing(*errorNode)) {
-            detailText = "missing " + getMissingName(getNodeType(*errorNode));
-        } else {
-            std::uint32_t startByte = ts_node_start_byte(*errorNode);
-            std::string_view errorText = std::string_view(text).substr(startByte, ts_node_end_byte(*errorNode) - startByte);
-            errorText = errorText.substr(0, std::min<std::size_t>(errorText.find('\n'), 20));
-            detailText = errorText.empty() ? "unexpected end of file" : "unexpected \"" + std::string(errorText) + "\"";
-        }
+        std::string detailText = getSyntaxErrorDetail(*errorNode, text);
         int line = static_cast<int>(errorPoint.row) + 1;
         std::string message = sourceName + ":" + std::to_string(line) + ":" + std::to_string(errorPoint.column + 1) +
                               ": syntax error, " + detailText;
