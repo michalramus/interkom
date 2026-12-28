@@ -60,3 +60,8 @@ add_executable(routing_test routing_test.cpp)
 target_link_libraries(routing_test PRIVATE interkom_core)
 target_compile_options(routing_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME routing COMMAND routing_test)
+
+add_executable(rtp_demux_test rtp_demux_test.cpp)
+target_link_libraries(rtp_demux_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(rtp_demux_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME rtp_demux COMMAND rtp_demux_test)

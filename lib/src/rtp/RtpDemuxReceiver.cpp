@@ -1,0 +1,268 @@
+#include "rtp/RtpDemuxReceiver.hpp"
+
+#include <cstring>
+#include <iostream>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using SocketHandle = SOCKET;
+using SocketLength = int;
+#else
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+using SocketHandle = int;
+using SocketLength = socklen_t;
+#endif
+
+namespace {
+
+constexpr std::size_t kRtpHeaderBytes{12};
+constexpr std::size_t kMaxDatagramBytes{2048};
+constexpr int kReceiveTimeoutMs{20}; // how often the receive loop checks for stop
+
+SocketHandle toHandle(std::intptr_t socketValue) { return static_cast<SocketHandle>(socketValue); }
+
+void closeSocket(std::intptr_t socketValue) {
+#ifdef _WIN32
+    ::closesocket(toHandle(socketValue));
+#else
+    ::close(toHandle(socketValue));
+#endif
+}
+
+// Starts Winsock once per process; a no-op elsewhere.
+bool initSockets() {
+#ifdef _WIN32
+    static const bool isStarted = [] {
+        WSADATA wsaData{};
+        return ::WSAStartup(MAKEWORD(2, 2), &wsaData) == 0;
+    }();
+    return isStarted;
+#else
+    return true;
+#endif
+}
+
+bool setReceiveTimeout(std::intptr_t socketValue) {
+#ifdef _WIN32
+    DWORD timeoutMs = kReceiveTimeoutMs;
+    return ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs),
+                        sizeof(timeoutMs)) == 0;
+#else
+    timeval timeout{0, kReceiveTimeoutMs * 1000};
+    return ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
+#endif
+}
+
+std::uint16_t readBigEndian16(const std::uint8_t* bytes) {
+    return static_cast<std::uint16_t>((bytes[0] << 8) | bytes[1]);
+}
+
+std::uint32_t readBigEndian32(const std::uint8_t* bytes) {
+    return (std::uint32_t{bytes[0]} << 24) | (std::uint32_t{bytes[1]} << 16) | (std::uint32_t{bytes[2]} << 8) |
+           std::uint32_t{bytes[3]};
+}
+
+// The L16 payload of an RTP packet; empty optional when the packet is malformed.
+std::optional<std::span<const std::uint8_t>> getPayload(std::span<const std::uint8_t> packet) {
+    if (packet.size() < kRtpHeaderBytes || (packet[0] >> 6) != 2) {
+        return std::nullopt;
+    }
+    std::size_t payloadStart = kRtpHeaderBytes + std::size_t{4} * (packet[0] & 0x0F);
+    if ((packet[0] & 0x10) != 0) {
+        if (packet.size() < payloadStart + 4) {
+            return std::nullopt;
+        }
+        payloadStart += 4 + std::size_t{4} * readBigEndian16(&packet[payloadStart + 2]);
+    }
+    std::size_t payloadEnd = packet.size();
+    if ((packet[0] & 0x20) != 0) {
+        std::size_t paddingBytes = packet.back();
+        payloadEnd = paddingBytes <= payloadEnd ? payloadEnd - paddingBytes : 0;
+    }
+    if (payloadEnd < payloadStart || (payloadEnd - payloadStart) % 2 != 0) {
+        return std::nullopt;
+    }
+    return packet.subspan(payloadStart, payloadEnd - payloadStart);
+}
+
+} // namespace
+
+// One registered SSRC. Only the control thread writes ssrc and callback, while isActive is false.
+struct RtpDemuxReceiver::Slot {
+    std::atomic<bool> isActive{false};
+    std::atomic<std::uint32_t> ssrc{0};
+    Callback callback;
+};
+
+RtpDemuxReceiver::RtpDemuxReceiver(std::size_t maxStreams)
+    : slots_(std::make_unique<Slot[]>(maxStreams)), slotCount_(maxStreams) {}
+
+RtpDemuxReceiver::~RtpDemuxReceiver() { stop(); }
+
+bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port) {
+    if (socket_ != -1 || !initSockets()) {
+        return false;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV | AI_PASSIVE;
+    addrinfo* bindAddresses = nullptr;
+    std::string portText = std::to_string(port);
+    if (::getaddrinfo(address.c_str(), portText.c_str(), &hints, &bindAddresses) != 0) {
+        std::cerr << "rtp demux: bad bind address " << address << "\n";
+        return false;
+    }
+    auto newSocket =
+        static_cast<std::intptr_t>(::socket(bindAddresses->ai_family, bindAddresses->ai_socktype, IPPROTO_UDP));
+    bool isBound = newSocket != -1 &&
+                   ::bind(toHandle(newSocket), bindAddresses->ai_addr,
+                          static_cast<SocketLength>(bindAddresses->ai_addrlen)) == 0 &&
+                   setReceiveTimeout(newSocket);
+    ::freeaddrinfo(bindAddresses);
+    sockaddr_storage boundAddress{};
+    SocketLength boundLength = sizeof(boundAddress);
+    if (!isBound ||
+        ::getsockname(toHandle(newSocket), reinterpret_cast<sockaddr*>(&boundAddress), &boundLength) != 0) {
+        std::cerr << "rtp demux: cannot bind " << address << ":" << port << "\n";
+        if (newSocket != -1) {
+            closeSocket(newSocket);
+        }
+        return false;
+    }
+    localPort_ = boundAddress.ss_family == AF_INET6
+                     ? ntohs(reinterpret_cast<sockaddr_in6*>(&boundAddress)->sin6_port)
+                     : ntohs(reinterpret_cast<sockaddr_in*>(&boundAddress)->sin_port);
+    socket_ = newSocket;
+    isStopping_ = false;
+    receiveThread_ = std::thread([this] { runReceiveLoop(); });
+    return true;
+}
+
+void RtpDemuxReceiver::stop() {
+    if (socket_ == -1) {
+        return;
+    }
+    isStopping_ = true;
+    receiveThread_.join();
+    closeSocket(socket_);
+    socket_ = -1;
+    localPort_ = 0;
+}
+
+bool RtpDemuxReceiver::registerSsrc(std::uint32_t ssrc, Callback callback) {
+    Slot* freeSlot = nullptr;
+    for (std::size_t slotIndex = 0; slotIndex < slotCount_; ++slotIndex) {
+        Slot& slot = slots_[slotIndex];
+        if (!slot.isActive.load(std::memory_order_relaxed)) {
+            freeSlot = freeSlot == nullptr ? &slot : freeSlot;
+        } else if (slot.ssrc.load(std::memory_order_relaxed) == ssrc) {
+            return false;
+        }
+    }
+    if (freeSlot == nullptr) {
+        return false;
+    }
+    freeSlot->callback = std::move(callback);
+    freeSlot->ssrc.store(ssrc, std::memory_order_relaxed);
+    freeSlot->isActive.store(true, std::memory_order_release);
+    return true;
+}
+
+bool RtpDemuxReceiver::unregisterSsrc(std::uint32_t ssrc) {
+    for (std::size_t slotIndex = 0; slotIndex < slotCount_; ++slotIndex) {
+        Slot& slot = slots_[slotIndex];
+        if (!slot.isActive.load(std::memory_order_relaxed) || slot.ssrc.load(std::memory_order_relaxed) != ssrc) {
+            continue;
+        }
+        slot.isActive.store(false, std::memory_order_seq_cst);
+        // A dispatch that saw the slot active is still running while the sequence stays odd.
+        std::uint64_t seenSequence = dispatchSequence_.load(std::memory_order_seq_cst);
+        while (seenSequence % 2 == 1 && dispatchSequence_.load(std::memory_order_seq_cst) == seenSequence) {
+            std::this_thread::yield();
+        }
+        slot.callback = nullptr;
+        return true;
+    }
+    return false;
+}
+
+std::optional<UdpEndpoint> RtpDemuxReceiver::resolveEndpoint(const std::string& address, std::uint16_t port) {
+    if (!initSockets()) {
+        return std::nullopt;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    addrinfo* resolvedAddresses = nullptr;
+    std::string portText = std::to_string(port);
+    if (::getaddrinfo(address.c_str(), portText.c_str(), &hints, &resolvedAddresses) != 0) {
+        return std::nullopt;
+    }
+    UdpEndpoint endpoint;
+    bool isFitting = resolvedAddresses->ai_addrlen <= endpoint.storage.size();
+    if (isFitting) {
+        std::memcpy(endpoint.storage.data(), resolvedAddresses->ai_addr, resolvedAddresses->ai_addrlen);
+        endpoint.length = static_cast<std::uint32_t>(resolvedAddresses->ai_addrlen);
+    }
+    ::freeaddrinfo(resolvedAddresses);
+    return isFitting ? std::optional<UdpEndpoint>{endpoint} : std::nullopt;
+}
+
+bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet) {
+    if (socket_ == -1) {
+        return false;
+    }
+    auto sentBytes = ::sendto(toHandle(socket_), reinterpret_cast<const char*>(packet.data()),
+                              static_cast<int>(packet.size()), 0,
+                              reinterpret_cast<const sockaddr*>(endpoint.storage.data()),
+                              static_cast<SocketLength>(endpoint.length));
+    return sentBytes == static_cast<decltype(sentBytes)>(packet.size());
+}
+
+void RtpDemuxReceiver::runReceiveLoop() {
+    std::array<std::uint8_t, kMaxDatagramBytes> datagram{};
+    while (!isStopping_.load(std::memory_order_relaxed)) {
+        auto receivedBytes = ::recv(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
+                                    static_cast<int>(datagram.size()), 0);
+        if (receivedBytes <= 0) {
+            continue; // timeout, or an ICMP error reported on UDP
+        }
+        dispatchPacket(std::span<const std::uint8_t>(datagram.data(), static_cast<std::size_t>(receivedBytes)));
+    }
+}
+
+void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet) {
+    std::optional<std::span<const std::uint8_t>> payload = getPayload(packet);
+    if (!payload) {
+        malformedCount_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    std::array<std::int16_t, kMaxDatagramBytes / 2> samples{};
+    auto frames = static_cast<std::uint16_t>(payload->size() / 2);
+    for (std::size_t frameIndex = 0; frameIndex < frames; ++frameIndex) {
+        samples[frameIndex] = static_cast<std::int16_t>(readBigEndian16(&(*payload)[frameIndex * 2]));
+    }
+    std::uint32_t timestamp = readBigEndian32(&packet[4]);
+    std::uint32_t ssrc = readBigEndian32(&packet[8]);
+
+    dispatchSequence_.fetch_add(1, std::memory_order_seq_cst);
+    bool isKnown = false;
+    for (std::size_t slotIndex = 0; slotIndex < slotCount_ && !isKnown; ++slotIndex) {
+        Slot& slot = slots_[slotIndex];
+        if (slot.isActive.load(std::memory_order_seq_cst) && slot.ssrc.load(std::memory_order_relaxed) == ssrc) {
+            slot.callback(timestamp, samples.data(), frames);
+            isKnown = true;
+        }
+    }
+    dispatchSequence_.fetch_add(1, std::memory_order_seq_cst);
+    if (!isKnown) {
+        unknownSsrcCount_.fetch_add(1, std::memory_order_relaxed);
+    }
+}

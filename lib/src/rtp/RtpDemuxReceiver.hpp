@@ -1,0 +1,80 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
+
+// A resolved UDP destination, built by RtpDemuxReceiver::resolveEndpoint().
+struct UdpEndpoint {
+    std::array<std::byte, 128> storage{}; // a sockaddr_in or sockaddr_in6
+    std::uint32_t length = 0;
+};
+
+// One UDP port for many RTP senders, told apart by SSRC.
+// Its own thread receives every packet, decodes L16 and calls the callback
+// registered for the packet's SSRC; packets with an unknown SSRC are dropped
+// and counted. The same socket also sends, so replies leave from this port.
+//
+// Threads: one control thread registers and unregisters; the receive thread
+// never allocates, locks or waits. Callbacks run on the receive thread.
+class RtpDemuxReceiver {
+  public:
+    // samples are valid only for the duration of the call.
+    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames)>;
+
+    // maxStreams bounds how many SSRCs can be registered at once.
+    explicit RtpDemuxReceiver(std::size_t maxStreams);
+    ~RtpDemuxReceiver();
+    RtpDemuxReceiver(const RtpDemuxReceiver&) = delete;
+    RtpDemuxReceiver& operator=(const RtpDemuxReceiver&) = delete;
+
+    // Binds address:port (port 0 picks a free one) and starts receiving.
+    bool start(const std::string& address, std::uint16_t port);
+    void stop();
+
+    // The bound port, 0 before start().
+    std::uint16_t getLocalPort() const { return localPort_; }
+
+    // Control thread. False if the SSRC is already registered or all slots are taken.
+    bool registerSsrc(std::uint32_t ssrc, Callback callback);
+
+    // Control thread. Once it returns, the callback is not running and never runs again.
+    // False if the SSRC is not registered.
+    bool unregisterSsrc(std::uint32_t ssrc);
+
+    // Packets dropped because nobody registered their SSRC.
+    std::uint64_t getUnknownSsrcCount() const { return unknownSsrcCount_.load(std::memory_order_relaxed); }
+
+    // Packets dropped because they are not valid L16 RTP.
+    std::uint64_t getMalformedCount() const { return malformedCount_.load(std::memory_order_relaxed); }
+
+    // A numeric address and port as a destination for sendTo().
+    static std::optional<UdpEndpoint> resolveEndpoint(const std::string& address, std::uint16_t port);
+
+    // Sends one datagram from the bound port. False if not started or the send failed.
+    bool sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet);
+
+    struct Slot; // public so the source file can define it
+
+  private:
+    void runReceiveLoop();
+    void dispatchPacket(std::span<const std::uint8_t> packet);
+
+    std::unique_ptr<Slot[]> slots_;
+    std::size_t slotCount_;
+    std::intptr_t socket_ = -1;
+    std::uint16_t localPort_ = 0;
+    std::thread receiveThread_;
+    std::atomic<bool> isStopping_{false};
+    // Odd while the receive thread dispatches a packet.
+    std::atomic<std::uint64_t> dispatchSequence_{0};
+    std::atomic<std::uint64_t> unknownSsrcCount_{0};
+    std::atomic<std::uint64_t> malformedCount_{0};
+};
