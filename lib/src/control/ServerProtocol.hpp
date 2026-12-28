@@ -37,6 +37,7 @@ public:
 
     std::optional<protocol::Frame> onRequest(ConnectionId connectionId, const protocol::Frame& request) override;
     void onDisconnected(ConnectionId connectionId) override;
+    bool hasSession(ConnectionId connectionId) const override;
     // Ends sessions without PING for longer than the session timeout.
     void onTick() override;
 

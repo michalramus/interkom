@@ -4,6 +4,7 @@
 #include <deque>
 #include <iostream>
 #include <utility>
+#include <vector>
 
 namespace control {
 
@@ -33,6 +34,8 @@ struct ControlServer::Connection {
 
     ConnectionId connectionId;
     asio::ip::tcp::socket socket;
+    std::chrono::steady_clock::time_point acceptedTime = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point lastSessionTime = acceptedTime;
     std::string peerAddress;
     Mode mode = Mode::Sniffing;
     std::string sniffedBytes;
@@ -96,6 +99,12 @@ void ControlServer::acceptNext() {
             return;
         }
         isAcceptFailing_ = false;
+        if (connections_.size() >= config_.maxConnections) {
+            asio::error_code ignoredError;
+            socket.close(ignoredError);
+            acceptNext();
+            return;
+        }
         auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket));
         asio::error_code addressError;
         asio::ip::tcp::endpoint remoteEndpoint = connection->socket.remote_endpoint(addressError);
@@ -111,9 +120,24 @@ void ControlServer::scheduleTick() {
     tickTimer_.expires_after(config_.tickInterval);
     tickTimer_.async_wait([this](asio::error_code waitError) {
         if (isStopped_ || waitError) return;
+        dropIdleConnections();
         if (handler_ != nullptr) handler_->onTick();
         scheduleTick();
     });
+}
+
+void ControlServer::dropIdleConnections() {
+    auto now = std::chrono::steady_clock::now();
+    std::vector<std::shared_ptr<Connection>> idleConnections;
+    for (auto& [connectionId, connection] : connections_) {
+        if (connection->mode == Connection::Mode::Sniffing) {
+            if (now - connection->acceptedTime > config_.sniffDeadline) idleConnections.push_back(connection);
+        } else if (connection->mode == Connection::Mode::Raw) {
+            if (handler_ == nullptr || handler_->hasSession(connectionId)) connection->lastSessionTime = now;
+            else if (now - connection->lastSessionTime > config_.registerDeadline) idleConnections.push_back(connection);
+        }
+    }
+    for (auto& connection : idleConnections) dropConnection(connection);
 }
 
 void ControlServer::readNext(const std::shared_ptr<Connection>& connection) {

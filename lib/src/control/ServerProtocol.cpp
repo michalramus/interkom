@@ -31,6 +31,10 @@ void ServerProtocol::onDisconnected(ConnectionId connectionId) {
     registry_.detachConnection(connectionId);
 }
 
+bool ServerProtocol::hasSession(ConnectionId connectionId) const {
+    return registry_.findSessionByConnection(connectionId) != nullptr;
+}
+
 void ServerProtocol::onTick() {
     for (const Session& expiredSession : registry_.expireSessions(clock_())) {
         hooks_.onSessionEnded(expiredSession, SessionEndReason::Timeout);

@@ -424,6 +424,49 @@ void testSlowReaderIsDropped() {
     CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 0 && unansweredRequestCount > 0; }));
 }
 
+void testSniffDeadlineClosesSilentConnection() {
+    ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
+    config.sniffDeadline = 100ms;
+    ServerFixture fixture(config);
+    TestClient silentClient(fixture.server.getLocalPort());
+    CHECK(silentClient.readUntilClosed().has_value());
+    TestClient partialClient(fixture.server.getLocalPort());
+    partialClient.sendText("RAPT");
+    CHECK(partialClient.readUntilClosed().has_value());
+}
+
+void testRegisterDeadlineClosesSessionlessConnection() {
+    ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
+    config.registerDeadline = 100ms;
+    ServerFixture fixture(config);
+    TestClient idleClient(fixture.server.getLocalPort());
+    idleClient.sendText(makePingLine(1, kUuidAnna));
+    CHECK(idleClient.readLine().has_value());
+    CHECK(idleClient.readUntilClosed().has_value());
+
+    TestClient byeClient(fixture.server.getLocalPort());
+    registerClient(byeClient, kUuidAnna, 111);
+    std::this_thread::sleep_for(250ms);
+    byeClient.sendText(makePingLine(2, kUuidAnna));
+    CHECK(byeClient.readLine() == "RAPTOR:1:2|0~PING-1-2-0");
+    byeClient.sendText("RAPTOR:1:3|BYE-1-3-1~clientId:" + kUuidAnna + "\n");
+    CHECK(byeClient.readLine() == "RAPTOR:1:3|0~BYE-1-3-0");
+    CHECK(byeClient.readUntilClosed().has_value());
+}
+
+void testMaxConnectionsClosesExtraConnections() {
+    ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
+    config.maxConnections = 1;
+    ServerFixture fixture(config);
+    TestClient firstClient(fixture.server.getLocalPort());
+    registerClient(firstClient, kUuidAnna, 111);
+    TestClient extraClient(fixture.server.getLocalPort());
+    CHECK(extraClient.readUntilClosed().has_value());
+    CHECK(fixture.runOnServer([&] { return fixture.server.getConnectionCount() == 1; }));
+    firstClient.sendText(makePingLine(2, kUuidAnna));
+    CHECK(firstClient.readLine() == "RAPTOR:1:2|0~PING-1-2-0");
+}
+
 // Counts ticks and stops the server from inside the first one.
 struct StoppingHandler : ControlHandler {
     ControlServer* server = nullptr;
@@ -450,6 +493,9 @@ void testStopFromTickStopsTicking() {
 } // namespace
 
 int main() {
+    testSniffDeadlineClosesSilentConnection();
+    testRegisterDeadlineClosesSessionlessConnection();
+    testMaxConnectionsClosesExtraConnections();
     testSlowReaderIsDropped();
     testStopFromTickStopsTicking();
     testRegisterResponseFormat();

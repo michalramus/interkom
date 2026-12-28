@@ -497,3 +497,17 @@ chains it hears, an output `DspChain` (limiter) and an RTP packetiser.
 - **Packets.** RTP version 2, no padding/extension/CSRC, marker 1 on the first packet after silence, payload type
   `MixEngineConfig::payloadType` (96), sequence from 0, timestamp in samples,
   SSRC = the listener's `serverSsrc`, payload `framesPerChunk` L16 big-endian.
+
+## Control server
+
+`ControlServer` (`lib/src/control/ControlServer.hpp`) is the TCP side of RAPTOR on
+one io_context thread. Limits live in `ControlServerConfig`:
+
+- **Connections.** Over `maxConnections` a new connection is accepted and closed at once.
+  A failed accept (e.g. out of file descriptors) pauses `acceptRetryDelay` and is logged once per burst.
+- **Deadlines.** First bytes within `sniffDeadline`; a raw connection without a session
+  (never registered, or after BYE or expiry) is closed after `registerDeadline`. Checked on each tick.
+- **Write queue.** A connection with more than `maxQueuedWriteBytes` queued (a client that does not read) is dropped.
+- **Stop.** After `stop()` pending timer and accept handlers do nothing.
+- **Frame ids.** `SessionRegistry` keeps a client's highest frame ids only while its session lives
+  (kept across a re-register, dropped on BYE and expiry).

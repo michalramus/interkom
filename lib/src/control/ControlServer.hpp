@@ -37,6 +37,8 @@ public:
     // The response to send, or nothing to send none.
     virtual std::optional<protocol::Frame> onRequest(ConnectionId connectionId, const protocol::Frame& request) = 0;
     virtual void onDisconnected(ConnectionId connectionId) = 0;
+    // True while the connection is bound to a session; a raw connection without one is closed after a deadline.
+    virtual bool hasSession(ConnectionId) const { return true; }
     // Called every tickInterval, e.g. for session expiry.
     virtual void onTick() {}
 };
@@ -48,6 +50,9 @@ struct ControlServerConfig {
     std::chrono::milliseconds tickInterval{1000};
     std::chrono::milliseconds acceptRetryDelay{100}; // pause after a failed accept
     std::size_t maxQueuedWriteBytes = 1024 * 1024;   // a connection over this is dropped
+    std::size_t maxConnections = 512;                // more are accepted and closed at once
+    std::chrono::milliseconds sniffDeadline{5000};   // first bytes must arrive within this
+    std::chrono::milliseconds registerDeadline{30000}; // a raw connection needs a session within this
 };
 
 // TCP server of the RAPTOR protocol; everything runs on the io_context's thread.
@@ -75,6 +80,7 @@ private:
 
     void acceptNext();
     void scheduleTick();
+    void dropIdleConnections();
     void readNext(const std::shared_ptr<Connection>& connection);
     void handleBytes(const std::shared_ptr<Connection>& connection, std::string_view bytes);
     void sniffPrefix(const std::shared_ptr<Connection>& connection, std::string_view bytes);
