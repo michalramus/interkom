@@ -296,6 +296,8 @@ private:
                 }
             } else if (childType == "body") {
                 bodyNode = child;
+            } else if (childType == "block_start") {
+                block.bodyStartByte = ts_node_end_byte(child);
             } else if (childType == "block_end") {
                 block.bodyEndByte = ts_node_start_byte(child);
             }
@@ -649,17 +651,24 @@ HclError makeNotFoundError(const std::string& what) { return HclError{HclError::
 
 HclError makeInvalidError(const std::string& what) { return HclError{HclError::Kind::InvalidValue, what, 0}; }
 
+// The line ending of the first line in the text, `\n` if it has none.
+std::string getLineEnding(std::string_view text) {
+    std::size_t newlinePos = text.find('\n');
+    return (newlinePos != std::string_view::npos && newlinePos > 0 && text[newlinePos - 1] == '\r') ? "\r\n" : "\n";
+}
+
 // The text with `lines` appended at the end of a body, each line indented like the body.
 std::string insertLines(const std::string& text, const Block* block, const Body& body,
                         const std::vector<std::string>& lines) {
+    std::string lineEnding = getLineEnding(text);
     std::string insertedText;
     for (const std::string& line : lines) {
-        insertedText += body.indentation + line + "\n";
+        insertedText += body.indentation + line + lineEnding;
     }
     std::string editedText = text;
     if (!block) {
         if (!editedText.empty() && editedText.back() != '\n') {
-            editedText += '\n';
+            editedText += lineEnding;
         }
         return editedText + insertedText;
     }
@@ -673,7 +682,20 @@ std::string insertLines(const std::string& text, const Block* block, const Body&
     while (blankStart > 0 && (text[blankStart - 1] == ' ' || text[blankStart - 1] == '\t')) {
         --blankStart;
     }
-    return editedText.replace(blankStart, closeByte - blankStart, "\n" + insertedText + block->indentation);
+    bool isSingleLine = text.find('\n', block->bodyStartByte) >= closeByte;
+    if (!isSingleLine) {
+        return editedText.replace(blankStart, closeByte - blankStart, lineEnding + insertedText + block->indentation);
+    }
+    // A one-line block keeps its content, now on its own line.
+    std::string_view innerText = std::string_view(text).substr(block->bodyStartByte, closeByte - block->bodyStartByte);
+    std::size_t innerStart = innerText.find_first_not_of(" \t");
+    std::string innerLine;
+    if (innerStart != std::string_view::npos) {
+        std::size_t innerEnd = innerText.find_last_not_of(" \t");
+        innerLine = body.indentation + std::string(innerText.substr(innerStart, innerEnd + 1 - innerStart)) + lineEnding;
+    }
+    return editedText.replace(block->bodyStartByte, closeByte - block->bodyStartByte,
+                              lineEnding + innerLine + insertedText + block->indentation);
 }
 
 // The text without the range; whole lines go when nothing else is on them, a trailing line comment too.
@@ -685,11 +707,15 @@ std::string removeLines(const std::string& text, SourceRange range) {
     }
     if (text[restByte] == '#' || text.compare(restByte, 2, "//") == 0) {
         restByte = std::min(text.find('\n', restByte), text.size());
+        if (restByte > 0 && restByte <= text.size() && text[restByte - 1] == '\r') {
+            --restByte;
+        }
     }
-    bool isLineEnd = restByte >= text.size() || text[restByte] == '\n';
+    std::size_t lineEndSize = text.compare(restByte, 2, "\r\n") == 0 ? 2 : 1;
+    bool isLineEnd = restByte >= text.size() || text[restByte] == '\n' || lineEndSize == 2;
     std::string editedText = text;
     if (isLineEnd && isBlank(text, lineStart, range.startByte)) {
-        return editedText.erase(lineStart, std::min(restByte + 1, text.size()) - lineStart);
+        return editedText.erase(lineStart, std::min(restByte + lineEndSize, text.size()) - lineStart);
     }
     return editedText.erase(range.startByte, restByte - range.startByte);
 }

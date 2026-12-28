@@ -458,8 +458,8 @@ int main() {
     quoteKeywordObjectKeys();
     rejectInterpolatedLabels();
     countSyntaxErrorColumnInCharacters();
-    // expandSingleLineBlockOnInsert();
-    // keepCrlfLineEndings();
+    expandSingleLineBlockOnInsert();
+    keepCrlfLineEndings();
 #ifndef _WIN32
     // keepFilePermissionsOnSave();
 #endif

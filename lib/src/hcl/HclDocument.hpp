@@ -62,6 +62,7 @@ struct Block {
     int line = 0;
     Body body;
     SourceRange range;             // type to closing brace
+    std::size_t bodyStartByte = 0; // just after the opening brace
     std::size_t bodyEndByte = 0;   // where the closing brace starts
     std::string indentation;       // of the block's own line
 };
