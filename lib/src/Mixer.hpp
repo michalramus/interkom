@@ -8,22 +8,19 @@
 #include <span>
 #include <vector>
 
-// Sums its inputs into one chunk, each times its weight (sum of weight * x).
+// Sums its inputs into one chunk, each times its weight / kUnityWeight, rounded.
 // Being an Input itself, mixers nest.
 //
 // The sum is not clipped: it is accumulated in int64 and only saturated to
-// int32, which no real mix reaches. Headroom: one level of 128 distinct inputs
-// at the maximum weight 255 and full-scale int16 peaks at 255 * 32768 * 128 =
-// 1.07e9 (~2^30), within int32's 2.1e9. Unweighted, that is 2^22 per level, so
-// nesting two levels of unweighted mixers stays within int32 (~5.4e8). Heavily
-// weighted nested levels can saturate (never wrap).
+// int32, which no real mix reaches. Headroom: 128 full-scale inputs at the
+// maximum weight peak at 2^23 per level, far within int32.
 // Clipping to int16 happens on the way out (RTPSender, Speaker).
 //
 // Mix-minus is one Mixer of everyone plus a Subtractor per listener, which
 // takes the listener's own input back out of the sum, exactly.
 //
 // Layout: the list of Entry {input, weight} being mixed. Each input appears at
-// most once; weight (1..kMaxWeight) says how many times it counts. kMaxInputs
+// most once; its gain is weight (1..kMaxWeight) / kUnityWeight. kMaxInputs
 // bounds distinct inputs. The layout changes as a whole, by publishing a new one.
 //
 // Threads. Two of them: one control thread calls everything public; the
@@ -56,6 +53,7 @@ class Mixer final : public Input {
     static_assert(kMaxInputs > 0);
     static constexpr std::uint8_t kMaxWeight{255}; // per input
     static_assert(kMaxWeight > 0);
+    static constexpr std::uint8_t kUnityWeight{128}; // gain 1.0
 
     struct Entry {
         Input* input = nullptr;
@@ -105,6 +103,8 @@ class Mixer final : public Input {
         std::uint64_t version = 0; // 0: never published
     };
     static constexpr std::uint8_t kLayouts{3}; // pool size
+    static constexpr int kUnityShift{7}; // divides the weighted sum by kUnityWeight
+    static_assert((1 << kUnityShift) == kUnityWeight);
 
     [[nodiscard]] bool isInputValid(const Input* input) const; // non-null, not this, same frames()
     [[nodiscard]] const Layout& getLatestPublishedLayout() const; // control thread

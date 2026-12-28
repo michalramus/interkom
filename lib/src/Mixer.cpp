@@ -135,8 +135,10 @@ const std::int32_t* Mixer::produce() {
             acc_[f] += weight * chunk[f];
         }
     }
+    // Back to unity gain, rounded to nearest.
+    constexpr std::int64_t kRoundingOffset = Mixer::kUnityWeight / 2;
     for (std::uint32_t f = 0; f < frames; ++f) {
-        sum_[f] = toInt32(acc_[f]);
+        sum_[f] = toInt32((acc_[f] + kRoundingOffset) >> kUnityShift);
     }
     // After the last read of the layout and its inputs: control may now reuse
     // older layouts and destroy inputs they alone held.

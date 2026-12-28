@@ -198,7 +198,7 @@ int main(int argc, char** argv) {
     std::vector<Mixer::Entry> layout;
     for (const Peer& peer : peers) {
         clients.push_back(std::make_unique<Client>(peer, config, mixer));
-        layout.push_back({.input = &clients.back()->jitter, .weight = 1});
+        layout.push_back({.input = &clients.back()->jitter, .weight = Mixer::kUnityWeight});
     }
     if (!mixer.publish(layout)) {
         std::cerr << "failed to publish the mixer layout\n";
