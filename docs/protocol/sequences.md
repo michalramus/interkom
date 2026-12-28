@@ -12,18 +12,19 @@ sequenceDiagram
     participant S as Server
     C->>S: TCP connect
     C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion
-    Note over S: new session in memory: clientId, ssrc, RTP address
-    alt known client id
-        S-->>C: 0 [1] rtpPort, known=1, config, groups with mute/deaf/volume, clients
-    else unknown client id
-        Note over S: log, record in DB
-        S-->>C: 0 [1] rtpPort, known=0, config, groups empty, clients
-    else ssrc used by another session
+    alt ssrc used by another session
+        Note over S: conflict checked first, no session exists
         S-->>C: 409 [1]
         C->>S: REGISTER [2] new ssrc
-        S-->>C: 0 [2] ...
     end
-    C->>S: RTP to server rtpPort, SSRC from REGISTER (only if unmuted somewhere)
+    Note over S: new session in memory: clientId, ssrc, RTP address
+    alt known client id
+        S-->>C: 0 [n] serverRtpPort, versions, known=1, config, groups with mute/deaf/volume, clients
+    else unknown client id
+        Note over S: log, record in DB
+        S-->>C: 0 [n] serverRtpPort, versions, known=0, config, groups and clients empty
+    end
+    C->>S: RTP to serverRtpPort, SSRC from REGISTER (only if unmuted somewhere)
     S->>C: RTP mix to TCP peer IP and client rtpPort (unless deaf or nothing to hear)
 ```
 
@@ -43,13 +44,30 @@ sequenceDiagram
         C->>S: TCP connect
     end
     C->>S: REGISTER [1] new ssrc
-    S-->>C: 0 [1] rtpPort, config
+    S-->>C: 0 [1] serverRtpPort, config
     Note over C,S: later: session dropped while TCP stays open
     C->>S: PING [7] clientId
     S-->>C: 440 [7] no session
     C->>S: close, TCP connect
     C->>S: REGISTER [1] new ssrc
-    S-->>C: 0 [1] rtpPort, config
+    S-->>C: 0 [1] serverRtpPort, config
+```
+
+## TCP drop without BYE
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C--xS: TCP broken, no BYE
+    Note over S: session kept: SSRC, RTP sending, until re-register or 5 min without PING
+    C->>S: TCP connect
+    C->>S: REGISTER [1] new ssrc
+    Note over S: replaces the kept session, forgets old ssrc and SEND-TO
+    S-->>C: 0 [1] serverRtpPort, config
+    Note over C: re-sends active SEND-TO if the user still holds it
+    C->>S: SEND-TO [2] group=foh, exclusive=1
+    S-->>C: 0 [2]
 ```
 
 ## Mute with retry across a wifi drop
@@ -68,11 +86,31 @@ sequenceDiagram
     C->>S: REGISTER [1] new ssrc
     Note over S: replaces old session, closes old connection, RTP reset
     S-->>C: 0 [1] groups=stage, groups.stage.mute=0
-    Note over C: pending slot mute/stage kept (stage still in groups)
+    Note over C: pending slot mute/stage kept (stage still in groups), pending wins over mute=0
     C->>S: MUTE [2] group=stage
     Note over S: DB: stage mute=1, mix updated
     S-->>C: 0 [2]
     Note over C: confirmed, slot cleared, stops RTP if muted everywhere
+```
+
+## Crossing mute
+
+Server is master: its DB value wins. The server sent UNMUTE at the same time the
+client sent MUTE for the same group.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    Note over C: user mutes stage, slot mute/stage pending
+    Note over S: admin unmutes stage, own slot pending
+    C->>S: MUTE [3] group=stage
+    S->>C: UNMUTE [8] group=stage
+    Note over C: own slot pending: ignore, answer 0
+    C-->>S: 0 [8]
+    Note over S: C→S command received: DB stage mute=1, drop own slot
+    S-->>C: 0 [3]
+    Note over C: confirmed, slot cleared, both ends mute=1
 ```
 
 ## Config reload and CONF-CHG
@@ -126,6 +164,7 @@ sequenceDiagram
     participant B as Client Ben
     participant C as Client Cleo
     A->>S: ALARM [15] group=foh, duration=5
+    Note over S: Anna need not be a member of foh
     S->>B: ALARM [7] from=Anna, group=foh, duration=5
     S->>C: ALARM [3] from=Anna, group=foh, duration=5
     S-->>A: 0 [15]
@@ -133,7 +172,7 @@ sequenceDiagram
     C-->>S: 0 [3]
     Note over B,C: play attention sound for 5 s
     A->>S: ALARM [16] client=Ben, duration=0
-    S->>B: ALARM [8] from=Anna, duration=0
+    S->>B: ALARM [8] from=Anna, client=Ben, duration=0
     S-->>A: 0 [16]
     B-->>S: 0 [8]
     Note over B: sound stops
@@ -148,7 +187,13 @@ sequenceDiagram
     W->>S: TCP connect
     W->>S: GET /raptor HTTP/1.1, Upgrade: websocket
     Note over S: first bytes "GET " means HTTP, "RAPTOR:" means raw
-    S-->>W: HTTP/1.1 101 Switching Protocols
+    alt target is not /raptor
+        S-->>W: HTTP/1.1 404, close
+    else bad upgrade request
+        S-->>W: HTTP/1.1 400, close
+    else ok
+        S-->>W: HTTP/1.1 101 Switching Protocols
+    end
     W->>S: WS text: REGISTER [1] ... (one frame, no LF)
     S-->>W: WS text: 0 [1] ...
     Note over W,S: from here identical to raw TCP
