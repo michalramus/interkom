@@ -340,6 +340,24 @@ void testUnreadableDirectoryIsError() {
 }
 #endif
 
+void testReplacedFileAdoptsSnapshot() {
+    TempFile file;
+    StateDb db = loadOk(file.str());
+    db.setSaveFunction([](const hcl::HclDocument& document, const std::string& path) {
+        std::optional<hcl::HclError> error = document.saveFile(path);
+        CHECK(!error);
+        return std::optional<hcl::HclError>(hcl::HclError{hcl::HclError::Kind::Io, "sync failed", 0, true});
+    });
+    const auto error = db.setVolume(kUuidAnna, "stage", 50);
+    CHECK(error.has_value() && hasText(*error, "sync failed"));
+    CHECK(db.getGroupState(kUuidAnna, "stage").volume == 50);
+    db.setSaveFunction([](const hcl::HclDocument& document, const std::string& path) { return document.saveFile(path); });
+    CHECK(db.setMute(kUuidAnna, "stage", true, {"stage"}) == std::nullopt);
+    StateDb reloaded = loadOk(file.str());
+    CHECK(reloaded.getGroupState(kUuidAnna, "stage").volume == 50);
+    CHECK(reloaded.getGroupState(kUuidAnna, "stage").mute);
+}
+
 int main() {
     testMissingFileIsEmpty();
     testLoadFullExample();
@@ -359,6 +377,7 @@ int main() {
     testSetFlagRequiresMembership();
     testEmptyClientBlockIsDropped();
     testPathThroughFileIsMissing();
+    testReplacedFileAdoptsSnapshot();
 #ifndef _WIN32
     testUnreadableDirectoryIsError();
 #endif

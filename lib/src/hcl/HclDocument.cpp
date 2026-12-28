@@ -702,7 +702,7 @@ std::optional<HclError> HclDocument::saveFile(const std::string& path) const {
     }
     std::filesystem::path directoryPath = targetPath.has_parent_path() ? targetPath.parent_path() : std::filesystem::path(".");
     if (!syncDirectory(directoryPath)) {
-        return HclError{HclError::Kind::Io, path + ": file replaced, but syncing its directory failed", 0};
+        return HclError{HclError::Kind::Io, path + ": file replaced, but syncing its directory failed", 0, true};
     }
 #endif
     return std::nullopt;

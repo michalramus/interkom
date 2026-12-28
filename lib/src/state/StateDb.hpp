@@ -3,6 +3,7 @@
 #include "config/ServerConfigFile.hpp"
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -65,6 +66,10 @@ public:
                                                    const std::string& type, StateTime now);
     std::optional<std::string> removeUnknownClient(const std::string& clientId);
 
+    // Replaces how the document is saved; for tests.
+    using SaveFunction = std::function<std::optional<hcl::HclError>(const hcl::HclDocument&, const std::string&)>;
+    void setSaveFunction(SaveFunction saveFunction) { saveFunction_ = std::move(saveFunction); }
+
     // Drops entries of clients and groups the config no longer has, and unknowns that are configured now.
     std::optional<std::string> cleanUp(const ServerSettings& settings);
 
@@ -78,6 +83,7 @@ private:
     };
 
     // Writes the differences to a copy of the document, saves it and then adopts the snapshot.
+    // If the save fails after the file was replaced, the snapshot is adopted and the error is returned.
     std::optional<std::string> commit(Snapshot nextSnapshot);
     Snapshot getSnapshot() const { return {clients_, unknownClients_}; }
     std::optional<std::string> setGroupFlags(const std::string& clientId, const std::optional<std::string>& groupId,
@@ -86,6 +92,7 @@ private:
 
     hcl::HclDocument document_;
     std::string path_;
+    SaveFunction saveFunction_ = [](const hcl::HclDocument& document, const std::string& path) { return document.saveFile(path); };
     std::map<std::string, ClientGroups> clients_;
     std::map<std::string, UnknownClientState> unknownClients_;
     std::map<std::string, std::string> clientLabels_;  // id to the label as written in the file

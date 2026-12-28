@@ -302,15 +302,16 @@ std::optional<std::string> StateDb::commit(Snapshot nextSnapshot) {
     if (!isChanged) {
         return std::nullopt;
     }
-    if (auto error = toError(nextDocument.saveFile(path_))) {
-        return error;
+    const std::optional<hcl::HclError> saveError = saveFunction_(nextDocument, path_);
+    if (saveError && !saveError->isFileReplaced) {
+        return saveError->message;
     }
     document_ = std::move(nextDocument);
     clients_ = std::move(nextSnapshot.clients);
     unknownClients_ = std::move(nextSnapshot.unknownClients);
     clientLabels_ = std::move(nextClientLabels);
     unknownLabels_ = std::move(nextUnknownLabels);
-    return std::nullopt;
+    return toError(saveError);
 }
 
 std::optional<std::string> StateDb::setGroupFlags(const std::string& clientId, const std::optional<std::string>& groupId,

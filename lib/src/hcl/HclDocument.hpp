@@ -20,6 +20,7 @@ struct HclError {
     Kind kind = Kind::Syntax;
     std::string message;
     int line = 0; // 1-based, 0 if not tied to a line
+    bool isFileReplaced = false; // a save failed after the target was already replaced
 };
 
 // Byte offsets into the document text, end exclusive.
