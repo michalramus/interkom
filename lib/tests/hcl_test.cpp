@@ -333,11 +333,7 @@ void roundTripTemplateEscapes() {
     const char* texts[] = {"$${", "a$${b", "%%{", "${x}", "%{x}", "$$", "$", "$$${", "%${", "a$", "{$"};
     for (const char* text : texts) {
         HclDocument document = parseOk("");
-        std::optional<HclError> setError = document.setAttribute({}, "v", Value(text));
-        if (setError) {
-            std::fprintf(stderr, "text %s: %s\n", text, setError->message.c_str());
-        }
-        CHECK(!setError);
+        CHECK(!document.setAttribute({}, "v", Value(text)));
         ParseResult reparsed = HclDocument::parse(document.toString(), "t.hcl");
         if (!reparsed.isOk()) {
             std::fprintf(stderr, "text %s gives %s\n", text, document.toString().c_str());
@@ -391,9 +387,9 @@ void rejectInterpolatedLabels() {
 }
 
 void countSyntaxErrorColumnInCharacters() {
-    ParseResult result = HclDocument::parse("a = \"\xc3\xa9\xc3\xa9\" = 1\n", "t.hcl");
+    ParseResult result = HclDocument::parse("\xc3\xa9\xc3\xa9 a = 1 !\n", "t.hcl");
     CHECK(!result.isOk());
-    CHECK(result.error->message.rfind("t.hcl:1:10: ", 0) == 0);
+    CHECK(result.error->message.rfind("t.hcl:1:4: ", 0) == 0);
 }
 
 void expandSingleLineBlockOnInsert() {
@@ -460,9 +456,8 @@ int main() {
     roundTripTemplateEscapes();
     roundTripExtremeNumbers();
     quoteKeywordObjectKeys();
-//DEFERRED
-    // rejectInterpolatedLabels();
-    // countSyntaxErrorColumnInCharacters();
+    rejectInterpolatedLabels();
+    countSyntaxErrorColumnInCharacters();
     // expandSingleLineBlockOnInsert();
     // keepCrlfLineEndings();
 #ifndef _WIN32

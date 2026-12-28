@@ -101,6 +101,9 @@ std::optional<std::string> decodeQuoted(std::string_view rawText) {
             ++i;
             continue;
         }
+        if ((c == '$' || c == '%') && rawText.substr(i + 1, 1) == "{") {
+            return std::nullopt;
+        }
         if (c != '\\') {
             decodedText += c;
             continue;
@@ -196,6 +199,18 @@ std::optional<TSNode> findFirstErrorNode(TSNode node) {
     return node;
 }
 
+// The 1-based column of the node start, counted in UTF-8 characters.
+std::size_t getErrorColumn(std::string_view text, TSNode node) {
+    std::size_t startByte = ts_node_start_byte(node);
+    std::size_t columnCount = 1;
+    for (std::size_t i = getLineStart(text, startByte); i < startByte; ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+            ++columnCount;
+        }
+    }
+    return columnCount;
+}
+
 // What a syntax error node stands for: a missing closing bracket or the unexpected text.
 std::string getSyntaxErrorDetail(TSNode errorNode, std::string_view text) {
     std::string_view missingType = getNodeType(errorNode);
@@ -229,6 +244,9 @@ public:
             }
         }
     }
+
+    // The first unreadable block label, if any.
+    const std::optional<HclError>& getLabelError() const { return labelError_; }
 
 private:
     std::string_view getText(TSNode node) const {
@@ -267,7 +285,15 @@ private:
             if (childType == "identifier") {
                 (block.type.empty() ? block.type : block.labels.emplace_back()) = std::string(getText(child));
             } else if (childType == "string_lit") {
-                block.labels.push_back(readStringLit(child).value_or(std::string(getText(child))));
+                error_.reset();
+                if (std::optional<std::string> labelText = readStringLit(child)) {
+                    block.labels.push_back(std::move(*labelText));
+                } else {
+                    setUnsupported(child);
+                    if (!labelError_) {
+                        labelError_ = error_;
+                    }
+                }
             } else if (childType == "body") {
                 bodyNode = child;
             } else if (childType == "block_end") {
@@ -469,6 +495,7 @@ private:
 
     std::string_view text_;
     std::optional<HclError> error_;
+    std::optional<HclError> labelError_;
 };
 
 struct ParserDeleter {
@@ -529,7 +556,7 @@ ParseResult HclDocument::parse(std::string text, std::string sourceName) {
         TSPoint errorPoint = ts_node_start_point(*errorNode);
         std::string detailText = getSyntaxErrorDetail(*errorNode, text);
         int line = static_cast<int>(errorPoint.row) + 1;
-        std::string message = sourceName + ":" + std::to_string(line) + ":" + std::to_string(errorPoint.column + 1) +
+        std::string message = sourceName + ":" + std::to_string(line) + ":" + std::to_string(getErrorColumn(text, *errorNode)) +
                               ": syntax error, " + detailText;
         return {std::nullopt, HclError{HclError::Kind::Syntax, std::move(message), line}};
     }
@@ -545,6 +572,12 @@ ParseResult HclDocument::parse(std::string text, std::string sourceName) {
                                            sourceName + ":" + std::to_string(line) + ": top-level object not supported",
                                            line}};
         }
+    }
+    if (builder.getLabelError()) {
+        const HclError& labelError = *builder.getLabelError();
+        return {std::nullopt, HclError{labelError.kind, sourceName + ":" + std::to_string(labelError.line) +
+                                                          ": unsupported block label",
+                                       labelError.line}};
     }
     document.text_ = std::move(text);
     document.sourceName_ = std::move(sourceName);
