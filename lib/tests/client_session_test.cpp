@@ -8,6 +8,7 @@
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -252,6 +253,29 @@ void testUnansweredPingBreaksConnection() {
     CHECK(!events.errors.empty());
 }
 
+void testVersionRejectedRetriesSlowly() {
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    std::vector<std::chrono::steady_clock::time_point> registerTimes;
+    server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        if (request.command != "REGISTER") return server.answerDefault(request);
+        registerTimes.push_back(std::chrono::steady_clock::now());
+        if (registerTimes.size() > 1) return server.answerDefault(request);
+        protocol::Frame response = protocol::makeResponse(request, protocol::code::kVersionNotSupported);
+        response.args = {{"error", "version 2 only"}, {"versions", "2"}};
+        return response;
+    };
+    ClientSession session(ioContext, makeSessionConfig(server), events);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }, 2000ms));
+    CHECK(registerTimes.size() == 2);
+    CHECK(registerTimes[1] - registerTimes[0] >= 400ms);
+    CHECK(std::find(events.connectionStates.begin(), events.connectionStates.end(),
+                    ClientConnectionState::VersionRejected) != events.connectionStates.end());
+    CHECK(!events.errors.empty());
+}
+
 } // namespace
 
 int main() {
@@ -262,6 +286,7 @@ int main() {
     testServerRestartReregisters();
     testNoSessionReregisters();
     testUnansweredPingBreaksConnection();
+    testVersionRejectedRetriesSlowly();
     std::cout << "client_session_test ok\n";
     return 0;
 }
