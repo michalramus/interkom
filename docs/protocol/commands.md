@@ -51,6 +51,7 @@ again to re-register.
 | `ssrc` | uint | yes | random 32-bit RTP SSRC, picked anew for every REGISTER |
 | `link` | enum `ethernet` `wifi` | yes | selects the jitter link profile (a client override may force another) |
 | `appVersion` | text | yes | client application version |
+| `instance` | text | yes | random value (e.g. 16 hex digits) the client picks once per process start and keeps over reconnects |
 
 Response 0 args: `serverRtpPort` (uint, the server's single UDP RTP port),
 `versions` (list of uint, see [Versions](README.md#versions)) plus every
@@ -72,8 +73,12 @@ A REGISTER with the client id of an existing session replaces that session and
 closes its old connection. That session never counts as "another session" for
 the `ssrc` check, so the same client id may register again with the same SSRC.
 
+The server keeps the `instance` per client id in memory. A REGISTER with a
+different `instance` than the stored one (client restarted) clears the client's
+stored mute/deaf frame ids (see [Frame ids](README.md#frame-ids)).
+
 ```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0
+RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
 RAPTOR:1:1|0~REGISTER-1-1-35~serverRtpPort:5004~versions:1~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage,foh~groups.stage.name:Stage\c left\pright~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~groups.foh.name:FOH~groups.foh.mute:1~groups.foh.deaf:0~groups.foh.volume:80~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01,7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben~clients.7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f.name:Cleo
 ```
 
@@ -184,8 +189,10 @@ S→C response 0: no args.
 404: group not in the config, or the client is not a member. An unknown client
 gets 0 with an empty `groups` and no effect on the mixes.
 
-The server applies a C→S command, answers it, and drops its own pending S→C
-slot that overlaps it. A client that gets an S→C command applies it for the
+The server applies a C→S command unless its frame id is lower than the stored
+highest one of a group it covers (see
+[Frame ids](README.md#frame-ids)); it answers either way, and drops its own
+pending S→C slot that overlaps the groups it applied. A client that gets an S→C command applies it for the
 groups its own pending slot does not cover and answers 0.
 
 ```

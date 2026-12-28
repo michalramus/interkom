@@ -49,7 +49,7 @@ The first line is a request, the second a response. After `|`, a request starts
 with a letter (the command name), a response with a digit (the code).
 
 ```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0
+RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
 RAPTOR:1:1|0~PING-1-2-0
 ```
 
@@ -123,8 +123,16 @@ Any other character after `\` is a bad frame (400). Example: the group name
 
 ### Frame ids
 
-- Each side numbers the requests it sends: 1, 2, 3, ... per connection, wrapping
-  from 4294967295 back to 1. The two counters are independent.
+- Each side numbers the requests it sends: 1, 2, 3, ..., wrapping from
+  4294967295 back to 1. The two counters are independent.
+- The server's counter restarts on every connection. The client's counter is
+  monotonic for the client process lifetime: it is NOT reset on reconnect or
+  re-register.
+- Conflicts of MUTE/UNMUTE/DEAF/UNDEAF are decided by the client frame id (see
+  [Client and server commands that cross](#client-and-server-commands-that-cross)).
+  The server keeps, in memory only, per client id the REGISTER `instance` and,
+  per (state kind, group), the highest client frame id it applied. A REGISTER
+  with a different `instance` clears these numbers (client restarted).
 - A response carries the frame id of its request. A response with an id the
   receiver has no pending request for is ignored.
 - Frame id 0 is never used by a request. It marks a response to a line whose
@@ -310,17 +318,24 @@ The requests are idempotent: receiving one twice is harmless.
 
 ### Client and server commands that cross
 
-The latest command received by the server wins; the server's DB holds the
-result and both ends converge to it.
+The C→S command with the highest client frame id wins, because commands can
+arrive out of order (retries, reconnects, an old connection still delivering).
+The server's DB holds the result and both ends converge to it.
 
-- The server applies C→S commands in arrival order.
+- A C→S mute/deaf command whose frame id is lower than the stored highest one
+  of its kind for any group it covers is not applied for those groups. The
+  server answers 0 with the current state, as for every response below. A
+  command without `group` is compared per group.
+- An applied command stores its frame id for the groups it covers.
+- S→C changes always apply at the server (the server is master) and do not
+  change the stored client frame ids.
 - Every response to a C→S mute/deaf command, 0 or an error code, carries the
   server's resulting state of that kind for all the client's groups. The client
   drops the slot and adopts that state for every group not covered by another
   still-pending slot.
 - Server, on a C→S mute/deaf command while its own S→C slot overlapping it is
-  pending: applies the client's command, answers 0 and drops its slot (latest
-  wins at the server).
+  pending: applies the client's command for the groups it is not ignored for,
+  answers 0 and drops its slot.
 - Client, on an S→C mute/deaf command: applies it for the groups its own
   pending slots do not cover and answers 0. Covered groups keep the client's
   value until the response to its own command arrives.
