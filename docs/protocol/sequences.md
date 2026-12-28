@@ -11,7 +11,7 @@ sequenceDiagram
     participant C as Client
     participant S as Server
     C->>S: TCP connect
-    C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion
+    C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion, instance
     alt ssrc used by a session of another client id
         Note over S: conflict checked first, no session exists
         S-->>C: 409 [1]
@@ -43,14 +43,14 @@ sequenceDiagram
     loop every 1 s until connected
         C->>S: TCP connect
     end
-    C->>S: REGISTER [1] new ssrc
-    S-->>C: 0 [1] serverRtpPort, config
+    C->>S: REGISTER [n] new ssrc
+    S-->>C: 0 [n] serverRtpPort, config
     Note over C,S: later: session dropped while TCP stays open
     C->>S: PING [7] clientId
     S-->>C: 440 [7] no session
     C->>S: close, TCP connect
-    C->>S: REGISTER [1] new ssrc
-    S-->>C: 0 [1] serverRtpPort, config
+    C->>S: REGISTER [8] new ssrc
+    S-->>C: 0 [8] serverRtpPort, config
 ```
 
 ## TCP drop without BYE
@@ -62,12 +62,12 @@ sequenceDiagram
     C--xS: TCP broken, no BYE
     Note over S: session kept: SSRC, RTP sending, until re-register or 5 min without PING
     C->>S: TCP connect
-    C->>S: REGISTER [1] new ssrc
+    C->>S: REGISTER [9] new ssrc
     Note over S: replaces the kept session, forgets old ssrc and SEND-TO
-    S-->>C: 0 [1] serverRtpPort, config
+    S-->>C: 0 [9] serverRtpPort, config
     Note over C: re-sends active SEND-TO if the user still holds it
-    C->>S: SEND-TO [2] group=foh, exclusive=1
-    S-->>C: 0 [2]
+    C->>S: SEND-TO [10] group=foh, exclusive=1
+    S-->>C: 0 [10]
 ```
 
 ## Mute with retry across a wifi drop
@@ -83,21 +83,23 @@ sequenceDiagram
     Note over C: no response for 5 s: connection broken
     Note over S: meanwhile config reloaded, group foh removed
     C->>S: TCP connect
-    C->>S: REGISTER [1] new ssrc
-    Note over S: replaces old session, closes old connection, RTP reset
-    S-->>C: 0 [1] groups=stage, groups.stage.mute=0
+    C->>S: REGISTER [22] new ssrc, same instance
+    Note over S: replaces old session, closes old connection, RTP reset, stored frame ids kept
+    S-->>C: 0 [22] groups=stage, groups.stage.mute=0
     Note over C: pending slot mute/stage kept (stage still in groups), pending wins over mute=0
-    C->>S: MUTE [2] group=stage
+    C->>S: MUTE [23] group=stage
     Note over S: DB: stage mute=1, mix updated
-    S-->>C: 0 [2]
+    S-->>C: 0 [23]
     Note over C: confirmed, slot cleared, stops RTP if muted everywhere
 ```
 
 ## Crossing mute
 
-The latest command received by the server wins; the server's DB holds the result
-and both ends converge to it. The server sent UNMUTE at the same time the client
-sent MUTE for the same group.
+The C→S command with the highest client frame id wins; the server's DB holds the
+result and both ends converge to it. The server sent UNMUTE at the same time the
+client sent MUTE for the same group. The S→C change applies at the server and
+leaves the stored client frame ids alone, so the client's MUTE [3] (higher than
+the stored id) is applied.
 
 ```mermaid
 sequenceDiagram
@@ -109,9 +111,26 @@ sequenceDiagram
     S->>C: UNMUTE [8] group=stage
     Note over C: stage covered by own slot: ignore, answer 0
     C-->>S: 0 [8]
-    Note over S: C→S command received: DB stage mute=1, drop own slot
+    Note over S: [3] above stored id: DB stage mute=1, drop own slot
     S-->>C: 0 [3] groups, groups.stage.mute=1, groups.foh.mute=...
     Note over C: slot cleared, adopts mute state of all groups, both ends converge
+```
+
+Reversed arrival: the retry of an older command arrives after a newer one
+(old connection still delivering). The older one is not applied.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    Note over C: user mutes stage, then unmutes it
+    C->>S: MUTE [5] group=stage (retry, delayed)
+    C->>S: UNMUTE [6] group=stage
+    S-->>C: 0 [6] groups, groups.stage.mute=0
+    Note over S: [6] above stored id: DB stage mute=0, stored id 6
+    S-->>C: 0 [5] groups, groups.stage.mute=0
+    Note over S: [5] below stored id 6: ignored, current state returned
+    Note over C: adopts mute=0, both ends converge
 ```
 
 Partial overlap: the server sends UNMUTE without `group` while the client's slot
