@@ -1,5 +1,7 @@
 #include "dsp/Compressor.hpp"
 
+#include "dsp/Smoothing.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -14,12 +16,6 @@ constexpr int kEnvelopeFractionBits = 8;
 constexpr std::int64_t kDetectorLimit = (std::int64_t{1} << 23) - 1;
 constexpr int kGainFractionBits = 24;
 constexpr double kFullScale = 32767;
-
-// Per-sample step of a one-pole smoother with the given time constant, Q2.30.
-std::int32_t computeSmoothingCoefficient(double milliseconds, std::uint32_t sampleRate) {
-    const double coefficient = 1 - std::exp(-1000 / (milliseconds * sampleRate));
-    return static_cast<std::int32_t>(std::clamp<std::int64_t>(std::llround(coefficient * (1 << 30)), 1, 1 << 30));
-}
 
 // Static curve with a soft knee, as the gain in dB at the given input level.
 double computeGainDb(const CompressorConfig& config, double levelDb) {

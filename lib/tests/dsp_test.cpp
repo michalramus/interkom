@@ -5,6 +5,7 @@
 #include "dsp/Compressor.hpp"
 #include "dsp/DspNode.hpp"
 #include "dsp/Eq.hpp"
+#include "dsp/Limiter.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -245,9 +246,56 @@ void compressorAttackAndReleaseTakeTheirTime() {
     CHECK(isNear(releaseDbfs[getSampleAfterMs(stepIndex, 400)], -30, 0.1));
 }
 
+std::int32_t getPeak(const std::vector<std::int32_t>& samples) {
+    std::int64_t peak = 0;
+    for (std::int32_t sample : samples) {
+        peak = std::max<std::int64_t>(peak, std::abs(std::int64_t{sample}));
+    }
+    return static_cast<std::int32_t>(peak);
+}
+
+void limiterNeverExceedsCeiling() {
+    const auto ceiling = static_cast<std::int32_t>(fromDbfs(-1));
+    const std::vector<std::function<std::int32_t(std::uint64_t)>> signals = {
+        makeSine(440, kFullScale),
+        makeSine(1000, 1e9),
+        [](std::uint64_t index) {
+            return index % 3 == 0 ? std::numeric_limits<std::int32_t>::min() : std::numeric_limits<std::int32_t>::max();
+        },
+        [](std::uint64_t index) { return static_cast<std::int32_t>(index * 2654435761u); },
+    };
+    for (const auto& signal : signals) {
+        SignalSource source(signal);
+        DspNode<Limiter> node(source, kSampleRate);
+        CHECK(node.setConfig(LimiterConfig{true, -1, 50}));
+        CHECK(getPeak(runNode(node, kSampleRate)) <= ceiling);
+    }
+}
+
+void limiterPassesQuietSignalAndReleases() {
+    SignalSource quietSource(makeSine(440, fromDbfs(-12)));
+    SignalSource reference(makeSine(440, fromDbfs(-12)));
+    DspNode<Limiter> quietNode(quietSource, kSampleRate);
+    CHECK(quietNode.setConfig(LimiterConfig{true, -1, 50}));
+    CHECK(runNode(quietNode, kSampleRate) == runNode(reference, kSampleRate));
+
+    const std::size_t stepIndex = kSampleRate;
+    SignalSource stepSource([=](std::uint64_t index) {
+        return static_cast<std::int32_t>(index < stepIndex ? 200000 : 10000);
+    });
+    DspNode<Limiter> stepNode(stepSource, kSampleRate);
+    CHECK(stepNode.setConfig(LimiterConfig{true, -1, 50}));
+    const std::vector<std::int32_t> samples = runNode(stepNode, 2 * kSampleRate);
+    CHECK(samples[getSampleAfterMs(stepIndex, 10)] < 5000);
+    CHECK(samples[getSampleAfterMs(stepIndex, 500)] >= 9990);
+    CHECK(samples.back() == 10000);
+}
+
 } // namespace
 
 int main() {
+    limiterNeverExceedsCeiling();
+    limiterPassesQuietSignalAndReleases();
     compressorSteadyStateFollowsRatio();
     compressorAttackAndReleaseTakeTheirTime();
     eqAppliesEnabledBandsOnly();

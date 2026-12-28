@@ -12,6 +12,7 @@ add_library(interkom_core STATIC
     src/dsp/Biquad.cpp
     src/dsp/Eq.cpp
     src/dsp/Compressor.cpp
+    src/dsp/Limiter.cpp
     src/ThreadPriority.cpp
     src/rtp/RTPStream.cpp
     src/rtp/RTPSender.cpp
