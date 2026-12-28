@@ -282,6 +282,11 @@ void RtpDemuxReceiver::runReceiveLoop() {
         auto receivedBytes = ::recv(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
                                     static_cast<int>(datagram.size()), 0);
         if (receivedBytes <= 0) {
+#ifdef _WIN32
+            if (receivedBytes < 0 && ::WSAGetLastError() == WSAEMSGSIZE) {
+                malformedCount_.fetch_add(1, std::memory_order_relaxed); // Winsock fails oversized datagrams
+            }
+#endif
             continue; // timeout, or an ICMP error reported on UDP
         }
         if (static_cast<std::size_t>(receivedBytes) > kMaxDatagramBytes) {
