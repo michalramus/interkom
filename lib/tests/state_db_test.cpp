@@ -307,6 +307,14 @@ void testSetFlagRequiresMembership() {
     CHECK(!fs::exists(file.path));
 }
 
+void testGrouplessSetLeavesStateUntouched() {
+    TempFile file;
+    StateDb db = loadOk(file.str());
+    CHECK(!db.setMute(kUuidAnna, std::nullopt, true, {}));
+    CHECK(db.getClientIds().empty());
+    CHECK(!fs::exists(file.path));
+}
+
 void testEmptyClientBlockIsDropped() {
     TempFile file;
     writeText(file.path, std::string("client \"") + kUuidAnna + "\" {\n}\n");
@@ -375,6 +383,7 @@ int main() {
     testDescribe();
     testExampleFile();
     testSetFlagRequiresMembership();
+    testGrouplessSetLeavesStateUntouched();
     testEmptyClientBlockIsDropped();
     testPathThroughFileIsMissing();
     testReplacedFileAdoptsSnapshot();

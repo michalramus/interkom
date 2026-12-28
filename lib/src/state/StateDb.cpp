@@ -320,9 +320,12 @@ std::optional<std::string> StateDb::setGroupFlags(const std::string& clientId, c
     if (groupId && std::find(memberGroupIds.begin(), memberGroupIds.end(), *groupId) == memberGroupIds.end()) {
         return "client is not a member of group '" + *groupId + "'";
     }
+    const std::vector<std::string> groupIds = groupId ? std::vector<std::string>{*groupId} : memberGroupIds;
+    if (groupIds.empty()) {
+        return std::nullopt;
+    }
     Snapshot nextSnapshot = getSnapshot();
     const std::string canonicalId = toLowerAscii(clientId);
-    const std::vector<std::string> groupIds = groupId ? std::vector<std::string>{*groupId} : memberGroupIds;
     for (const std::string& changedGroupId : groupIds) {
         nextSnapshot.clients[canonicalId][changedGroupId].*flag = value;
     }
