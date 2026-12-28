@@ -195,7 +195,7 @@ failed.
 | 400 | Bad frame | grammar, escaping, argc, duplicate key, invalid UTF-8, known class/id with another name |
 | 403 | Forbidden | a client unknown to the server config used SEND-TO, ALARM or RELOAD |
 | 404 | Not found | group or client id not in the config, or the client is not a member of the group |
-| 409 | Conflict | REGISTER: the SSRC is used by another session |
+| 409 | Conflict | REGISTER: the SSRC is used by a session of another client id |
 | 413 | Frame too long | line over 65536 bytes |
 | 422 | Invalid argument | required arg missing, wrong type, out of range, wrong combination |
 | 440 | No session | no session for this connection: it never registered, or its session ended |
@@ -257,7 +257,7 @@ Server:
 - REGISTER creates a session in memory: client id, SSRC, client RTP address
   (TCP peer IP + `rtpPort`), connection, last PING time, SEND-TO state. Nothing
   of it is written to the DB except an unknown client id. An SSRC held by
-  another session is refused with 409 before anything is created.
+  a session of another client id is refused with 409 before anything is created.
 - The session is bound to the client id, not to the socket. A TCP close
   without BYE keeps the session, its SSRC and its RTP sending until the client
   registers again or 5 minutes pass without PING.
@@ -297,8 +297,8 @@ to any of the attempts arrives.
   - a command with `group` g first turns a pending all-groups slot into one
     slot per group the sender has, with the same command, then replaces slot g.
 - Pending state wins on the client: while a slot is pending, server-sent state
-  for its groups (REGISTER response, CONF-CHG) does not override the client's
-  value; the retry continues and the server's response settles it. Likewise a
+  for the groups it covers (REGISTER response, CONF-CHG) does not override the
+  client's value; the retry continues and the server's response settles it. Likewise a
   pending send slot decides the client's talk state.
 - Client reconnect: after the new REGISTER response the client drops mute/deaf
   slots whose group is not in its `groups` (all-groups slots stay), keeps the
@@ -310,20 +310,25 @@ The requests are idempotent: receiving one twice is harmless.
 
 ### Client and server commands that cross
 
-The server is master: its DB is the truth and both ends end with its value.
+The latest command received by the server wins; the server's DB holds the
+result and both ends converge to it.
 
-- The server applies C→S commands in arrival order; its 0 is final.
+- The server applies C→S commands in arrival order.
+- Every response to a C→S mute/deaf command, 0 or an error code, carries the
+  server's resulting state of that kind for all the client's groups. The client
+  drops the slot and adopts that state for every group not covered by another
+  still-pending slot.
 - Server, on a C→S mute/deaf command while its own S→C slot overlapping it is
   pending: applies the client's command, answers 0 and drops its slot (latest
   wins at the server).
-- Client, on an S→C mute/deaf command overlapping its own pending slot:
-  answers 0 and does not apply it. Its pending command then reaches the
-  server, which applies it.
+- Client, on an S→C mute/deaf command: applies it for the groups its own
+  pending slots do not cover and answers 0. Covered groups keep the client's
+  value until the response to its own command arrives.
 
 An S→C command the server sent before it received the client's command is
-ignored by the client and replaced at the server. One the server sent after
-answering the client's command reaches the client after that answer, when no
-slot is left, so the client applies it.
+partly ignored by the client (covered groups) and replaced at the server. One
+the server sent after answering the client's command reaches the client after
+that answer, when no slot is left, so the client applies it.
 See [sequences.md](sequences.md#crossing-mute).
 
 ## Open questions

@@ -59,7 +59,7 @@ highest supported one; the client MUST accept it.
 
 | Code | When |
 |---|---|
-| 409 | `ssrc` is held by another session; no session is created; pick a new SSRC and register again |
+| 409 | `ssrc` is held by a session of another client id; no session is created; pick a new SSRC and register again |
 | 505 | version not supported; carries `versions`; the client retries every 60 s |
 | 422 | arg missing or invalid |
 
@@ -69,7 +69,8 @@ are answered 0 without effect on the mixes, and SEND-TO, ALARM and RELOAD from
 it get 403.
 
 A REGISTER with the client id of an existing session replaces that session and
-closes its old connection.
+closes its old connection. That session never counts as "another session" for
+the `ssrc` check, so the same client id may register again with the same SSRC.
 
 ```
 RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0
@@ -172,23 +173,30 @@ Set this client's mute or deaf state, per group or in all its groups.
 |---|---|---|---|
 | `group` | gid | no | the group; absent = all groups of the client |
 
-Response 0: no args. 404: group not in the config, or the client is not a
-member. An unknown client always gets 0, with no effect on the mixes.
+C→S response, for 0 and for every error code once a session exists: the
+server's resulting state of this kind (`mute` for MUTE/UNMUTE, `deaf` for
+DEAF/UNDEAF) for all the client's groups, as in REGISTER: `groups` plus
+`groups.<gid>.mute` or `groups.<gid>.deaf`. Error codes add `error`. The client
+adopts it (see
+[Client and server commands that cross](README.md#client-and-server-commands-that-cross)).
+S→C response 0: no args.
+
+404: group not in the config, or the client is not a member. An unknown client
+gets 0 with an empty `groups` and no effect on the mixes.
 
 The server applies a C→S command, answers it, and drops its own pending S→C
-slot that overlaps it. A client that gets an S→C command overlapping its own
-pending slot answers 0 and ignores it. See
-[Client and server commands that cross](README.md#client-and-server-commands-that-cross).
+slot that overlaps it. A client that gets an S→C command applies it for the
+groups its own pending slot does not cover and answers 0.
 
 ```
 RAPTOR:1:3|MUTE-2-5-1~group:stage
-RAPTOR:1:3|0~MUTE-2-5-0
+RAPTOR:1:3|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1
 RAPTOR:1:4|UNMUTE-2-6-0
-RAPTOR:1:4|0~UNMUTE-2-6-0
+RAPTOR:1:4|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:0
 RAPTOR:1:7|DEAF-2-7-1~group:foh
-RAPTOR:1:7|0~DEAF-2-7-0
+RAPTOR:1:7|0~DEAF-2-7-3~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:1
 RAPTOR:1:8|UNDEAF-2-8-1~group:monitors
-RAPTOR:1:8|404~UNDEAF-2-8-1~error:unknown group
+RAPTOR:1:8|404~UNDEAF-2-8-4~error:unknown group~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:1
 ```
 
 ## Class 3: config

@@ -12,7 +12,7 @@ sequenceDiagram
     participant S as Server
     C->>S: TCP connect
     C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion
-    alt ssrc used by another session
+    alt ssrc used by a session of another client id
         Note over S: conflict checked first, no session exists
         S-->>C: 409 [1]
         C->>S: REGISTER [2] new ssrc
@@ -95,8 +95,9 @@ sequenceDiagram
 
 ## Crossing mute
 
-Server is master: its DB value wins. The server sent UNMUTE at the same time the
-client sent MUTE for the same group.
+The latest command received by the server wins; the server's DB holds the result
+and both ends converge to it. The server sent UNMUTE at the same time the client
+sent MUTE for the same group.
 
 ```mermaid
 sequenceDiagram
@@ -106,11 +107,28 @@ sequenceDiagram
     Note over S: admin unmutes stage, own slot pending
     C->>S: MUTE [3] group=stage
     S->>C: UNMUTE [8] group=stage
-    Note over C: own slot pending: ignore, answer 0
+    Note over C: stage covered by own slot: ignore, answer 0
     C-->>S: 0 [8]
     Note over S: C→S command received: DB stage mute=1, drop own slot
-    S-->>C: 0 [3]
-    Note over C: confirmed, slot cleared, both ends mute=1
+    S-->>C: 0 [3] groups, groups.stage.mute=1, groups.foh.mute=...
+    Note over C: slot cleared, adopts mute state of all groups, both ends converge
+```
+
+Partial overlap: the server sends UNMUTE without `group` while the client's slot
+mute/stage is pending.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    Note over C: user mutes stage, slot mute/stage pending
+    C->>S: MUTE [3] group=stage
+    S->>C: UNMUTE [8] (all groups)
+    Note over C: applies foh mute=0, stage covered by slot, answers 0
+    C-->>S: 0 [8]
+    Note over S: DB stage mute=1, foh mute=0
+    S-->>C: 0 [3] groups, groups.stage.mute=1, groups.foh.mute=0
+    Note over C: slot cleared, adopts state, both ends converge
 ```
 
 ## Config reload and CONF-CHG
