@@ -7,7 +7,7 @@
 // chunk out of the jitter buffer, so playout runs on the device's own clock. Addresses come
 // from the command line, everything else is ClientConfig (Config.hpp), built at startup.
 //
-//   interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
+//   interkom-client-cli [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>
 //   interkom-client-cli --check-config <file>
 //
 // --config loads client.hcl (README, HCL config): the device settings, and the client id is
@@ -20,14 +20,19 @@
 #include "jitter/JitterBuffer.hpp"
 #include "rtp/RTPReceiver.hpp"
 #include "rtp/RTPSender.hpp"
+#include "rtp/RtpDemuxReceiver.hpp"
 
 #include <atomic>
+#include <charconv>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 
 namespace {
@@ -50,10 +55,55 @@ std::optional<std::string> loadClientSettings(const std::string& path, bool isWr
     return std::nullopt;
 }
 
+// The arguments after --config.
+struct ClientArgs {
+    std::optional<std::uint16_t> serverRtpPort;
+    std::optional<std::uint32_t> ssrc;
+    std::string serverAddress;
+};
+
+// False if an option is unknown or malformed, or the server address is missing or given twice.
+bool parseArgs(int argc, char** argv, ClientArgs& args) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view argument = argv[i];
+        if (argument == "--server-rtp-port" && i + 1 < argc) {
+            args.serverRtpPort = parse_port(argv[++i]);
+            if (!args.serverRtpPort) {
+                return false;
+            }
+        } else if (argument == "--ssrc" && i + 1 < argc) {
+            std::uint32_t ssrc = 0;
+            const std::string_view text = argv[++i];
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), ssrc);
+            if (text.empty() || error != std::errc{} || end != text.data() + text.size()) {
+                return false;
+            }
+            args.ssrc = ssrc;
+        } else if (!argument.starts_with("--") && args.serverAddress.empty()) {
+            args.serverAddress = argv[i];
+        } else {
+            return false;
+        }
+    }
+    return args.serverRtpPort && !args.serverAddress.empty();
+}
+
+// A port the OS has free right now, 0 if none could be bound.
+std::uint16_t findFreeUdpPort(const std::string& address) {
+    RtpDemuxReceiver probe{1};
+    if (!probe.start(address, 0)) {
+        return 0;
+    }
+    const std::uint16_t port = probe.getLocalPort();
+    probe.stop();
+    return port;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     ClientConfig config;
+    std::uint16_t configuredRtpPort = 0;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
         if (checkPath->error) {
             std::cerr << "usage: " << *checkPath->error << "\n";
@@ -80,35 +130,47 @@ int main(int argc, char** argv) {
             return EXIT_FAILURE;
         }
         config.device = settings.device;
+        configuredRtpPort = static_cast<std::uint16_t>(settings.rtpPort);
     }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
         return EXIT_FAILURE;
     }
 
-    const auto receivePort = argc == 4 ? parse_port(argv[2]) : std::nullopt;
-    const auto sendPort = argc == 4 ? parse_port(argv[3]) : std::nullopt;
-    if (!receivePort || !sendPort) {
-        std::cerr << "usage: " << argv[0] << " [--config <file>] <server-ip> <receive-port> <send-port>\n"
-                  << "  --config      client.hcl\n"
+    ClientArgs args;
+    if (!parseArgs(argc, argv, args)) {
+        std::cerr << "usage: " << argv[0] << " [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>\n"
+                  << "       " << argv[0] << " --check-config <file>\n"
+                  << "  --config           client.hcl\n"
                   << "  --check-config <file>  validate client.hcl and print a summary\n"
-                  << "  receive-port  local port the server sends our mix to\n"
-                  << "  send-port     server port our mic is sent to\n";
+                  << "  --server-rtp-port  server's RTP port (server.rtpPort); our mic is sent there\n"
+                  << "  --ssrc             SSRC of our mic stream, as given to the server (random if omitted)\n"
+                  << "  server-ip          server address\n"
+                  << "The port the server sends our mix to is client.rtpPort in client.hcl (0 picks a free one).\n";
         return EXIT_FAILURE;
     }
-    const std::string serverAddress = argv[1];
+    const std::string& serverAddress = args.serverAddress;
+    const std::uint32_t ssrc = args.ssrc ? *args.ssrc : std::random_device{}();
+    std::uint16_t receivePort = configuredRtpPort;
+    if (receivePort == 0) {
+        receivePort = findFreeUdpPort(config.bindAddress);
+        if (receivePort == 0) {
+            std::cerr << "no free UDP port\n";
+            return EXIT_FAILURE;
+        }
+    }
 
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
     JitterBuffer jitter{config.audio, config.jitter};
-    RTPReceiver receiver{{.address = config.bindAddress, .port = *receivePort}, config.audio.sampleRate,
+    RTPReceiver receiver{{.address = config.bindAddress, .port = receivePort}, config.audio.sampleRate,
                          [&](std::uint32_t timestamp, const std::int16_t* samples,
                              std::uint16_t frames, bool isTalkspurtStart) {
                              jitter.add(timestamp, samples, frames, isTalkspurtStart);
                          }};
 
-    RTPSender sender{{.address = serverAddress, .port = *sendPort}, config.audio,
+    RTPSender sender{{.address = serverAddress, .port = *args.serverRtpPort, .ssrc = ssrc}, config.audio,
                     config.rtPriorityOffset};
     Mic mic{config.audio, config.device, [&](const std::int32_t* samples, std::uint32_t frames) { sender.push(samples, frames); }};
 
@@ -120,8 +182,8 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    std::cout << "client: sending to " << serverAddress << ":" << *sendPort << ", receiving on "
-              << *receivePort << " (ctrl-c to stop)\n";
+    std::cout << "client: sending to " << serverAddress << ":" << *args.serverRtpPort << " with ssrc " << ssrc
+              << ", receiving on " << receivePort << " (ctrl-c to stop)\n";
     while (!g_quit.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(config.statsInterval);
         std::cout << jitter.getStats() << "\n";
