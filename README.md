@@ -45,7 +45,7 @@ logged and recorded in `state.hcl`, but is neither mixed nor sent anything.
 `interkom-client-cli` does not speak the protocol yet: it sends its mic to
 `<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
 receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
-Until it registers itself, register it by hand with `nc`. It still mixes in from one
+Until it registers itself, register it by hand with `nc`. It still sends its mic from one
 socket and listens on another, so a learned port would point at its mic socket: register
 it with `rtpPort` (fixed port, as below) until phase 12. A learned-port REGISTER leaves
 out `rtpPort` and has argc 6:
