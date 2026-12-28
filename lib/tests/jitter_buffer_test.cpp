@@ -32,6 +32,9 @@ struct JitterBufferTestAccess {
     static std::uint32_t getSlot(const JitterBuffer& jb) {
         return jb.getSlotTimestamp();
     }
+    static void setLevel(JitterBuffer& jb, std::uint32_t level) {
+        jb.level_ = level;
+    }
     static std::uint16_t getOffset(const JitterBuffer& jb) {
         return jb.cursorOffset_;
     }
@@ -78,10 +81,10 @@ JitterConfig makeConfig(std::vector<std::uint32_t> levels = {4}, std::uint32_t s
 struct Rig {
     explicit Rig(const JitterConfig& config, std::uint32_t baseTimestamp = 0) : jb(kAudio, config), base(baseTimestamp) {}
 
-    void send(std::uint32_t n) {
+    void send(std::uint32_t n, bool isTalkspurtStart = false) {
         std::array<std::int16_t, kFrames> data{};
         data.fill(static_cast<std::int16_t>(getValue(n)));
-        jb.add(base + n * kFrames, data.data(), kFrames);
+        jb.add(base + n * kFrames, data.data(), kFrames, isTalkspurtStart);
     }
 
     Samples pull() {
@@ -204,6 +207,105 @@ void idleSenderRestarts() {
         CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(30 + k - 4))));
     }
     CHECK(rig.jb.getStats().concealed == 20);
+}
+
+JitterConfig makeTalkspurtConfig() {
+    JitterConfig c = makeConfig({2, 4, 10}, 0);
+    c.resyncChunks = 200;
+    return c;
+}
+
+// A stream at level 1, then no packets for gapChunks pulls, then packet gapChunks + 30.
+// Returns the stats right after that packet was pulled once.
+JitterBuffer::Stats playGapThenPacket(Rig& rig, std::uint32_t gapChunks, bool isTalkspurtStart) {
+    playInOrder(rig, 0, 30);
+    JitterBufferTestAccess::setLevel(rig.jb, 1);
+    for (std::uint32_t k = 0; k < gapChunks; ++k) {
+        rig.pull();
+    }
+    rig.send(30 + gapChunks, isTalkspurtStart);
+    rig.pull();
+    return rig.jb.getStats();
+}
+
+// Silence before a marked packet is a pause, not a loss, and the level stays.
+void markedPacketAfterGapIsNotALoss() {
+    Rig rig{makeTalkspurtConfig()};
+    JitterBuffer::Stats stats = playGapThenPacket(rig, 112, true);
+    CHECK(stats.concealed == 0 && stats.targetDepthChunks == 4);
+    for (std::uint32_t k = 1; k < 8; ++k) {
+        rig.send(142 + k);
+        const Samples out = rig.pull();
+        CHECK(out == (k < 4 ? kSilence : getChunkOf(getValue(142 + k - 4))));
+    }
+    stats = rig.jb.getStats();
+    CHECK(stats.concealed == 0 && stats.targetDepthChunks == 4);
+}
+
+// A gap of resyncChunks or more idles the buffer; a marked packet still keeps the level.
+void markedPacketAfterIdleKeepsTheLevel() {
+    Rig rig{makeTalkspurtConfig()};
+    const JitterBuffer::Stats stats = playGapThenPacket(rig, 250, true);
+    CHECK(stats.concealed == 0 && stats.targetDepthChunks == 4);
+}
+
+// Without the marker a gap is a loss, and an idle stream starts again at the start level.
+void unmarkedGapBehavesAsBefore() {
+    Rig lostRig{makeTalkspurtConfig()};
+    CHECK(playGapThenPacket(lostRig, 112, false).concealed > 100);
+    Rig idleRig{makeTalkspurtConfig()};
+    const JitterBuffer::Stats idleStats = playGapThenPacket(idleRig, 250, false);
+    CHECK(idleStats.concealed == 200 && idleStats.targetDepthChunks == 2);
+}
+
+// A copy of the marked first packet arriving after one real loss is not a new talkspurt.
+void duplicateMarkedPacketKeepsTheLoss() {
+    Rig rig{makeTalkspurtConfig()};
+    rig.send(0, true);
+    rig.pull();
+    for (std::uint32_t k = 1; k < 18; ++k) {
+        if (k != 15) {
+            rig.send(k);
+        }
+        rig.pull();
+    }
+    CHECK(rig.jb.getStats().concealed == 1);
+    rig.send(0, true);
+    rig.send(18);
+    CHECK(rig.pull() == getChunkOf(getValue(16)));
+    CHECK(rig.jb.getStats().concealed == 1);
+}
+
+// A marked packet reordered behind its successor must not throw the successor away.
+void reorderedMarkedPacketKeepsTheSuccessor() {
+    Rig rig{makeTalkspurtConfig()};
+    for (std::uint32_t k = 0; k < 15; ++k) {
+        rig.send(k);
+        rig.pull();
+    }
+    for (std::uint32_t k = 15; k < 18; ++k) {
+        rig.pull(); // 15, 16 and 17 never arrive
+    }
+    rig.send(19);
+    rig.send(18, true);
+    rig.pull();
+    rig.pull();
+    CHECK(rig.pull() == getChunkOf(getValue(18)));
+    CHECK(rig.pull() == getChunkOf(getValue(19)));
+}
+
+// A marked packet from before the idle gap does not restore the level or the loss count.
+void staleMarkedPacketAfterIdleDoesNothing() {
+    Rig rig{makeTalkspurtConfig()};
+    playInOrder(rig, 0, 30);
+    JitterBufferTestAccess::setLevel(rig.jb, 1);
+    for (std::uint32_t k = 0; k < 250; ++k) {
+        rig.pull();
+    }
+    rig.send(5, true);
+    rig.pull();
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.concealed == 200 && stats.targetDepthChunks == 2);
 }
 
 void startupBacklogIsAnchored() {
@@ -690,6 +792,12 @@ int main() {
     duplicatesAreIgnored();
     farPacketRestartsTheStream();
     idleSenderRestarts();
+    markedPacketAfterGapIsNotALoss();
+    markedPacketAfterIdleKeepsTheLevel();
+    unmarkedGapBehavesAsBefore();
+    duplicateMarkedPacketKeepsTheLoss();
+    reorderedMarkedPacketKeepsTheSuccessor();
+    staleMarkedPacketAfterIdleDoesNothing();
     startupBacklogIsAnchored();
     depthStopsAtTheFirstHole();
     inboxFullDropsPackets();

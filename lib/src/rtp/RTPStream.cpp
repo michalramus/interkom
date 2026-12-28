@@ -24,6 +24,9 @@ bool RTPStream::open(const RTPConfig& config, int flags, std::uint32_t sampleRat
     //So override the clock with the real sample rate
     // sampleRate <= kMaxSampleRate (192000, validated), far inside int.
     stream->configure_ctx(RCC_CLOCK_RATE, static_cast<int>(sampleRate));
+    if (config.ssrc) {
+        stream->configure_ctx(RCC_SSRC, *config.ssrc);
+    }
     return true;
 }
 

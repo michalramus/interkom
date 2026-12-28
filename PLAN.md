@@ -28,7 +28,7 @@
 - **Unknown client**: registers, belongs to no group; logged and written to the DB. Protocol event comes later with the admin panel.
 - **Client config HCL**: id (UUID generated on first start), link type (ethernet/wifi), volume, mic gain, server host and port. Volume/gain changed from the tray or by the server (SET-VOLUME, SET-GAIN) are applied and saved.
 - **ALARM**: info the server forwards to one client (`client`, `duration`, no group alarm); the receiver signals on its own hardware (desktop: generated varying tone, dedicated device: buzzer).
-- **Mix**: each listener hears the sum of non-muted members of its groups (weight from DB), minus itself, each source once, unless deaf in that group. Plus active SEND-TO (`client` or `group`, `exclusive`: 1 = only the target hears, 0 = target + own groups), ended by SEND-STOP. Naive per-listener Mixer for now (`docs/mix-tree` optimisation later).
+- **Mix**: each listener hears the sum of non-muted members of its groups (weight from DB), minus itself, each source once, unless deaf in that group. Plus active SEND-TO (`client` or `group`, `exclusive`: 1 = only the target hears, 0 = target + own groups), ended by SEND-STOP; a direct SEND-TO is heard even by a deaf client, a group SEND-TO not by members deaf in that group. Naive per-listener Mixer for now (`docs/mix-tree` optimisation later).
 - **DSP** (int32): per client input: filters, EQ, compressor, limiter. Limiter on every output mix. Parameters from server config, global with per-client override.
 
 ## Phases

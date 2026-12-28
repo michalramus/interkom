@@ -19,32 +19,41 @@ is found.
 ## Running
 
 ```sh
-interkom-server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
+interkom-server --config <file> <id>=<ip>:<port>:<ssrc>...
 interkom-server --check-config <file>
-interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
+interkom-client-cli [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>
 interkom-client-cli --check-config <file>
 ```
 
-All arguments except `--config` are required; anything missing or unparsable prints usage and
-exits. On the server, each client is `ip:recv:send`: `recv` is the server port
-receiving that client's audio, `send` is the client's port the mix goes to. The
-client's `receive-port` is that same `send`, and its `send-port` that `recv`.
+Until the session protocol exists, clients are addressed on the command line. The
+server listens on one UDP port (`server.bindAddress`:`server.rtpPort` in `server.hcl`)
+and tells clients apart by SSRC. Each `<id>=<ip>:<port>:<ssrc>` is a client that must be
+in `server.hcl` (unknown ids are rejected): its mic arrives with that SSRC and its mix
+is sent to `ip:port` with a random server SSRC. Who hears whom comes from the
+`server.hcl` groups and the mute, deaf and volume in `state.hcl`; both are read at
+start, so restart the server after editing the state. The client sends its mic to
+`<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
+receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
 
-Two clients on loopback:
+Two clients on loopback, ids as in `config/server.hcl`, each `client.hcl` with
+`rtpPort` 6001 and 6002:
 
 ```sh
-./build/debug/server/interkom-server 127.0.0.1:5004:5006 127.0.0.1:5008:5010
-./build/debug/client/interkom-client-cli 127.0.0.1 5006 5004
-./build/debug/client/interkom-client-cli 127.0.0.1 5010 5008
+./build/debug/server/interkom-server --config config/server.hcl \
+    <idA>=127.0.0.1:6001:1001 <idB>=127.0.0.1:6002:1002
+./build/debug/client/interkom-client-cli --config a.hcl --server-rtp-port 5004 --ssrc 1001 127.0.0.1
+./build/debug/client/interkom-client-cli --config b.hcl --server-rtp-port 5004 --ssrc 1002 127.0.0.1
 ```
 
-Both print one jitter buffer stats line per `statsInterval` (see
-[Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
-stops them. Settings are runtime structs built with the defaults; they can be changed
-from an [HCL config file](#hcl-config) (`server.hcl`, `client.hcl`). Each main validates the config at startup (`validate()`,
-prints `config: <error>` and exits on a bad value) and passes the parts to the
-components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
-stay compile-time. See [Configuration](#configuration).
+A hears B and the other way round. Set `mute = true` for B in `state.hcl` and restart
+the server: A no longer hears B. Set `deaf = true` for A: the server sends A nothing
+(`sent 0`).
+
+The server prints one line per client per `statsIntervalS`: the jitter buffer stats
+(see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`
+(packets from no listed SSRC) and `dropped-sends` (sends the full socket buffer
+refused). The client prints its jitter buffer stats. ctrl-c stops them. Settings are
+runtime structs; see [Configuration](#configuration) and [HCL config](#hcl-config).
 
 ## PipeWire (Linux)
 
@@ -82,7 +91,8 @@ macOS: nothing to do (uses a QoS class).
 | `server/src/`, `client/src/` | `interkom-server`, `interkom-client-cli` entry points |
 | `lib/src/jitter/` | `JitterBuffer` (heap store, grow/shrink, drift regulator), `Playout` (repeat/skip) |
 | `lib/src/Mixer.*`, `lib/src/Subtractor.*`, `lib/src/Input.*` | the `Input` pull graph: mixer, mix-minus |
-| `lib/src/rtp/` | uvgRTP sender/receiver |
+| `lib/src/rtp/` | uvgRTP sender/receiver; `RtpDemuxReceiver` (server: one port, SSRC demux) |
+| `lib/src/mix/` | `Routing`: who hears whom |
 | `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
 | `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
 | `lib/src/config/` | HCL config models: `ServerConfigFile`, `ClientConfigFile`, `resolveClientConfig()`, `resolveClientDsp()` |
@@ -185,6 +195,7 @@ absorbs sender clock drift: at the defaults it corrects up to 1 / (2 * f) =
   jumped: the old stream is given up (store and policy reset, level back to
   `startLevel`). `resyncChunks` slots missing in a row mean the sender stopped:
   also a restart (idle).
+- A marked first packet that arrives behind its successor is rare; the gap then counts as loss.
 - Anchoring: whatever piled up before the first pull is not jitter. The cursor
   starts at `newest - T * f` and anything older is flushed, so a slow start
   costs no latency.
@@ -352,11 +363,13 @@ target is the start level's T.
 ## Mixer
 
 `Mixer` (`lib/src/Mixer.hpp`) is an `Input` that sums its inputs into one chunk,
-each times an integer weight: `sum(weight * x)`, accumulated in int64 and
+each times its weight over `kUnityWeight` (128 = gain 1.0): `sum(weight * x)`
+accumulated in int64, shifted right by 7 with rounding to nearest, then
 saturated (never wrapped) to int32; clipping to int16 happens on the way out.
+Headroom: 128 full-scale inputs at weight 255 peak near 2^23, far inside int32.
 Mixers nest. Mix-minus is one `Mixer` of everyone plus a `Subtractor` per
 listener that takes the listener's own input back out of the sum, exactly. The
-server publishes every client's jitter buffer with weight 1.
+server publishes every client's jitter buffer with weight `kUnityWeight`.
 
 - **Layout.** The list of `Entry {input, weight}` being mixed. An input appears
   at most once, weight is `1..kMaxWeight` (255), at most `kMaxInputs` (128)
@@ -382,6 +395,7 @@ server publishes every client's jitter buffer with weight 1.
     true without publishing if unchanged.
   - `weight(input)`: weight in the latest published layout (0 if absent),
     whether or not the real-time side mixes with it yet.
+  - `canPublish()`: the next `publish()` / `setWeight()` finds a free vector.
   - `synced()`: the real-time side has mixed with the latest published layout,
     so the mix is exactly what `weight()` says.
   - `version()` / `seenVersion()`: version of the latest published layout / of
@@ -402,3 +416,84 @@ The tree design (many mixers and subtractors for group talk, fewer operations
 per sample) is a plan, not implemented: see
 [docs/mix-tree/README.md](docs/mix-tree/README.md) (Polish); the audio-quality
 plan is its section 11.
+
+## Server RTP port
+
+`RtpDemuxReceiver` (`lib/src/rtp/RtpDemuxReceiver.hpp`) is the server's one UDP
+port for all clients. A receive thread reads each datagram, decodes L16 and
+calls the callback registered for its SSRC; unknown SSRCs and malformed
+packets are dropped and counted. `sendTo()` sends from the same socket, so
+clients (and their NATs) see one server address and port.
+
+- **Why not uvgRTP multiplexing.** uvgRTP does share one local port between
+  several media streams with `RCC_REMOTE_SSRC`, but a spike showed that with
+  only one stream installed it hands that stream every packet, unknown SSRCs
+  included. Its receive thread also reads the hook map without the lock taken
+  by stream creation, so adding clients while packets flow races, and frames
+  of unknown SSRCs pile up in an internal queue nobody drains.
+- **Threads.** `registerSsrc()` / `unregisterSsrc()` run on the control thread.
+  The receive thread scans a fixed slot table with atomics only. A dispatch
+  sequence counter is odd while a callback runs; `unregisterSsrc()` deactivates
+  the slot and waits out a dispatch in progress, so after it returns the
+  callback is never called again and what it captures may be destroyed.
+- **Socket.** `RtpDemuxConfig` sets the receive buffer (default 4 MiB, a warning if the OS grants less) and the
+  receive thread's real-time priority offset. An IPv6 bind is dual-stack: IPv4 clients work, and `sendTo()`
+  maps IPv4 endpoints to `::ffff:a.b.c.d`. Datagrams over 2048 bytes are dropped as malformed. `sendTo()` may be
+  called from one thread at a time, but not while `stop()` runs. The socket is non-blocking: a send into a
+  full buffer is dropped and counted (`getSendDroppedCount()`), so `tick()` never waits.
+- **Stop.** The receive loop polls for 20 ms at a time, so it notices `stop()`.
+
+## Routing
+
+`Routing` (`lib/src/mix/Routing.hpp`) computes who hears whom from the
+clients (groups and per-group mute/deaf/volume) and the active SEND-TOs.
+
+- A listener hears every other client of each of its groups where the listener
+  is not deaf and the source is not muted. A source heard through several
+  groups appears once, at the loudest weight.
+- SEND-TO: the target client, or every member of the target group, hears the
+  sender, even when the sender is muted in its groups (a client with an active
+  SEND-TO sends RTP). A direct client target hears it even when deaf; a group
+  member who is deaf in that group does not. With
+  `exclusive` the sender drops out of all group mixes. A sender never hears
+  itself; SEND-TOs from or to clients not in the list are ignored.
+- Weights: listener volume percent to Mixer weight in 1/128 units
+  (`getWeightFromVolume`): 100% = 128, 50% = 64, saturating at 255 (~199%).
+  A client-targeted SEND-TO is heard at 100%, a group-targeted one at the
+  listener's volume for that group. Weight 0 drops the source.
+- `isSilent(listener)`: empty mix, so the server sends that client no RTP.
+  `needsRtpFrom(client)`: somebody hears the client.
+- The weights go to the Mixer as they are: its `kUnityWeight` is 128.
+
+## Mix engine
+
+`MixEngine` (`lib/src/mix/MixEngine.hpp`) is the server's audio core on one
+`RtpDemuxReceiver`. Per source (client microphone): a `JitterBuffer` fed by the
+SSRC callback, then an input `DspChain`. Per listener: a `Mixer` of the source
+chains it hears, an output `DspChain` (limiter) and an RTP packetiser.
+
+- **API (control thread).** `addSource(clientId, ssrc, jitter, inputDsp)`,
+  `removeSource`, `addListener(clientId, endpoint, serverSsrc, outputDsp)`,
+  `removeListener`, `applyRouting(routing)`, `updateDsp`, `updateOutputDsp`,
+  stats (`getSentPacketCount`, `getUnknownSsrcCount`, `getJitterStats`).
+  Layouts are rebuilt from the latest routing on every add/remove/routing, and
+  only changed ones are published. A call that would publish to a mixer with no
+  free layout slot returns false and changes nothing: retry after a tick.
+- **tick() (mix thread).** Pulls every source's DSP chain and jitter buffer
+  (heard or not, so no inbox fills and DSP updates settle), then every
+  listener's chain, silent or not, and sends one packet per non-silent listener. It never allocates, locks or waits.
+- **Silent listeners.** An empty layout (routing `isSilent`, or none of its
+  sources added yet) sends nothing; its RTP timestamp keeps advancing, its
+  sequence does not. The first packet after silence (and the very first) has the
+  RTP marker bit set.
+- **Freeing.** The mix thread walks an immutable snapshot (lists of sources and
+  listeners) behind one atomic pointer. A change publishes new layouts and a
+  new snapshot, then retires what was removed (and the old snapshot) tagged with
+  the tick count the mix thread has started. Two seq_cst fences (control after
+  publishing, mix thread after counting a tick) make sure every later tick sees
+  the change, so a retired item is freed, on the control thread, once that tick
+  has finished. `removeSource` unregisters the SSRC before retiring, so the
+  receive thread no longer touches the jitter buffer.
+- **Packets.** RTP version 2, no padding/extension/CSRC, marker 1 on the first packet after silence, payload type
+  `MixEngineConfig::payloadType` (96), sequence from 0, timestamp in samples,
+  SSRC = the listener's `serverSsrc`, payload `framesPerChunk` L16 big-endian.

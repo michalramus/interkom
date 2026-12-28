@@ -109,6 +109,11 @@ std::uint8_t Mixer::weight(const Input* input) const {
     return found == nullptr ? std::uint8_t{0} : found->weight;
 }
 
+bool Mixer::canPublish() const {
+    const std::uint64_t seen = seenVersion();
+    return std::any_of(layouts_.begin(), layouts_.end(), [seen](const Layout& layout) { return layout.version < seen; });
+}
+
 bool Mixer::synced() const {
     return seenVersion() == version();
 }
@@ -135,8 +140,10 @@ const std::int32_t* Mixer::produce() {
             acc_[f] += weight * chunk[f];
         }
     }
+    // Back to unity gain, rounded to nearest.
+    constexpr std::int64_t kRoundingOffset = Mixer::kUnityWeight / 2;
     for (std::uint32_t f = 0; f < frames; ++f) {
-        sum_[f] = toInt32(acc_[f]);
+        sum_[f] = toInt32((acc_[f] + kRoundingOffset) >> kUnityShift);
     }
     // After the last read of the layout and its inputs: control may now reuse
     // older layouts and destroy inputs they alone held.

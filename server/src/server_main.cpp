@@ -1,33 +1,27 @@
-// Mixer: every client hears everyone but themselves.
+// Server: every client's mic to one UDP port, a mix back to each client.
 //
-//   client i --> RTPReceiver --add--> JitterBuffer i --+
-//                                                      +--> Mixer (all)
-//   Subtractor i = Mixer - JitterBuffer i --push--> RTPSender --> client i
+//   client --RTP--> RtpDemuxReceiver (one port, told apart by SSRC) --> JitterBuffer --+
+//                                                                                      +--> MixEngine
+//   client <--RTP-- RtpDemuxReceiver::sendTo <-- per-listener mix, limiter  <----------+
 //
-// There is no audio device, so the mixing thread paces itself on absolute
-// steady_clock deadlines and pulls every client's mix-minus once per tick.
-// Clients come from the command line, everything else is ServerConfig (Config.hpp), built at startup.
+// There is no audio device, so the mix thread paces itself on absolute steady_clock
+// deadlines and calls MixEngine::tick() once per chunk. The main thread releases retired
+// objects and prints one stats line per client. Everything else comes from server.hcl and state.hcl.
 //
-//   interkom-server [--config <file>] <ip:recv:send>...
+//   interkom-server --config <file> <id>=<ip>:<port>:<ssrc>...
 //   interkom-server --check-config <file>
 //
-// --config loads server.hcl (README, HCL config); until the session protocol exists
-// every command-line client uses its "ethernet" jitter profile.
-// --check-config validates the file, prints a summary and exits.
-//
-// recv is the server port receiving that client's audio, send is the client's
-// port the server sends its mix to.
+// Until the session protocol exists the clients come from the command line: each must be in
+// server.hcl, sends audio with the given SSRC, and gets its mix at ip:port.
 
 #include "Clock.hpp"
-#include "Config.hpp"
 #include "cli.hpp"
 #include "config/ServerConfigFile.hpp"
 #include "jitter/JitterBuffer.hpp"
-#include "Mixer.hpp"
-#include "Subtractor.hpp"
 #include "state/StateDb.hpp"
-#include "rtp/RTPReceiver.hpp"
-#include "rtp/RTPSender.hpp"
+#include "mix/MixEngine.hpp"
+#include "mix/RoutingInput.hpp"
+#include "rtp/RtpDemuxReceiver.hpp"
 #include "ThreadPriority.hpp"
 
 #include <atomic>
@@ -38,52 +32,14 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
 namespace {
-
-struct Peer {
-    std::string address;       // where the client listens
-    std::uint16_t receivePort; // server receives this client on it
-    std::uint16_t clientPort;  // server sends this client's mix to it
-};
-
-// ip:recv:send. Split on the last two colons, so the address keeps any of its own.
-std::optional<Peer> parse_client(std::string_view text) {
-    const std::string_view::size_type second = text.rfind(':');
-    if (second == std::string_view::npos || second == 0) {
-        return std::nullopt;
-    }
-    const std::string_view::size_type first = text.rfind(':', second - 1);
-    if (first == std::string_view::npos || first == 0) {
-        return std::nullopt;
-    }
-    const auto receivePort = parse_port(text.substr(first + 1, second - first - 1));
-    const auto clientPort = parse_port(text.substr(second + 1));
-    if (!receivePort || !clientPort) {
-        return std::nullopt;
-    }
-    return Peer{std::string(text.substr(0, first)), *receivePort, *clientPort};
-}
-
-struct Client {
-    Client(const Peer& peer, const ServerConfig& config, Mixer& mixer)
-        : jitter(config.audio, config.jitter),
-          receiver({.address = config.bindAddress, .port = peer.receivePort}, config.audio.sampleRate,
-                   [this](std::uint32_t timestamp, const std::int16_t* samples,
-                          std::uint16_t frames) { jitter.add(timestamp, samples, frames); }),
-          sender({.address = peer.address, .port = peer.clientPort}, config.audio,
-                 config.rtPriorityOffset),
-          minus(&mixer, &jitter) {}
-
-    JitterBuffer jitter;
-    RTPReceiver receiver;
-    RTPSender sender;
-    Subtractor minus;
-};
 
 // Loads and validates server.hcl, or returns the error.
 std::optional<std::string> loadServerSettings(const std::string& path, ServerSettings& settings) {
@@ -108,22 +64,28 @@ std::optional<std::string> loadStateDb(const ServerSettings& settings, std::opti
     return std::nullopt;
 }
 
-ServerConfig makeServerConfig(const ServerSettings& settings) {
-    ServerConfig config;
-    config.audio = settings.audio;
-    config.jitter = settings.getJitterProfile("ethernet");
-    config.bindAddress = settings.server.bindAddress;
-    config.statsInterval = std::chrono::seconds(settings.server.statsIntervalS);
-    config.rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
-    return config;
+// A random nonzero SSRC that is not in usedSsrcs; it is added there.
+std::uint32_t makeServerSsrc(std::mt19937& generator, std::set<std::uint32_t>& usedSsrcs) {
+    std::uint32_t ssrc = 0;
+    do {
+        ssrc = generator();
+    } while (ssrc == 0 || !usedSsrcs.insert(ssrc).second);
+    return ssrc;
 }
+
+const char* kUsage =
+    "usage: interkom-server --config <file> <id>=<ip>:<port>:<ssrc>...\n"
+    "       interkom-server --check-config <file>\n"
+    "  --config  server.hcl; every client id must be in it\n"
+    "  --check-config <file>  validate server.hcl and print a summary\n"
+    "  id    client id from server.hcl\n"
+    "  ip    client address the mix is sent to\n"
+    "  port  client UDP port the mix is sent to\n"
+    "  ssrc  SSRC the client sends its mic with\n";
 
 } // namespace
 
 int main(int argc, char** argv) {
-    ServerConfig config;
-    ServerSettings runSettings;
-    std::optional<StateDb> runStateDb;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
         if (checkPath->error) {
             std::cerr << "usage: " << *checkPath->error << "\n";
@@ -142,99 +104,115 @@ int main(int argc, char** argv) {
         std::cout << describeServerSettings(settings) << describeStateDb(*stateDb);
         return EXIT_SUCCESS;
     }
-    if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
-        if (configPath->error) {
-            std::cerr << "usage: " << *configPath->error << "\n";
-            return EXIT_FAILURE;
-        }
-        if (const auto error = loadServerSettings(configPath->value, runSettings)) {
-            std::cerr << "config: " << *error << "\n";
-            return EXIT_FAILURE;
-        }
-        if (const auto error = loadStateDb(runSettings, runStateDb)) {
-            std::cerr << "config: " << *error << "\n";
-            return EXIT_FAILURE;
-        }
-        config = makeServerConfig(runSettings);
+    const auto configPath = takeLeadingFlag(argc, argv, "--config");
+    if (!configPath || configPath->error) {
+        std::cerr << kUsage;
+        return EXIT_FAILURE;
     }
-    if (const auto error = validate(config)) {
+    ServerSettings settings;
+    std::optional<StateDb> stateDb;
+    if (const auto error = loadServerSettings(configPath->value, settings)) {
+        std::cerr << "config: " << *error << "\n";
+        return EXIT_FAILURE;
+    }
+    if (const auto error = loadStateDb(settings, stateDb)) {
         std::cerr << "config: " << *error << "\n";
         return EXIT_FAILURE;
     }
 
-    std::vector<Peer> peers;
-    const int count = argc - 1;
-    bool valid = count >= 1 && count <= Mixer::kMaxInputs;
-    for (int i = 1; valid && i < argc; ++i) {
-        const auto peer = parse_client(argv[i]);
-        valid = peer.has_value();
-        if (valid) {
-            peers.push_back(*peer);
-        }
-    }
-    if (!valid) {
-        std::cerr << "usage: " << argv[0] << " [--config <file>] <ip:recv:send>...  (1 to " << unsigned{Mixer::kMaxInputs}
-                  << " clients)\n"
-                  << "  --config  server.hcl\n"
-                  << "  --check-config <file>  validate server.hcl and print a summary\n"
-                  << "  ip    client address\n"
-                  << "  recv  server port receiving this client's audio\n"
-                  << "  send  client port the mix is sent to\n";
-        return EXIT_FAILURE;
-    }
-
-    if (runStateDb) {
-        if (const auto error = runStateDb->cleanUp(runSettings)) {
-            std::cerr << "state: " << *error << "\n";
+    std::vector<ClientSpec> clientSpecs;
+    for (int i = 1; i < argc; ++i) {
+        const ClientSpecResult parsed = parseClientSpec(argv[i]);
+        if (!parsed.spec) {
+            std::cerr << *parsed.error << "\n" << kUsage;
             return EXIT_FAILURE;
         }
+        clientSpecs.push_back(*parsed.spec);
+    }
+    if (const auto error = validateClientSpecs(settings, clientSpecs)) {
+        std::cerr << *error << "\n" << kUsage;
+        return EXIT_FAILURE;
+    }
+    if (const auto error = stateDb->cleanUp(settings)) {
+        std::cerr << "state: " << *error << "\n";
+        return EXIT_FAILURE;
     }
 
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
-    Mixer mixer{config.audio.framesPerChunk};
-    std::vector<std::unique_ptr<Client>> clients;
-    std::vector<Mixer::Entry> layout;
-    for (const Peer& peer : peers) {
-        clients.push_back(std::make_unique<Client>(peer, config, mixer));
-        layout.push_back({.input = &clients.back()->jitter, .weight = 1});
-    }
-    if (!mixer.publish(layout)) {
-        std::cerr << "failed to publish the mixer layout\n";
+    const int rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
+    RtpDemuxReceiver receiver{clientSpecs.size()};
+    const RtpDemuxConfig receiverConfig{.rtPriorityOffset = rtPriorityOffset,
+                                        .chunkPeriodNs = getChunkPeriodNs(settings.audio)};
+    if (!receiver.start(settings.server.bindAddress, static_cast<std::uint16_t>(settings.server.rtpPort),
+                        receiverConfig)) {
+        std::cerr << "cannot bind " << settings.server.bindAddress << ":" << settings.server.rtpPort << "\n";
         return EXIT_FAILURE;
     }
 
-    for (auto& client : clients) {
-        if (!client->receiver.start() || !client->sender.start()) {
+    MixEngine engine{receiver, MixEngineConfig{.audio = settings.audio}};
+    std::mt19937 ssrcGenerator{std::random_device{}()};
+    std::set<std::uint32_t> usedSsrcs;
+    std::vector<std::string> clientIds;
+    for (const ClientSpec& spec : clientSpecs) {
+        usedSsrcs.insert(spec.ssrc);
+    }
+    for (const ClientSpec& spec : clientSpecs) {
+        const auto endpoint = RtpDemuxReceiver::resolveEndpoint(spec.address, spec.port);
+        if (!endpoint) {
+            std::cerr << "bad address " << spec.address << ":" << spec.port << "\n";
             return EXIT_FAILURE;
         }
+        const JitterConfig jitterConfig = resolveClientConfig(settings, spec.clientId, "ethernet").jitter;
+        const bool isAdded =
+            engine.addSource(spec.clientId, spec.ssrc, jitterConfig, resolveClientDsp(settings, spec.clientId)) &&
+            engine.addListener(spec.clientId, *endpoint, makeServerSsrc(ssrcGenerator, usedSsrcs),
+                               settings.dsp.output);
+        if (!isAdded) {
+            std::cerr << "cannot add client " << spec.clientId << "\n";
+            return EXIT_FAILURE;
+        }
+        clientIds.push_back(spec.clientId);
     }
+    if (!engine.applyRouting(buildRouting(settings, *stateDb, clientIds))) {
+        std::cerr << "cannot apply routing\n";
+        return EXIT_FAILURE;
+    }
+
     // Absolute deadlines: a late iteration is followed at once by the ones it
     // missed, so no tick is lost and later ticks do not shift.
-    std::thread mixing([&] {
-        raiseThreadPriority(config.rtPriorityOffset, getChunkPeriodNs(config.audio));
-        const auto start = std::chrono::steady_clock::now();
+    std::thread mixThread([&] {
+        raiseThreadPriority(rtPriorityOffset, getChunkPeriodNs(settings.audio));
+        const auto startTime = std::chrono::steady_clock::now();
         for (std::uint64_t tick = 0; !g_quit.load(std::memory_order_relaxed); ++tick) {
-            std::this_thread::sleep_until(tickDeadline(start, tick + 1, config.audio));
-            for (auto& client : clients) {
-                client->sender.push(client->minus.pull(tick), config.audio.framesPerChunk);
-            }
+            std::this_thread::sleep_until(tickDeadline(startTime, tick + 1, settings.audio));
+            engine.tick();
         }
     });
 
-    std::cout << "server: " << peers.size() << " clients (ctrl-c to stop)\n";
+    std::cout << "server: " << clientSpecs.size() << " clients on " << settings.server.bindAddress << ":"
+              << receiver.getLocalPort() << " (ctrl-c to stop)\n";
+    const auto statsInterval = std::chrono::seconds(settings.server.statsIntervalS);
+    auto nextStatsTime = std::chrono::steady_clock::now() + statsInterval;
     while (!g_quit.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_for(config.statsInterval);
-        for (std::uint8_t i = 0; i < clients.size(); ++i) { // <= kMaxInputs
-            std::cout << "client " << unsigned{i} << ": " << clients[i]->jitter.getStats() << "\n";
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        engine.releaseRetired();
+        if (std::chrono::steady_clock::now() < nextStatsTime) {
+            continue;
+        }
+        nextStatsTime += statsInterval;
+        for (const ClientSpec& spec : clientSpecs) {
+            std::cout << spec.clientId << ": ";
+            if (const auto jitterStats = engine.getJitterStats(spec.clientId)) {
+                std::cout << *jitterStats;
+            }
+            std::cout << " sent " << engine.getSentPacketCount(spec.clientId) << " unknown-ssrc "
+                      << engine.getUnknownSsrcCount() << " dropped-sends " << receiver.getSendDroppedCount() << "\n";
         }
     }
 
-    mixing.join();
-    for (auto& client : clients) {
-        client->receiver.stop();
-        client->sender.stop();
-    }
+    mixThread.join();
+    receiver.stop();
     return EXIT_SUCCESS;
 }

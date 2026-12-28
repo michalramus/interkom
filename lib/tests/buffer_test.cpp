@@ -105,9 +105,24 @@ void cachedPerTick() {
     CHECK(input.pull(2) == input.pull(2)); // the same memory, not a copy
 }
 
+constexpr std::uint8_t U = Mixer::kUnityWeight;
+
 // Control-thread shorthand: publish a braced layout.
 bool publish(Mixer& mixer, std::initializer_list<Mixer::Entry> layout) {
     return mixer.publish({layout.begin(), layout.size()});
+}
+
+// Weight kUnityWeight passes an input unchanged; other weights scale it, rounded.
+void unityWeightIsGainOne() {
+    Counter a{4, 300};
+    Counter b{4, -300};
+    Mixer mixer{4};
+    CHECK(publish(mixer, {{&a, Mixer::kUnityWeight}, {&b, 64}}));
+    CHECK(pull(mixer, 0)[0] == 300 - 150);
+    CHECK(publish(mixer, {{&a, 1}}));
+    CHECK(pull(mixer, 1)[0] == 5); // 600 / 128 = 4.69
+    CHECK(publish(mixer, {{&b, 1}}));
+    CHECK(pull(mixer, 2)[0] == -5); // -600 / 128 = -4.69
 }
 
 void mixes() {
@@ -117,16 +132,16 @@ void mixes() {
     std::uint64_t tick = 0;
     CHECK(silent(pull(mixer, tick++))); // no inputs yet
 
-    CHECK(publish(mixer, {{&a, 1}, {&b, 1}}));
+    CHECK(publish(mixer, {{&a, U}, {&b, U}}));
     CHECK(pull(mixer, tick++)[0] == 1 + 10);
     CHECK(pull(mixer, tick++)[0] == 2 + 20);
 
-    CHECK(publish(mixer, {{&a, 1}}));
+    CHECK(publish(mixer, {{&a, U}}));
     CHECK(pull(mixer, tick++)[0] == 3);
     CHECK(b.produced == 2); // no longer pulled
 }
 
-// Sums go past int16 unclipped; weight 2 doubles that input.
+// Sums go past int16 unclipped; weight 192 is 1.5 times that input.
 void sumsUnclipped() {
     Counter loud{4, 30000};
     Counter louder{4, 30000};
@@ -134,9 +149,9 @@ void sumsUnclipped() {
     Counter quieter{4, -30000};
     Mixer up{4};
     Mixer down{4};
-    CHECK(publish(up, {{&loud, 2}, {&louder, 1}}));
-    CHECK(publish(down, {{&quiet, 1}, {&quieter, 1}}));
-    CHECK(pull(up, 0)[0] == 2 * 30000 + 30000);
+    CHECK(publish(up, {{&loud, 192}, {&louder, U}}));
+    CHECK(publish(down, {{&quiet, U}, {&quieter, U}}));
+    CHECK(pull(up, 0)[0] == 45000 + 30000);
     CHECK(pull(down, 0)[0] == -60000);
     CHECK(loud.produced == 1);
 
@@ -150,33 +165,33 @@ void mixerSumIsUnclipped() {
     Counter a{4, 32000};
     Counter b{4, 2000};
     Mixer all{4};
-    CHECK(publish(all, {{&a, 1}, {&b, 1}}));
+    CHECK(publish(all, {{&a, U}, {&b, U}}));
     CHECK(pull(all, 0)[0] == 34000);
     CHECK(a.produced == 1);
 }
 
-void weightTwoDoublesInput() {
-    Counter a{4, 3};
+void weightScalesInput() {
+    Counter a{4, 4};
     Mixer mixer{4};
-    CHECK(publish(mixer, {{&a, 2}}));
-    CHECK(pull(mixer, 0)[0] == 2 * 3);
+    CHECK(publish(mixer, {{&a, 192}}));
+    CHECK(pull(mixer, 0)[0] == 6);
     CHECK(a.produced == 1);
 
     Counter big{4, 30000};
     Mixer loud{4};
-    CHECK(publish(loud, {{&big, 2}}));
-    CHECK(pull(loud, 0)[0] == 60000); // unclipped
+    CHECK(publish(loud, {{&big, 192}}));
+    CHECK(pull(loud, 0)[0] == 45000); // unclipped
     CHECK(toL16(pull(loud, 0)[0]) == 32767);
 }
 
 // setWeight edits one entry of the published layout; 0 takes the input out.
 void setWeightEditsLayout() {
-    Counter a{4, 1};
+    Counter a{4, 128};
     Mixer mixer{4};
     CHECK(mixer.setWeight(&a, 2));
     CHECK(pull(mixer, 0)[0] == 2);
-    CHECK(mixer.setWeight(&a, 1));
-    CHECK(pull(mixer, 1)[0] == 2); // weight 1 * chunk 2
+    CHECK(mixer.setWeight(&a, U));
+    CHECK(pull(mixer, 1)[0] == 256); // unity times chunk 256
     CHECK(mixer.setWeight(&a, 0));
     CHECK(silent(pull(mixer, 2)));
     CHECK(a.produced == 2); // gone: not pulled at tick 2
@@ -188,10 +203,10 @@ void removeUnknownFails() {
     Mixer mixer{4};
     CHECK(!mixer.setWeight(&a, 0)); // never added
     CHECK(mixer.weight(&a) == 0);
-    CHECK(mixer.setWeight(&b, 1));
+    CHECK(mixer.setWeight(&b, U));
     pull(mixer, 0);
     CHECK(!mixer.setWeight(&a, 0));
-    CHECK(mixer.weight(&b) == 1 && mixer.weight(&a) == 0);
+    CHECK(mixer.weight(&b) == U && mixer.weight(&a) == 0);
     CHECK(mixer.setWeight(&b, 0));
     pull(mixer, 1);
     CHECK(!mixer.setWeight(&b, 0)); // already out
@@ -201,7 +216,7 @@ void removeUnknownFails() {
 // kMaxWeight is the top of the weight type, and mixes like any other weight.
 void maxWeightMixes() {
     static_assert(Mixer::kMaxWeight == std::numeric_limits<std::uint8_t>::max());
-    Counter a{4, 1};
+    Counter a{4, 128};
     Mixer mixer{4};
     CHECK(publish(mixer, {{&a, Mixer::kMaxWeight}}));
     CHECK(mixer.weight(&a) == Mixer::kMaxWeight);
@@ -215,15 +230,15 @@ void weightAndSynced() {
     CHECK(mixer.synced()); // nothing published
     CHECK(mixer.weight(&a) == 0);
 
-    CHECK(publish(mixer, {{&a, 1}}));
-    CHECK(mixer.weight(&a) == 1); // the published layout, at once
+    CHECK(publish(mixer, {{&a, U}}));
+    CHECK(mixer.weight(&a) == U); // the published layout, at once
     CHECK(!mixer.synced()); // not yet mixed
     pull(mixer, 0);
     CHECK(mixer.synced());
-    CHECK(mixer.weight(&a) == 1);
+    CHECK(mixer.weight(&a) == U);
 
-    CHECK(publish(mixer, {{&a, 3}, {&b, 1}}));
-    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == 1);
+    CHECK(publish(mixer, {{&a, 3}, {&b, U}}));
+    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == U);
     CHECK(!mixer.synced());
     pull(mixer, 1);
     CHECK(mixer.synced());
@@ -234,7 +249,7 @@ void weightAndSynced() {
     Counter c{4};
     CHECK(!mixer.setWeight(&c, 0));
     CHECK(mixer.synced());
-    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == 1 && mixer.weight(&c) == 0);
+    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == U && mixer.weight(&c) == 0);
 }
 
 // The pool holds three layouts: the one the mixer may be reading, and two more.
@@ -245,22 +260,35 @@ void poolReusedOnlyAfterNewerSeen() {
     Counter b{4, 10};
     Counter c{4, 100};
     Mixer mixer{4};
-    CHECK(publish(mixer, {{&a, 1}}));
-    CHECK(publish(mixer, {{&b, 1}})); // a's layout never mixed, still not free
-    CHECK(!publish(mixer, {{&c, 1}})); // pool exhausted
-    CHECK(!mixer.setWeight(&c, 1));
-    CHECK(mixer.weight(&b) == 1 && mixer.weight(&c) == 0);
+    CHECK(publish(mixer, {{&a, U}}));
+    CHECK(publish(mixer, {{&b, U}})); // a's layout never mixed, still not free
+    CHECK(!publish(mixer, {{&c, U}})); // pool exhausted
+    CHECK(!mixer.setWeight(&c, U));
+    CHECK(mixer.weight(&b) == U && mixer.weight(&c) == 0);
     CHECK(!mixer.synced());
     CHECK(pull(mixer, 0)[0] == 10); // the latest layout wins
     CHECK(mixer.synced());
-    CHECK(mixer.weight(&b) == 1);
+    CHECK(mixer.weight(&b) == U);
 
     // The pull used b's layout: the other two are free, b's is not.
-    CHECK(publish(mixer, {{&c, 1}}));
-    CHECK(publish(mixer, {{&a, 1}, {&c, 1}}));
+    CHECK(publish(mixer, {{&c, U}}));
+    CHECK(publish(mixer, {{&a, U}, {&c, U}}));
     CHECK(!publish(mixer, {{&a, 2}})); // b's layout may still be in use
     CHECK(pull(mixer, 1)[0] == 1 + 100);
     CHECK(b.produced == 1);
+}
+
+// canPublish() tells ahead whether the next publish finds a free pool vector.
+void canPublishTracksFreePool() {
+    Counter a{4};
+    Mixer mixer{4};
+    CHECK(mixer.canPublish());
+    CHECK(publish(mixer, {{&a, U}}));
+    CHECK(mixer.canPublish());
+    CHECK(publish(mixer, {{&a, 2}}));
+    CHECK(!mixer.canPublish());
+    pull(mixer, 0);
+    CHECK(mixer.canPublish());
 }
 
 // Changing the layout and mixing neither allocate nor free: the pool is
@@ -269,16 +297,16 @@ void noAllocationAfterConstruction() {
     std::deque<Counter> inputs;
     std::vector<Mixer::Entry> full;
     for (std::uint8_t i = 0; i < Mixer::kMaxInputs; ++i) {
-        full.push_back({&inputs.emplace_back(4), 1});
+        full.push_back({&inputs.emplace_back(4), U});
     }
-    const std::vector<Mixer::Entry> few{{&inputs[0], 2}, {&inputs[1], 1}};
+    const std::vector<Mixer::Entry> few{{&inputs[0], U}, {&inputs[1], U}};
     Mixer mixer{4};
 
     const std::uint64_t allocations = g_allocations;
     const std::uint64_t frees = g_frees;
     for (std::uint64_t tick = 0; tick < 6; tick += 3) {
         CHECK(mixer.publish(few));
-        CHECK(mixer.pull(tick)[0] == 2 * static_cast<std::int32_t>(tick + 1) + static_cast<std::int32_t>(tick + 1));
+        CHECK(mixer.pull(tick)[0] == 2 * static_cast<std::int32_t>(tick + 1));
         CHECK(mixer.publish(full));
         mixer.pull(tick + 1);
         CHECK(mixer.setWeight(&inputs[0], 0));
@@ -296,11 +324,11 @@ void removedInputReleasedOnceSeen() {
     Mixer mixer{4};
     const std::uint64_t start = mixer.version();
     CHECK(mixer.seenVersion() == start); // nothing to wait for
-    CHECK(publish(mixer, {{&a, 1}, {&*b, 1}}));
+    CHECK(publish(mixer, {{&a, U}, {&*b, U}}));
     CHECK(mixer.version() == start + 1);
     CHECK(pull(mixer, 0)[0] == 11);
 
-    CHECK(publish(mixer, {{&a, 1}}));
+    CHECK(publish(mixer, {{&a, U}}));
     const std::uint64_t withoutB = mixer.version();
     CHECK(mixer.seenVersion() < withoutB); // the mixer may still read b
     CHECK(pull(mixer, 1)[0] == 2);
@@ -316,29 +344,29 @@ void invalidLayoutRefused() {
     Counter a{4, 1};
     Counter b{4, 10};
     Mixer mixer{4};
-    CHECK(publish(mixer, {{&a, 1}}));
+    CHECK(publish(mixer, {{&a, U}}));
     pull(mixer, 0);
     const std::uint64_t version = mixer.version();
 
-    CHECK(!publish(mixer, {{&a, 1}, {nullptr, 1}})); // null input
-    CHECK(!publish(mixer, {{&a, 1}, {&b, 1}, {&a, 1}})); // duplicate: use weight 2
-    CHECK(!publish(mixer, {{&a, 1}, {&b, 0}})); // weight 0: leave the input out
+    CHECK(!publish(mixer, {{&a, U}, {nullptr, U}})); // null input
+    CHECK(!publish(mixer, {{&a, U}, {&b, U}, {&a, U}})); // duplicate: use weight 2
+    CHECK(!publish(mixer, {{&a, U}, {&b, 0}})); // weight 0: leave the input out
     CHECK(!mixer.setWeight(nullptr, 1));
 
     Counter wide{8};
-    CHECK(!publish(mixer, {{&a, 1}, {&wide, 1}})); // frames() differs from the mixer's
-    CHECK(!mixer.setWeight(&wide, 1));
-    CHECK(!publish(mixer, {{&a, 1}, {&mixer, 1}})); // the mixer as its own input
-    CHECK(!mixer.setWeight(&mixer, 1));
+    CHECK(!publish(mixer, {{&a, U}, {&wide, U}})); // frames() differs from the mixer's
+    CHECK(!mixer.setWeight(&wide, U));
+    CHECK(!publish(mixer, {{&a, U}, {&mixer, U}})); // the mixer as its own input
+    CHECK(!mixer.setWeight(&mixer, U));
     CHECK(mixer.version() == version && mixer.synced());
-    CHECK(mixer.weight(&a) == 1 && mixer.weight(&b) == 0);
+    CHECK(mixer.weight(&a) == U && mixer.weight(&b) == 0);
     CHECK(pull(mixer, 1)[0] == 2);
     CHECK(b.produced == 0);
 }
 
 // A setWeight that changes nothing publishes nothing and takes no pool slot.
 void unchangedWeightIsNoOp() {
-    Counter a{4, 1};
+    Counter a{4, 128};
     Counter b{4, 10};
     Counter c{4, 100};
     Mixer mixer{4};
@@ -348,25 +376,25 @@ void unchangedWeightIsNoOp() {
         CHECK(mixer.setWeight(&a, 2)); // already 2
     }
     CHECK(mixer.version() == version);
-    CHECK(publish(mixer, {{&a, 2}, {&b, 1}})); // the pool is still not used up
-    CHECK(!publish(mixer, {{&c, 1}})); // two pending changes: now it is
-    CHECK(pull(mixer, 0)[0] == 2 * 1 + 10);
+    CHECK(publish(mixer, {{&a, 2}, {&b, U}})); // the pool is still not used up
+    CHECK(!publish(mixer, {{&c, U}})); // two pending changes: now it is
+    CHECK(pull(mixer, 0)[0] == 2 + 10);
 }
 
 // Removing an input from an exhausted pool fails and changes nothing.
 void removeOnExhaustedPoolChangesNothing() {
-    Counter a{4, 1};
+    Counter a{4, 128};
     Counter b{4, 10};
     Mixer mixer{4};
-    CHECK(publish(mixer, {{&a, 1}}));
+    CHECK(publish(mixer, {{&a, U}}));
     pull(mixer, 0);
-    CHECK(publish(mixer, {{&a, 1}, {&b, 1}}));
-    CHECK(publish(mixer, {{&a, 3}, {&b, 1}}));
+    CHECK(publish(mixer, {{&a, U}, {&b, U}}));
+    CHECK(publish(mixer, {{&a, 3}, {&b, U}}));
     const std::uint64_t version = mixer.version();
     CHECK(!mixer.setWeight(&a, 0)); // no free slot
-    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == 1);
+    CHECK(mixer.weight(&a) == 3 && mixer.weight(&b) == U);
     CHECK(mixer.version() == version);
-    CHECK(pull(mixer, 1)[0] == 3 * 2 + 10);
+    CHECK(pull(mixer, 1)[0] == 3 * 2 + 10); // weight 3 * chunk 256 / 128
     CHECK(mixer.setWeight(&a, 0)); // free again after the tick
     CHECK(pull(mixer, 2)[0] == 20); // b alone, its second chunk
 }
@@ -376,17 +404,17 @@ void removeOnExhaustedPoolChangesNothing() {
 // finishes the tick, and the next tick uses the newest.
 void publishMidTickKeepsInFlightLayout() {
     Spy spy{4};
-    Counter other{4, 10};
+    Counter other{4, 640};
     Mixer mixer{4};
-    CHECK(publish(mixer, {{&spy, 1}}));
+    CHECK(publish(mixer, {{&spy, U}}));
     pull(mixer, 0);
 
     bool first = false;
     bool second = false;
     bool third = true;
     spy.onProduce = [&] {
-        first = publish(mixer, {{&spy, 1}, {&other, 1}});
-        second = publish(mixer, {{&spy, 1}, {&other, 2}});
+        first = publish(mixer, {{&spy, U}, {&other, U}});
+        second = publish(mixer, {{&spy, U}, {&other, 2}});
         third = publish(mixer, {{&other, 3}}); // would overwrite the one in flight
         spy.onProduce = nullptr;
     };
@@ -394,7 +422,7 @@ void publishMidTickKeepsInFlightLayout() {
     CHECK(first && second && !third);
     CHECK(other.produced == 0);
     CHECK(mixer.weight(&other) == 2 && !mixer.synced());
-    CHECK(pull(mixer, 2)[0] == 5 + 2 * 10); // the newest
+    CHECK(pull(mixer, 2)[0] == 5 + 10); // the newest: weight 2 * chunk 640 / 128
     CHECK(mixer.synced());
     CHECK(other.produced == 1);
 }
@@ -404,7 +432,7 @@ void distinctLimitWithWeights() {
     std::deque<Counter> inputs;
     std::vector<Mixer::Entry> layout;
     for (unsigned i = 0; i <= Mixer::kMaxInputs; ++i) {
-        layout.push_back({&inputs.emplace_back(4), 1});
+        layout.push_back({&inputs.emplace_back(4), U});
     }
     Mixer mixer{4};
     CHECK(!mixer.publish(layout)); // 129 distinct
@@ -412,15 +440,15 @@ void distinctLimitWithWeights() {
     layout.pop_back();
     CHECK(mixer.publish(layout));
     pull(mixer, 0);
-    CHECK(!mixer.setWeight(&inputs[Mixer::kMaxInputs], 1)); // 129th distinct
+    CHECK(!mixer.setWeight(&inputs[Mixer::kMaxInputs], U)); // 129th distinct
     CHECK(mixer.weight(&inputs[Mixer::kMaxInputs]) == 0);
-    CHECK(mixer.setWeight(&inputs[0], 2)); // already in: weight 2
-    CHECK(mixer.weight(&inputs[0]) == 2);
-    CHECK(pull(mixer, 1)[0] == 2 * (Mixer::kMaxInputs + 1)); // chunk 2 each, one doubled
+    CHECK(mixer.setWeight(&inputs[0], 192)); // already in: weight 192
+    CHECK(mixer.weight(&inputs[0]) == 192);
+    CHECK(pull(mixer, 1)[0] == 2 * Mixer::kMaxInputs + 1); // chunk 2 each, one at 1.5 times
     CHECK(mixer.setWeight(&inputs[1], 0));
     pull(mixer, 2);
-    CHECK(mixer.setWeight(&inputs[Mixer::kMaxInputs], 1)); // a slot is free again
-    CHECK(mixer.weight(&inputs[Mixer::kMaxInputs]) == 1);
+    CHECK(mixer.setWeight(&inputs[Mixer::kMaxInputs], U)); // a slot is free again
+    CHECK(mixer.weight(&inputs[Mixer::kMaxInputs]) == U);
 }
 
 void weightedSaturation() {
@@ -435,8 +463,8 @@ void weightedSaturation() {
     CHECK(publish(down, {{&low, Mixer::kMaxWeight}}));
     CHECK(pull(up, 0)[0] == max); // 255 * max, saturated once
     CHECK(pull(down, 0)[0] == min);
-    CHECK(publish(back, {{&high, 2}, {&low, 1}}));
-    CHECK(pull(back, 0)[0] == max - 1); // 2 * max + min, unsaturated midway
+    CHECK(publish(back, {{&high, Mixer::kMaxWeight}, {&low, Mixer::kMaxWeight}}));
+    CHECK(pull(back, 0)[0] == -2); // 255 * (max + min) / 128 rounded, unsaturated midway
 }
 
 // A layout of kMaxInputs distinct inputs, published before the first pull.
@@ -444,7 +472,7 @@ void mixerAcceptsFullLayoutBeforeFirstPull() {
     std::deque<Counter> inputs;
     std::vector<Mixer::Entry> layout;
     for (std::uint8_t i = 0; i < Mixer::kMaxInputs; ++i) {
-        layout.push_back({&inputs.emplace_back(4), 1});
+        layout.push_back({&inputs.emplace_back(4), U});
     }
     Mixer all{4};
     CHECK(all.publish(layout));
@@ -463,9 +491,9 @@ void mixerSaturatesInt32() {
     Mixer up{4};
     Mixer down{4};
     Mixer back{4};
-    CHECK(publish(up, {{&high, 1}, {&higher, 1}}));
-    CHECK(publish(down, {{&low, 1}, {&lower, 1}}));
-    CHECK(publish(back, {{&high, 1}, {&higher, 1}, {&low, 1}}));
+    CHECK(publish(up, {{&high, U}, {&higher, U}}));
+    CHECK(publish(down, {{&low, U}, {&lower, U}}));
+    CHECK(publish(back, {{&high, U}, {&higher, U}, {&low, U}}));
     CHECK(pull(up, 0)[0] == max);
     CHECK(pull(down, 0)[0] == min);
     CHECK(pull(back, 0)[0] == max - 1); // max + max + min, not clipped midway
@@ -482,13 +510,13 @@ void nestedMixersExact() {
     Mixer up{4};
     Mixer down{4};
     Mixer outer{4};
-    CHECK(publish(up, {{&a, 1}, {&b, 1}}));
-    CHECK(publish(down, {{&c, 1}}));
-    CHECK(publish(outer, {{&up, 2}}));
-    CHECK(pull(outer, 0)[0] == 2 * 60000);
-    CHECK(publish(outer, {{&up, 2}, {&down, 1}, {&a, 1}}));
-    // up (chunk 120000) at weight 2, down's first chunk -30000, a's chunk 60000.
-    CHECK(pull(outer, 1)[0] == 2 * 120000 - 30000 + 60000);
+    CHECK(publish(up, {{&a, U}, {&b, U}}));
+    CHECK(publish(down, {{&c, U}}));
+    CHECK(publish(outer, {{&up, 64}}));
+    CHECK(pull(outer, 0)[0] == 60000 / 2);
+    CHECK(publish(outer, {{&up, 64}, {&down, U}, {&a, U}}));
+    // up (chunk 120000) at half, down's first chunk -30000, a's chunk 60000.
+    CHECK(pull(outer, 1)[0] == 120000 / 2 - 30000 + 60000);
 }
 
 // Mix-minus for three participants: one mixer of everyone, one subtractor per
@@ -498,7 +526,7 @@ void mixMinus() {
     Counter b{4, 10};
     Counter c{4, 100};
     Mixer all{4};
-    CHECK(publish(all, {{&a, 1}, {&b, 1}, {&c, 1}}));
+    CHECK(publish(all, {{&a, U}, {&b, U}, {&c, U}}));
     Subtractor forA{&all, &a};
     Subtractor forB{&all, &b};
     Subtractor forC{&all, &c};
@@ -517,7 +545,7 @@ void mixMinusExactWhenSumClips() {
     Counter a{4, 32000};
     Counter b{4, 2000};
     Mixer all{4};
-    CHECK(publish(all, {{&a, 1}, {&b, 1}}));
+    CHECK(publish(all, {{&a, U}, {&b, U}}));
     Subtractor forA{&all, &a};
     Subtractor forB{&all, &b};
     CHECK(pull(all, 0)[0] == 34000);
@@ -610,14 +638,16 @@ int main() {
     toL16Saturates();
     toInt32Saturates();
     cachedPerTick();
+    unityWeightIsGainOne();
     mixes();
     mixerAcceptsFullLayoutBeforeFirstPull();
-    weightTwoDoublesInput();
+    weightScalesInput();
     setWeightEditsLayout();
     removeUnknownFails();
     maxWeightMixes();
     weightAndSynced();
     poolReusedOnlyAfterNewerSeen();
+    canPublishTracksFreePool();
     noAllocationAfterConstruction();
     removedInputReleasedOnceSeen();
     invalidLayoutRefused();

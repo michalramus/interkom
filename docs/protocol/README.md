@@ -289,8 +289,8 @@ wins; the server logs each replacement.
   server tells clients apart by SSRC.
 - A client sends RTP only while it is unmuted in at least one of its groups or
   has an active SEND-TO.
-- The server sends no RTP to a client that is deaf in all its groups or has
-  nothing to hear. The client treats the missing packets as silence, not loss.
+- The server sends no RTP to a client that has nothing to hear (deaf in all
+  its groups and no direct SEND-TO aimed at it). The client treats the missing packets as silence, not loss.
 
 ## Retried commands
 
@@ -360,5 +360,3 @@ See [sequences.md](sequences.md#crossing-mute).
 
 - Web client audio: browsers cannot send raw UDP RTP; transport for web audio is
   not defined yet (`rtpPort` is required in REGISTER).
-- Does deaf in all groups also block a SEND-TO aimed at that client directly?
-  Proposed: no, a direct SEND-TO is always heard.

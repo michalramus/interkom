@@ -8,6 +8,9 @@ add_library(interkom_core STATIC
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp
+    src/mix/Routing.cpp
+    src/mix/RoutingInput.cpp
+    src/mix/MixEngine.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
     src/dsp/DspConfig.cpp
@@ -20,6 +23,7 @@ add_library(interkom_core STATIC
     src/rtp/RTPStream.cpp
     src/rtp/RTPSender.cpp
     src/rtp/RTPReceiver.cpp
+    src/rtp/RtpDemuxReceiver.cpp
     src/protocol/Frame.cpp
     src/hcl/HclDocument.cpp
     src/hcl/HclValue.cpp

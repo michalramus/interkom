@@ -12,8 +12,9 @@
 class RTPReceiver {
   public:
     // samples are valid only for the duration of the call.
-    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples,
-                                        std::uint16_t frames)>;
+    // isTalkspurtStart is the RTP marker bit: the sender was silent before this packet.
+    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
+                                        bool isTalkspurtStart)>;
 
     RTPReceiver(RTPConfig config, std::uint32_t sampleRate, Callback callback);
     ~RTPReceiver();
