@@ -25,6 +25,7 @@
 #include "jitter/JitterBuffer.hpp"
 #include "Mixer.hpp"
 #include "Subtractor.hpp"
+#include "state/StateDb.hpp"
 #include "rtp/RTPReceiver.hpp"
 #include "rtp/RTPSender.hpp"
 #include "ThreadPriority.hpp"
@@ -97,6 +98,16 @@ std::optional<std::string> loadServerSettings(const std::string& path, ServerSet
     return std::nullopt;
 }
 
+// Loads the state file named by the settings, or returns the error.
+std::optional<std::string> loadStateDb(const ServerSettings& settings, std::optional<StateDb>& db) {
+    StateLoadResult loaded = StateDb::loadFile(settings.getDbPath());
+    if (!loaded.isOk()) {
+        return loaded.error;
+    }
+    db = std::move(loaded.db);
+    return std::nullopt;
+}
+
 ServerConfig makeServerConfig(const ServerSettings& settings) {
     ServerConfig config;
     config.audio = settings.audio;
@@ -111,6 +122,8 @@ ServerConfig makeServerConfig(const ServerSettings& settings) {
 
 int main(int argc, char** argv) {
     ServerConfig config;
+    ServerSettings runSettings;
+    std::optional<StateDb> runStateDb;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
         if (checkPath->error) {
             std::cerr << "usage: " << *checkPath->error << "\n";
@@ -121,7 +134,12 @@ int main(int argc, char** argv) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        std::cout << describeServerSettings(settings);
+        std::optional<StateDb> stateDb;
+        if (const auto error = loadStateDb(settings, stateDb)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        std::cout << describeServerSettings(settings) << describeStateDb(*stateDb);
         return EXIT_SUCCESS;
     }
     if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
@@ -129,12 +147,15 @@ int main(int argc, char** argv) {
             std::cerr << "usage: " << *configPath->error << "\n";
             return EXIT_FAILURE;
         }
-        ServerSettings settings;
-        if (const auto error = loadServerSettings(configPath->value, settings)) {
+        if (const auto error = loadServerSettings(configPath->value, runSettings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        config = makeServerConfig(settings);
+        if (const auto error = loadStateDb(runSettings, runStateDb)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        config = makeServerConfig(runSettings);
     }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
@@ -160,6 +181,13 @@ int main(int argc, char** argv) {
                   << "  recv  server port receiving this client's audio\n"
                   << "  send  client port the mix is sent to\n";
         return EXIT_FAILURE;
+    }
+
+    if (runStateDb) {
+        if (const auto error = runStateDb->cleanUp(runSettings)) {
+            std::cerr << "state: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
     }
 
     std::signal(SIGINT, on_signal);

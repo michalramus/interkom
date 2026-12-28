@@ -3,6 +3,7 @@
 #include "hcl/HclValue.hpp"
 
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,11 +12,15 @@
 
 namespace hcl {
 
+// A filesystem path from UTF-8 text on every platform.
+std::filesystem::path getPathFromUtf8(const std::string& text);
+
 struct HclError {
     enum class Kind { Syntax, UnsupportedExpression, NotFound, Io, InvalidValue };
     Kind kind = Kind::Syntax;
     std::string message;
     int line = 0; // 1-based, 0 if not tied to a line
+    bool isFileReplaced = false; // a save failed after the target was already replaced
 };
 
 // Byte offsets into the document text, end exclusive.
