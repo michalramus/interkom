@@ -19,11 +19,11 @@ is found.
 ## Running
 
 ```sh
-interkom_server <ip:recv:send>...                       # 1 to 128 clients
-interkom_client <server-ip> <receive-port> <send-port>
+interkom_server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
+interkom_client [--config <file>] <server-ip> <receive-port> <send-port>
 ```
 
-All arguments are required; anything missing or unparsable prints usage and
+All arguments except `--config` are required; anything missing or unparsable prints usage and
 exits. On the server, each client is `ip:recv:send`: `recv` is the server port
 receiving that client's audio, `send` is the client's port the mix goes to. The
 client's `receive-port` is that same `send`, and its `send-port` that `recv`.
@@ -38,9 +38,8 @@ Two clients on loopback:
 
 Both print one jitter buffer stats line per `statsInterval` (see
 [Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
-stops them. Settings are runtime structs, but the mains only build the
-defaults (`const ClientConfig config;`): there are no flags or files, change
-the defaults in source. Each main validates the config at startup (`validate()`,
+stops them. Settings are runtime structs built with the defaults; only the
+jitter settings can be changed, from a [config file](#config-file). Each main validates the config at startup (`validate()`,
 prints `config: <error>` and exits on a bad value) and passes the parts to the
 components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
 stay compile-time. See [Configuration](#configuration).
@@ -128,7 +127,7 @@ timeline interval of one chunk.
 T is one of `depthLevelsChunks`. Grow and shrink may jump several levels at
 once. Both use one rule: the level is the smallest `P` in the list with
 `P >= jitterChunks + margin(P)`, where `margin(P)` is 0 for `P < 10` and
-`shrinkMarginChunks` from 10 on (constant `kMarginFromChunks`). Because grow and
+`shrinkMarginChunks` from 10 on (`marginFromChunks`). Because grow and
 shrink share it, a grow never lands higher than a shrink would allow.
 
 - **Grow.** More than `growLateEvents` late events within one tumbling window
@@ -148,7 +147,7 @@ shrink share it, a grow never lands higher than a shrink would allow.
     That silence is not a loss.
 - **Shrink.** minD is the smallest D over a window of `shrinkHoldMs`, measured
   to the newest queued packet, so lost packets do not lower it. The queue is
-  followed only across holes of at most 8 missing slots (`kMaxHoleChunks`); a
+  followed only across holes of at most 8 missing slots (`maxHoleChunks`); a
   stray packet beyond a longer gap is not counted until the stream reaches it. A dip of the contiguous
   D behind a hole counts only if that slot then played real audio
   (reordering), not if its packet was lost. At the window end, if at most
@@ -223,6 +222,7 @@ the same without `device`. One `JitterConfig` per server client.
 ### JitterConfig (`src/jitter/JitterBuffer.hpp`)
 
 Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
+These fields can be set from a [config file](#config-file).
 
 | Field | Default | Unit | Meaning / limit |
 |---|---|---|---|
@@ -240,6 +240,8 @@ Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 | `depthSmoothingPulls` | 400 | pulls | time constant of the depth average (1 s); 1..65535 |
 | `adjustDeadbandSamples` | 16 | samples | no correction while `est` is this close to T; < `framesPerChunk` (cross-check) |
 | `adjustEveryPulls` | 2 | pulls | at most one skip or repeat per this many pulls; 1..65535 |
+| `marginFromChunks` | 10 | chunks | levels from this T on keep `shrinkMarginChunks`; >= 1 |
+| `maxHoleChunks` | 8 | chunks | the queue is followed across holes of at most this many missing slots; <= `storeChunks` |
 
 Cross-checks run only by `validate(ClientConfig)` and `validate(ServerConfig)`:
 
@@ -250,6 +252,25 @@ Cross-checks run only by `validate(ClientConfig)` and `validate(ServerConfig)`:
 Plus, for the client, `maxFramesPerSlice >= framesPerChunk`, and the device
 period must last exactly one chunk: `device.framesPerChunk * audio.sampleRate
 == audio.framesPerChunk * device.sampleRate` (128/48000 == 32/12000).
+
+## Config file
+
+`--config <file>` before the other arguments loads the `JitterConfig` fields
+from an INI-like file; without it the defaults apply. Example with every field
+and its default: `config/jitter.conf`.
+
+```ini
+# comment
+[jitter]
+storeChunks = 128
+depthLevelsChunks = 2, 4, 10, 40
+```
+
+- Only the `[jitter]` section exists; keys are the field names above.
+- Numbers are decimal; `depthLevelsChunks` is a comma-separated list.
+- Keys missing from the file keep their defaults.
+- An error prints `config: <file>:<line>: <message>` and exits; the loaded
+  values then go through `validate()` as usual.
 
 ## Stats line
 
