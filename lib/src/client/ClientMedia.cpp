@@ -1,0 +1,278 @@
+#include "client/ClientMedia.hpp"
+
+#include "Converters.hpp"
+#include "ThreadPriority.hpp"
+#include "rtp/ClientRtpSocket.hpp"
+#include "rtp/RtpPacketizer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <semaphore>
+#include <thread>
+#include <vector>
+
+namespace {
+
+// 64 chunks is 171 ms at the defaults: room for a device that hands over a whole period at once.
+constexpr std::uint32_t kSenderSlots{64};
+constexpr std::uint32_t kMaxPercent{200};
+constexpr std::int32_t kAlarmAmplitude{8000};
+constexpr double kAlarmLowHz{880.0};
+constexpr double kAlarmHighHz{1320.0};
+constexpr std::uint32_t kAlarmToneMs{250}; // how long each of the two pitches lasts
+
+std::int32_t scaleByPercent(std::int32_t sample, std::uint32_t percent) {
+    return toInt32(std::int64_t{sample} * percent / 100);
+}
+
+} // namespace
+
+// Everything that lives while the media runs: socket, jitter buffer, sender thread and the audio
+// callbacks' state.
+struct ClientMedia::Streams {
+    Streams(const ClientMediaConfig& mediaConfig, std::uint32_t ssrc, Controls& mediaControls)
+        : config(mediaConfig), controls(mediaControls),
+          framesPerChunk(narrowed<std::uint16_t>(mediaConfig.audio.framesPerChunk)),
+          jitter(mediaConfig.audio, mediaConfig.jitter),
+          packetizer(ssrc, mediaConfig.payloadType, framesPerChunk),
+          socket([this](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
+                        bool isTalkspurtStart) {
+              if (frames > 0) {
+                  jitter.add(timestamp, samples, frames, isTalkspurtStart);
+              }
+          }),
+          senderSlots(kSenderSlots) {}
+
+    ~Streams() {
+        stopSender();
+    }
+
+    void startSender() {
+        senderThread = std::thread([this] { runSender(); });
+    }
+
+    void stopSender() {
+        if (!senderThread.joinable()) {
+            return;
+        }
+        isStopping.store(true, std::memory_order_relaxed);
+        readySlots.release();
+        senderThread.join();
+    }
+
+    // Capture thread. Cuts the device's slices into chunks with the gain applied and hands them to
+    // the sender.
+    void capture(const std::int32_t* samples, std::uint32_t frames) {
+        const std::uint32_t gainPercent = controls.gainPercent.load(std::memory_order_relaxed);
+        for (std::uint32_t frameIndex = 0; frameIndex < frames; ++frameIndex) {
+            captureChunk[capturedFrames++] = scaleByPercent(samples[frameIndex], gainPercent);
+            if (capturedFrames == framesPerChunk) {
+                pushChunk();
+                capturedFrames = 0;
+            }
+        }
+    }
+
+    // Capture thread. Drops the chunk if the sender is that far behind.
+    void pushChunk() {
+        const std::uint32_t writeIndex = writeCount.load(std::memory_order_relaxed);
+        if (writeIndex - readCount.load(std::memory_order_acquire) >= kSenderSlots) {
+            return;
+        }
+        SenderSlot& slot = senderSlots[writeIndex % kSenderSlots];
+        slot.isMuted = controls.isMuted.load(std::memory_order_relaxed);
+        if (!slot.isMuted) {
+            std::copy_n(captureChunk.begin(), framesPerChunk, slot.samples.begin());
+        }
+        writeCount.store(writeIndex + 1, std::memory_order_release);
+        readySlots.release();
+    }
+
+    // Playback thread. One chunk of the mix at the volume, with the alarm on top.
+    const std::int32_t* play() {
+        const std::int32_t* mixChunk = jitter.pull(playbackTick++);
+        const std::uint32_t volumePercent = controls.volumePercent.load(std::memory_order_relaxed);
+        for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk; ++frameIndex) {
+            playbackChunk[frameIndex] = scaleByPercent(mixChunk[frameIndex], volumePercent);
+        }
+        addAlarm();
+        return playbackChunk.data();
+    }
+
+    // Playback thread. Adds the two-tone alarm while it has frames left; the volume does not apply
+    // to it.
+    void addAlarm() {
+        std::uint64_t remainingFrames =
+            controls.alarmRemainingFrames.load(std::memory_order_relaxed);
+        if (remainingFrames == 0) {
+            alarmPlayedFrames = 0;
+            return;
+        }
+        const auto toneFrames = std::uint64_t{config.audio.sampleRate} * kAlarmToneMs / 1000;
+        const auto alarmFrames =
+            static_cast<std::uint16_t>(std::min<std::uint64_t>(remainingFrames, framesPerChunk));
+        for (std::uint16_t frameIndex = 0; frameIndex < alarmFrames; ++frameIndex) {
+            const bool isHighTone =
+                (alarmPlayedFrames / std::max<std::uint64_t>(toneFrames, 1)) % 2 == 1;
+            const double toneHz = isHighTone ? kAlarmHighHz : kAlarmLowHz;
+            alarmPhase += 2.0 * std::numbers::pi * toneHz / config.audio.sampleRate;
+            alarmPhase = std::fmod(alarmPhase, 2.0 * std::numbers::pi);
+            const auto toneSample =
+                static_cast<std::int32_t>(kAlarmAmplitude * std::sin(alarmPhase));
+            playbackChunk[frameIndex] =
+                toInt32(std::int64_t{playbackChunk[frameIndex]} + toneSample);
+            ++alarmPlayedFrames;
+        }
+        // A new playAlarm() in between wins over this countdown.
+        controls.alarmRemainingFrames.compare_exchange_strong(
+            remainingFrames, remainingFrames - alarmFrames, std::memory_order_relaxed);
+    }
+
+    // Sender thread. Sends each chunk, or a keepalive whenever no packet went out for
+    // keepaliveInterval.
+    void runSender() {
+        const auto chunkPeriodNs = static_cast<std::uint32_t>(
+            std::uint64_t{1'000'000'000} * framesPerChunk / config.audio.sampleRate);
+        raiseThreadPriority(config.rtPriorityOffset, chunkPeriodNs);
+        socket.send(packetizer.buildKeepalive());
+        auto lastPacketTime = std::chrono::steady_clock::now();
+        while (true) {
+            const bool hasChunk =
+                readySlots.try_acquire_until(lastPacketTime + config.keepaliveInterval);
+            if (isStopping.load(std::memory_order_relaxed)) {
+                return;
+            }
+            if (hasChunk) {
+                sendChunk(lastPacketTime);
+            }
+            if (std::chrono::steady_clock::now() - lastPacketTime >= config.keepaliveInterval) {
+                socket.send(packetizer.buildKeepalive());
+                lastPacketTime = std::chrono::steady_clock::now();
+            }
+        }
+    }
+
+    // Sender thread. A muted chunk only moves the timestamp on.
+    void sendChunk(std::chrono::steady_clock::time_point& lastPacketTime) {
+        const std::uint32_t readIndex = readCount.load(std::memory_order_relaxed);
+        const SenderSlot& slot = senderSlots[readIndex % kSenderSlots];
+        if (slot.isMuted) {
+            packetizer.skipChunk();
+        } else if (socket.send(packetizer.buildAudio(slot.samples.data()))) {
+            lastPacketTime = std::chrono::steady_clock::now();
+        } else {
+            packetizer.markTalkspurtStart();
+        }
+        readCount.store(readIndex + 1, std::memory_order_release);
+    }
+
+    struct SenderSlot {
+        std::array<std::int32_t, kMaxFrames> samples{};
+        bool isMuted = false;
+    };
+
+    const ClientMediaConfig config;
+    Controls& controls;
+    const std::uint16_t framesPerChunk;
+    JitterBuffer jitter;
+    RtpPacketizer packetizer; // sender thread
+    ClientRtpSocket socket;
+
+    // Single producer, single consumer: the capture thread writes, the sender thread reads.
+    std::vector<SenderSlot> senderSlots;
+    std::atomic<std::uint32_t> writeCount{0};
+    std::atomic<std::uint32_t> readCount{0};
+    std::counting_semaphore<kSenderSlots + 1> readySlots{0}; // one more for the stop wakeup
+    std::atomic<bool> isStopping{false};
+    std::thread senderThread;
+
+    // Capture thread only.
+    std::array<std::int32_t, kMaxFrames> captureChunk{};
+    std::uint16_t capturedFrames = 0;
+
+    // Playback thread only.
+    std::array<std::int32_t, kMaxFrames> playbackChunk{};
+    std::uint64_t playbackTick = 0;
+    double alarmPhase = 0.0;
+    std::uint64_t alarmPlayedFrames = 0;
+};
+
+ClientMedia::ClientMedia(AudioDevice& device, const ClientMediaConfig& config)
+    : device_(device), config_(config) {}
+
+ClientMedia::~ClientMedia() {
+    stop();
+}
+
+bool ClientMedia::start(const ClientMediaEndpoints& endpoints) {
+    stop();
+    auto streams = std::make_unique<Streams>(config_, endpoints.ssrc, controls_);
+    if (!streams->socket.start(endpoints.localAddress, endpoints.localPort, endpoints.serverAddress,
+                               endpoints.serverRtpPort)) {
+        return false;
+    }
+    Streams* runningStreams = streams.get();
+    if (!device_.start(
+            config_.audio,
+            [runningStreams](const std::int32_t* samples, std::uint32_t frames) {
+                runningStreams->capture(samples, frames);
+            },
+            [runningStreams] { return runningStreams->play(); })) {
+        return false;
+    }
+    streams->startSender();
+    endpoints_ = endpoints;
+    streams_ = std::move(streams);
+    return true;
+}
+
+void ClientMedia::stop() {
+    if (!streams_) {
+        return;
+    }
+    // Stop the producers before what they feed.
+    device_.stop();
+    streams_->stopSender();
+    streams_->socket.stop();
+    streams_.reset();
+}
+
+std::uint16_t ClientMedia::getLocalPort() const {
+    return streams_ ? streams_->socket.getLocalPort() : 0;
+}
+
+void ClientMedia::setMuted(bool isMuted) {
+    controls_.isMuted.store(isMuted, std::memory_order_relaxed);
+}
+
+void ClientMedia::setVolume(std::uint32_t volumePercent) {
+    controls_.volumePercent.store(std::min(volumePercent, kMaxPercent), std::memory_order_relaxed);
+}
+
+void ClientMedia::setGain(std::uint32_t gainPercent) {
+    controls_.gainPercent.store(std::min(gainPercent, kMaxPercent), std::memory_order_relaxed);
+}
+
+void ClientMedia::playAlarm(std::chrono::milliseconds duration) {
+    const auto durationMs = static_cast<std::uint64_t>(std::max<std::int64_t>(duration.count(), 0));
+    controls_.alarmRemainingFrames.store(durationMs * config_.audio.sampleRate / 1000,
+                                         std::memory_order_relaxed);
+}
+
+bool ClientMedia::reconfigure(const AudioConfig& audio, const JitterConfig& jitter) {
+    config_.audio = audio;
+    config_.jitter = jitter;
+    if (!streams_) {
+        return true;
+    }
+    ClientMediaEndpoints restartEndpoints = endpoints_;
+    restartEndpoints.localPort = getLocalPort(); // the server may be sending to this port
+    stop();
+    return start(restartEndpoints);
+}
+
+JitterBuffer::Stats ClientMedia::getJitterStats() const {
+    return streams_ ? streams_->jitter.getStats() : JitterBuffer::Stats{};
+}
