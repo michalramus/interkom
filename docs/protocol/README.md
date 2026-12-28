@@ -127,7 +127,9 @@ Any other character after `\` is a bad frame (400). Example: the group name
   4294967295 back to 1. The two counters are independent.
 - The server's counter restarts on every connection. The client's counter is
   monotonic for the client process lifetime: it is NOT reset on reconnect or
-  re-register.
+  re-register. If the counter would wrap, the client picks a new `instance` and
+  re-registers before continuing (the server then clears its stored ids); this
+  is practically unreachable.
 - Conflicts of MUTE/UNMUTE/DEAF/UNDEAF are decided by the client frame id (see
   [Client and server commands that cross](#client-and-server-commands-that-cross)).
   The server keeps, in memory only, per client id the REGISTER `instance` and,
@@ -322,10 +324,13 @@ The C→S command with the highest client frame id wins, because commands can
 arrive out of order (retries, reconnects, an old connection still delivering).
 The server's DB holds the result and both ends converge to it.
 
-- A C→S mute/deaf command whose frame id is lower than the stored highest one
-  of its kind for any group it covers is not applied for those groups. The
-  server answers 0 with the current state, as for every response below. A
-  command without `group` is compared per group.
+- A C→S MUTE/UNMUTE/DEAF/UNDEAF command is checked in this order: (a) session
+  and known-client checks; (b) a named group that is unknown or not a member
+  gives 404 for the whole command and nothing is stored; (c) per covered group,
+  a frame id lower than the stored highest one of that kind skips the group,
+  otherwise the command is applied and its frame id stored; (d) the server
+  answers 0 with the current state, as for every response below. A command
+  without `group` covers only the client's current member groups.
 - An applied command stores its frame id for the groups it covers.
 - S→C changes always apply at the server (the server is master) and do not
   change the stored client frame ids.
@@ -339,6 +344,11 @@ The server's DB holds the result and both ends converge to it.
 - Client, on an S→C mute/deaf command: applies it for the groups its own
   pending slots do not cover and answers 0. Covered groups keep the client's
   value until the response to its own command arrives.
+
+A pending client slot outranks S→C changes that arrive while it is pending:
+each retry carries a new, higher frame id, so the client's latest intent wins
+over a server change made before the client's command was confirmed. Server
+changes made after the confirmation stick.
 
 An S→C command the server sent before it received the client's command is
 partly ignored by the client (covered groups) and replaced at the server. One
