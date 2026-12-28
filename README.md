@@ -82,7 +82,8 @@ macOS: nothing to do (uses a QoS class).
 | `server/src/`, `client/src/` | `interkom-server`, `interkom-client-cli` entry points |
 | `lib/src/jitter/` | `JitterBuffer` (heap store, grow/shrink, drift regulator), `Playout` (repeat/skip) |
 | `lib/src/Mixer.*`, `lib/src/Subtractor.*`, `lib/src/Input.*` | the `Input` pull graph: mixer, mix-minus |
-| `lib/src/rtp/` | uvgRTP sender/receiver |
+| `lib/src/rtp/` | uvgRTP sender/receiver; `RtpDemuxReceiver` (server: one port, SSRC demux) |
+| `lib/src/mix/` | `Routing`: who hears whom |
 | `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
 | `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
 | `lib/src/config/` | HCL config models: `ServerConfigFile`, `ClientConfigFile`, `resolveClientConfig()`, `resolveClientDsp()` |
@@ -402,3 +403,47 @@ The tree design (many mixers and subtractors for group talk, fewer operations
 per sample) is a plan, not implemented: see
 [docs/mix-tree/README.md](docs/mix-tree/README.md) (Polish); the audio-quality
 plan is its section 11.
+
+## Server RTP port
+
+`RtpDemuxReceiver` (`lib/src/rtp/RtpDemuxReceiver.hpp`) is the server's one UDP
+port for all clients. A receive thread reads each datagram, decodes L16 and
+calls the callback registered for its SSRC; unknown SSRCs and malformed
+packets are dropped and counted. `sendTo()` sends from the same socket, so
+clients (and their NATs) see one server address and port.
+
+- **Why not uvgRTP multiplexing.** uvgRTP does share one local port between
+  several media streams with `RCC_REMOTE_SSRC`, but a spike showed that with
+  only one stream installed it hands that stream every packet, unknown SSRCs
+  included. Its receive thread also reads the hook map without the lock taken
+  by stream creation, so adding clients while packets flow races, and frames
+  of unknown SSRCs pile up in an internal queue nobody drains.
+- **Threads.** `registerSsrc()` / `unregisterSsrc()` run on the control thread.
+  The receive thread scans a fixed slot table with atomics only. A dispatch
+  sequence counter is odd while a callback runs; `unregisterSsrc()` deactivates
+  the slot and waits out a dispatch in progress, so after it returns the
+  callback is never called again and what it captures may be destroyed.
+- **Stop.** The socket has a 20 ms receive timeout so the loop notices `stop()`.
+
+## Routing
+
+`Routing` (`lib/src/mix/Routing.hpp`) computes who hears whom from the
+clients (groups and per-group mute/deaf/volume) and the active SEND-TOs.
+
+- A listener hears every other client of each of its groups where the listener
+  is not deaf and the source is not muted. A source heard through several
+  groups appears once, at the loudest weight.
+- SEND-TO: the target client, or every member of the target group, hears the
+  sender, even when the sender is muted in its groups (a client with an active
+  SEND-TO sends RTP) and even when the target is deaf (open question in the
+  protocol, proposed answer: a direct SEND-TO is always heard). With
+  `exclusive` the sender drops out of all group mixes. A sender never hears
+  itself; SEND-TOs from or to clients not in the list are ignored.
+- Weights: listener volume percent to Mixer weight in 1/128 units
+  (`getWeightFromVolume`): 100% = 128, 50% = 64, saturating at 255 (~199%).
+  A client-targeted SEND-TO is heard at 100%, a group-targeted one at the
+  listener's volume for that group. Weight 0 drops the source.
+- `isSilent(listener)`: empty mix, so the server sends that client no RTP.
+  `needsRtpFrom(client)`: somebody hears the client.
+- The Mixer multiplies by integer weights, so 128 = unity needs the mix scaled
+  down by 128 (a right shift by 7) before use.
