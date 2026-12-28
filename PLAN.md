@@ -27,7 +27,7 @@
 - **Unknown client**: registers, belongs to no group; logged and written to the DB. Protocol event comes later with the admin panel.
 - **Client config HCL**: id (UUID generated on first start), link type (ethernet/wifi), volume, mic gain, server host and port. Volume/gain changed from the tray or by the server (SET-VOLUME, SET-GAIN) are applied and saved.
 - **ALARM**: client plays an attention sound for the given duration; for now a generated varying tone.
-- **Mix**: each listener hears the sum of non-muted members of its groups (weight from DB), minus itself, each source once, unless deaf in that group. Plus active SEND-TO: toggle, `target` user or group, `exclusive` argument picks target only vs target + own groups. Naive per-listener Mixer for now (`docs/mix-tree` optimisation later).
+- **Mix**: each listener hears the sum of non-muted members of its groups (weight from DB), minus itself, each source once, unless deaf in that group. Plus active SEND-TO (`client` or `group`, `exclusive`: 1 = only the target hears, 0 = target + own groups), ended by SEND-STOP. Naive per-listener Mixer for now (`docs/mix-tree` optimisation later).
 - **DSP** (int32): per client input: filters, EQ, compressor, limiter. Limiter on every output mix. Parameters from server config, global with per-client override.
 
 ## Phases
@@ -43,7 +43,7 @@
 | 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config | complex |
 | 8 | Mix manager: uvgRTP multi-SSRC spike first; DSP per input, Mixer per listener, output limiter, rebuild on change, no RTP to deaf/silent clients; who-hears-whom matrix tests | complex |
 | 9 | Server A: asio TCP, REGISTER (→ CONF + mute list), PING, BYE, resets, unknown client | complex |
-| 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO, ALARM, SET-VOLUME, SET-GAIN | normal |
+| 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO/SEND-STOP, ALARM, SET-VOLUME, SET-GAIN | normal |
 | 11 | Server C: reload (file watch + RELOAD), validate, CONF-CHG, DB cleanup | normal |
 | 12 | Client core + CLI: register, ping forever, reconnect, apply CONF, mute stops RTP, retry, alarm tone, volume/gain saved | complex |
 | 13 | WASAPI audio backend | complex |
