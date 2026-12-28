@@ -8,7 +8,9 @@
 // steady_clock deadlines and pulls every client's mix-minus once per tick.
 // Clients come from the command line, everything else is ServerConfig (Config.hpp), built at startup.
 //
-//   interkom_server <ip:recv:send>...
+//   interkom_server [--config <file>] <ip:recv:send>...
+//
+// --config loads the jitter settings from a file (README, Config file).
 //
 // recv is the server port receiving that client's audio, send is the client's
 // port the server sends its mix to.
@@ -81,7 +83,11 @@ struct Client {
 } // namespace
 
 int main(int argc, char** argv) {
-    const ServerConfig config;
+    ServerConfig config;
+    if (const auto error = loadConfigFlag(argc, argv, config.jitter)) {
+        std::cerr << "config: " << *error << "\n";
+        return EXIT_FAILURE;
+    }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
         return EXIT_FAILURE;
@@ -98,8 +104,9 @@ int main(int argc, char** argv) {
         }
     }
     if (!valid) {
-        std::cerr << "usage: " << argv[0] << " <ip:recv:send>...  (1 to " << unsigned{Mixer::kMaxInputs}
+        std::cerr << "usage: " << argv[0] << " [--config <file>] <ip:recv:send>...  (1 to " << unsigned{Mixer::kMaxInputs}
                   << " clients)\n"
+                  << "  --config  jitter settings file\n"
                   << "  ip    client address\n"
                   << "  recv  server port receiving this client's audio\n"
                   << "  send  client port the mix is sent to\n";

@@ -7,7 +7,9 @@
 // chunk out of the jitter buffer, so playout runs on the device's own clock. Addresses come
 // from the command line, everything else is ClientConfig (Config.hpp), built at startup.
 //
-//   interkom_client <server-ip> <receive-port> <send-port>
+//   interkom_client [--config <file>] <server-ip> <receive-port> <send-port>
+//
+// --config loads the jitter settings from a file (README, Config file).
 
 #include "audio/Audio.hpp"
 #include "cli.hpp"
@@ -26,7 +28,11 @@
 #include <thread>
 
 int main(int argc, char** argv) {
-    const ClientConfig config;
+    ClientConfig config;
+    if (const auto error = loadConfigFlag(argc, argv, config.jitter)) {
+        std::cerr << "config: " << *error << "\n";
+        return EXIT_FAILURE;
+    }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
         return EXIT_FAILURE;
@@ -35,7 +41,8 @@ int main(int argc, char** argv) {
     const auto receivePort = argc == 4 ? parse_port(argv[2]) : std::nullopt;
     const auto sendPort = argc == 4 ? parse_port(argv[3]) : std::nullopt;
     if (!receivePort || !sendPort) {
-        std::cerr << "usage: " << argv[0] << " <server-ip> <receive-port> <send-port>\n"
+        std::cerr << "usage: " << argv[0] << " [--config <file>] <server-ip> <receive-port> <send-port>\n"
+                  << "  --config      jitter settings file\n"
                   << "  receive-port  local port the server sends our mix to\n"
                   << "  send-port     server port our mic is sent to\n";
         return EXIT_FAILURE;

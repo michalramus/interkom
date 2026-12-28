@@ -1,9 +1,13 @@
 #pragma once
 
+#include "ConfigFile.hpp"
+#include "jitter/JitterBuffer.hpp"
+
 #include <atomic>
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -24,4 +28,19 @@ inline std::optional<std::uint16_t> parse_port(std::string_view text) {
         return std::nullopt;
     }
     return static_cast<std::uint16_t>(value);
+}
+
+// Takes a leading "--config <file>" off the arguments (argv[0] stays) and loads it onto the jitter config.
+inline std::optional<std::string> loadConfigFlag(int& argc, char**& argv, JitterConfig& jitterConfig) {
+    if (argc < 2 || std::string_view{argv[1]} != "--config") {
+        return std::nullopt;
+    }
+    if (argc < 3) {
+        return "--config needs a file";
+    }
+    const std::string path = argv[2];
+    argv[2] = argv[0];
+    argv += 2;
+    argc -= 2;
+    return loadJitterConfig(path, jitterConfig);
 }
