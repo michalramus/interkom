@@ -216,6 +216,21 @@ void testResponseErrorsAreNotAnswerable() {
     CHECK(getError("RAPTOR:1:19|99999999999~PING-1-2-0\n").isAnswerable() == false);
     CHECK(getError("RAPTOR:1:19|PING-1-2-1\n").isAnswerable());
     CHECK(getError("garbage\n").isAnswerable());
+    // Only <digits>~ makes a response.
+    CHECK(getError("RAPTOR:1:5|1PING-1-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:5|1PING-1-2-0\n").isAnswerable());
+    // Prefix errors on a response-looking body are not answered.
+    CHECK(getError("RAPTOR:x:1|0~PING-1-2-0\n").isAnswerable() == false);
+    CHECK(getError("RAPTOR:1:x|0~PING-1-2-0\n").isAnswerable() == false);
+    CHECK(getError("RAPTOR:x:1|PING-1-2-0\n").isAnswerable());
+}
+
+void testVersionErrorListsVersions() {
+    DecodeError versionError = getError("RAPTOR:2:7|PING-1-2-0\n");
+    CHECK(versionError.code == 505);
+    Frame errorResponse = makeErrorResponse(versionError);
+    const std::string* versions = errorResponse.getArg("versions");
+    CHECK(versions != nullptr && *versions == "1");
 }
 
 void testErrorCarriesParsedCommand() {
@@ -402,6 +417,7 @@ int main() {
     testCommandDirection();
     testErrorCarriesParsedCommand();
     testResponseErrorsAreNotAnswerable();
+    testVersionErrorListsVersions();
     testResponsesSkipCommandTableCheck();
     testFrameTooLong();
     testCommandTable();

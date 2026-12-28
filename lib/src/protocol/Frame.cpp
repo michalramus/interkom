@@ -237,35 +237,42 @@ DecodeResult decode(std::string_view line) {
     if (barPosition == std::string_view::npos) return makeFailure(code::kBadFrame, "missing |");
     std::string_view prefixFields = line.substr(kPrefixStart.size(), barPosition - kPrefixStart.size());
     std::string_view body = line.substr(barPosition + 1);
-    if (body.find('|') != std::string_view::npos) return makeFailure(code::kBadFrame, "extra |");
 
-    std::size_t colonPosition = prefixFields.find(':');
-    if (colonPosition == std::string_view::npos) return makeFailure(code::kBadFrame, "bad prefix");
-    std::optional<std::uint32_t> version = parseNumber(prefixFields.substr(0, colonPosition));
-    std::optional<std::uint32_t> frameId = parseNumber(prefixFields.substr(colonPosition + 1));
-    if (!version) return makeFailure(code::kBadFrame, "bad version");
-    if (!frameId) return makeFailure(code::kBadFrame, "bad frame id");
+    // A body is a response only if it starts with <digits>~.
+    std::size_t firstTildePosition = body.find('~');
+    bool isResponse = firstTildePosition != std::string_view::npos && firstTildePosition > 0;
+    for (std::size_t index = 0; isResponse && index < firstTildePosition; ++index) {
+        if (body[index] < '0' || body[index] > '9') isResponse = false;
+    }
 
-    Frame frame;
-    frame.version = *version;
-    frame.frameId = *frameId;
-
+    std::uint32_t knownFrameId = 0;
     std::optional<ParsedCommand> parsedCommand;
-    bool isResponse = false;
     auto fail = [&](std::uint32_t errorCode, std::string message) {
-        DecodeResult result = makeFailure(errorCode, std::move(message), *frameId);
+        DecodeResult result = makeFailure(errorCode, std::move(message), knownFrameId);
         result.error->parsedCommand = parsedCommand;
         result.error->isFromResponse = isResponse;
         return result;
     };
 
+    if (body.find('|') != std::string_view::npos) return fail(code::kBadFrame, "extra |");
+
+    std::size_t colonPosition = prefixFields.find(':');
+    if (colonPosition == std::string_view::npos) return fail(code::kBadFrame, "bad prefix");
+    std::optional<std::uint32_t> version = parseNumber(prefixFields.substr(0, colonPosition));
+    std::optional<std::uint32_t> frameId = parseNumber(prefixFields.substr(colonPosition + 1));
+    if (!version) return fail(code::kBadFrame, "bad version");
+    if (!frameId) return fail(code::kBadFrame, "bad frame id");
+    knownFrameId = *frameId;
+
+    Frame frame;
+    frame.version = *version;
+    frame.frameId = *frameId;
+
     std::vector<std::string_view> tokens = splitText(body, '~');
     std::size_t nameIndex = 0;
-    if (tokens[0].empty()) return fail(code::kBadFrame, "bad name");
-    if (tokens[0][0] >= '0' && tokens[0][0] <= '9') {
-        isResponse = true;
+    if (isResponse) {
         std::optional<std::uint32_t> responseCode = parseNumber(tokens[0]);
-        if (!responseCode || tokens.size() < 2) return fail(code::kBadFrame, "bad response");
+        if (!responseCode) return fail(code::kBadFrame, "bad response");
         frame.responseCode = responseCode;
         nameIndex = 1;
     }
@@ -318,14 +325,19 @@ Frame makeResponse(const Frame& request, std::uint32_t responseCode) {
 }
 
 Frame makeErrorResponse(const DecodeError& error) {
-    if (!error.parsedCommand) return makeErrorResponse(error.frameId, error.code, error.message);
     Frame response;
+    if (!error.parsedCommand) {
+        response = makeErrorResponse(error.frameId, error.code, error.message);
+        if (error.code == code::kVersionNotSupported) response.args.emplace_back("versions", std::to_string(kProtocolVersion));
+        return response;
+    }
     response.frameId = error.frameId;
     response.responseCode = error.code;
     response.command = error.parsedCommand->command;
     response.commandClass = error.parsedCommand->commandClass;
     response.commandId = error.parsedCommand->commandId;
     response.args.emplace_back("error", error.message);
+    if (error.code == code::kVersionNotSupported) response.args.emplace_back("versions", std::to_string(kProtocolVersion));
     return response;
 }
 
