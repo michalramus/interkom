@@ -75,7 +75,7 @@ bool parseArgs(int argc, char** argv, ClientArgs& args) {
             std::uint32_t ssrc = 0;
             const std::string_view text = argv[++i];
             const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), ssrc);
-            if (text.empty() || error != std::errc{} || end != text.data() + text.size()) {
+            if (text.empty() || error != std::errc{} || end != text.data() + text.size() || ssrc == 0) {
                 return false;
             }
             args.ssrc = ssrc;
@@ -150,7 +150,11 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     const std::string& serverAddress = args.serverAddress;
-    const std::uint32_t ssrc = args.ssrc ? *args.ssrc : std::random_device{}();
+    std::random_device randomDevice;
+    std::uint32_t ssrc = args.ssrc ? *args.ssrc : randomDevice();
+    while (ssrc == 0) {
+        ssrc = randomDevice();
+    }
     std::uint16_t receivePort = configuredRtpPort;
     if (receivePort == 0) {
         receivePort = findFreeUdpPort(config.bindAddress);

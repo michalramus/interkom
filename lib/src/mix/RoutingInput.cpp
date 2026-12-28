@@ -46,6 +46,9 @@ ClientSpecResult parseClientSpec(std::string_view text) {
     if (!ssrc) {
         return makeError(text, "bad ssrc");
     }
+    if (*ssrc == 0) {
+        return makeError(text, "ssrc 0 is not allowed");
+    }
     return {ClientSpec{std::string(text.substr(0, equals)), std::string(endpoint.substr(0, firstColon)), *port, *ssrc},
             std::nullopt};
 }
@@ -62,6 +65,9 @@ std::optional<std::string> validateClientSpecs(const ServerSettings& settings, c
         }
         if (!seenIds.insert(spec.clientId).second) {
             return "client '" + spec.clientId + "' is listed twice";
+        }
+        if (spec.ssrc == 0) {
+            return "ssrc 0 is not allowed";
         }
         if (!seenSsrcs.insert(spec.ssrc).second) {
             return "ssrc " + std::to_string(spec.ssrc) + " is used twice";

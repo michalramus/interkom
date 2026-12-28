@@ -45,7 +45,7 @@ void testParsesSpec() {
 void testRejectsBadSpecs() {
     for (const char* text : {"", "a", "a=127.0.0.1", "a=127.0.0.1:6001", "=127.0.0.1:6001:1", "a=:6001:1",
                              "a=127.0.0.1:0:1", "a=127.0.0.1:70000:1", "a=127.0.0.1:x:1", "a=127.0.0.1:6001:x",
-                             "a=127.0.0.1:6001:4294967296", "a=127.0.0.1:6001:-1", "a=127.0.0.1:6001:"}) {
+                             "a=127.0.0.1:6001:4294967296", "a=127.0.0.1:6001:-1", "a=127.0.0.1:6001:", "a=127.0.0.1:6001:0"}) {
         const ClientSpecResult parsed = parseClientSpec(text);
         CHECK(!parsed.spec.has_value());
         CHECK(parsed.error.has_value());
