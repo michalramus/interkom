@@ -273,6 +273,9 @@ the session); the client sends it again if its user still holds it.
 
 Response 0: no args. The target does not need to be online.
 
+Deaf: a SEND-TO aimed directly at a client is heard even if that client is
+deaf. A SEND-TO aimed at a group is not heard by members deaf in that group.
+
 ```
 RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1
 RAPTOR:1:10|0~SEND-TO-4-1-0

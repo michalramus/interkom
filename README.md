@@ -439,8 +439,8 @@ clients (groups and per-group mute/deaf/volume) and the active SEND-TOs.
   groups appears once, at the loudest weight.
 - SEND-TO: the target client, or every member of the target group, hears the
   sender, even when the sender is muted in its groups (a client with an active
-  SEND-TO sends RTP) and even when the target is deaf (open question in the
-  protocol, proposed answer: a direct SEND-TO is always heard). With
+  SEND-TO sends RTP). A direct client target hears it even when deaf; a group
+  member who is deaf in that group does not. With
   `exclusive` the sender drops out of all group mixes. A sender never hears
   itself; SEND-TOs from or to clients not in the list are ignored.
 - Weights: listener volume percent to Mixer weight in 1/128 units
