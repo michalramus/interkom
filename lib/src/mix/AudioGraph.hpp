@@ -24,6 +24,9 @@ class AudioGraph {
     virtual bool removeListener(const std::string& clientId) = 0;
     virtual bool setListenerEndpoint(const std::string& clientId, const UdpEndpoint& endpoint) = 0;
     virtual bool applyRouting(const Routing& routing) = 0;
+    // False if the client is unknown or a DSP stage had no free slot yet.
+    virtual bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp) = 0;
+    virtual bool updateOutputDsp(const std::string& clientId, const OutputDspConfig& outputDsp) = 0;
     // Where the source's latest accepted packet came from; empty before the first one.
     virtual std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const = 0;
     // Where the source's latest packet from another IP came from; empty if there was none.

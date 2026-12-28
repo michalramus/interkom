@@ -129,6 +129,15 @@ bool ServerCommands::sendPercentRequest(const std::string& clientId, const char*
     return true;
 }
 
+void ServerCommands::onSettingsReloaded() {
+    std::erase_if(stateSlots_, [this](const auto& slotEntry) {
+        const auto& [clientId, kind, groupId] = slotEntry.first;
+        const std::vector<std::string> memberGroupIds = getMemberGroupIds(clientId);
+        if (settings_.findClient(clientId) == nullptr) return true;
+        return groupId && std::ranges::find(memberGroupIds, *groupId) == memberGroupIds.end();
+    });
+}
+
 void ServerCommands::onTick() {
     const control::SteadyTime now = clock_();
     for (auto slotIt = stateSlots_.begin(); slotIt != stateSlots_.end();) {

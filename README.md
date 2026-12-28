@@ -84,6 +84,16 @@ UNDEAF work the same way for listening; `SEND-TO-4-1-2~client:<idB>~exclusive:1`
 only B hear A until `SEND-STOP-4-2-0`, and `ALARM-4-3-2~client:<idB>~duration:5`
 shows up as an ALARM request in B's `nc`.
 
+Reload: with the server and a registered `nc` running, edit `config/server.hcl` (e.g. a group
+name). Within about 2 s `nc` shows a `CONF-CHG-3-1-<n>~known:1~...` request with the new value
+(answer it with `RAPTOR:1:<n>|0~CONF-CHG-3-1-0`). Break a value: the server logs
+`config: <file>:<line>: ...` and sends nothing. `RAPTOR:1:<n>|RELOAD-3-2-0` reloads on demand: 0, or
+`460` with `error:` when the file is invalid; the old config stays. A client added to the file
+gets its audio at once, a removed one becomes unknown. `server` block fields (except
+`pingIntervalMs`) and `audio.*` need a restart: a change is logged as `requires restart` and ignored.
+The file watch compares size, mtime and a content hash, once per second. The RTP receiver has
+`2 * Mixer::kMaxInputs` (256) stream slots regardless of the client count, so a reload can add clients.
+
 The server prints one line per registered client per `statsIntervalS`: the jitter buffer stats
 (see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`
 (packets from no registered SSRC) and `dropped-sends` (sends the full socket buffer

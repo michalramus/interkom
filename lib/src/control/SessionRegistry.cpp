@@ -173,6 +173,23 @@ std::vector<Session> SessionRegistry::expireSessions(SteadyTime now) {
     return expiredSessions;
 }
 
+SessionRegistry::KnownChanges SessionRegistry::refreshKnownFlags() {
+    KnownChanges changes;
+    for (auto& [clientId, session] : sessionsByClient_) {
+        const bool isNowKnown = isKnownClient_(clientId);
+        if (isNowKnown == session.isKnown) continue;
+        session.isKnown = isNowKnown;
+        (isNowKnown ? changes.becameKnown : changes.becameUnknown).push_back(session);
+    }
+    return changes;
+}
+
+std::vector<Session> SessionRegistry::getSessions() const {
+    std::vector<Session> sessions;
+    for (const auto& [clientId, session] : sessionsByClient_) sessions.push_back(session);
+    return sessions;
+}
+
 const Session* SessionRegistry::findSession(const std::string& clientId) const {
     auto sessionIt = sessionsByClient_.find(clientId);
     return sessionIt == sessionsByClient_.end() ? nullptr : &sessionIt->second;

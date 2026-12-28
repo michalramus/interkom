@@ -33,6 +33,8 @@ public:
     // Sends SET-VOLUME or SET-GAIN once; false when the client is not connected or the percent is not 0..200.
     bool requestClientVolume(const std::string& clientId, int volumePercent);
     bool requestClientGain(const std::string& clientId, int gainPercent);
+    // Drops pending state slots of clients and groups the reloaded settings no longer have.
+    void onSettingsReloaded();
     // Resends pending server requests and drops the ones whose session ended.
     void onTick();
 

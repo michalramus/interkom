@@ -15,6 +15,7 @@
 
 #include "Clock.hpp"
 #include "cli.hpp"
+#include "config/ConfigWatcher.hpp"
 #include "config/ServerConfigFile.hpp"
 #include "jitter/JitterBuffer.hpp"
 #include "state/StateDb.hpp"
@@ -25,6 +26,8 @@
 #include "control/SessionRegistry.hpp"
 #include "server/ServerControlHandler.hpp"
 #include "server/ServerCore.hpp"
+#include "Mixer.hpp"
+#include "server/ServerReloader.hpp"
 #include "ThreadPriority.hpp"
 
 #include <asio.hpp>
@@ -133,8 +136,8 @@ int main(int argc, char** argv) {
     }
 
     const int rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
-    // Only configured clients get a source, so one slot each is enough.
-    RtpDemuxReceiver receiver{std::max<std::size_t>(settings.clients.size(), 1)};
+    // Receiver slots follow the mixer's structural input limit, so a reload never outgrows them.
+    RtpDemuxReceiver receiver{2 * static_cast<std::size_t>(Mixer::kMaxInputs)};
     const RtpDemuxConfig receiverConfig{.rtPriorityOffset = rtPriorityOffset,
                                         .chunkPeriodNs = getChunkPeriodNs(settings.audio)};
     if (!receiver.start(settings.server.bindAddress, static_cast<std::uint16_t>(settings.server.rtpPort),
@@ -174,6 +177,13 @@ int main(int argc, char** argv) {
                             [] { return std::chrono::steady_clock::now(); }};
     const auto statsInterval = std::chrono::seconds(settings.server.statsIntervalS);
     auto nextStatsTime = std::chrono::steady_clock::now() + statsInterval;
+    ConfigWatcher configWatcher{configPath->value};
+    const auto writeLogLine = [](const std::string& line) { std::cout << line << std::endl; };
+    ServerReloader reloader{settings, *stateDb, core, commands, registry, controlServer,
+                            ServerReloaderOptions{.loadSettings = [&] { return ServerConfigFile::loadFile(configPath->value); },
+                                                  .hasConfigChanged = [&] { return configWatcher.hasChanged(); },
+                                                  .markConfigSeen = [&] { configWatcher.syncToFile(); },
+                                                  .writeLog = writeLogLine}};
     ServerControlHandler handler{protocol, core, commands, [&] {
                                      engine.releaseRetired();
                                      if (std::chrono::steady_clock::now() < nextStatsTime) {
@@ -181,7 +191,7 @@ int main(int argc, char** argv) {
                                      }
                                      nextStatsTime += statsInterval;
                                      printStats(core, engine, receiver);
-                                 }};
+                                 }, &reloader};
     try {
         controlServer.start(handler);
     } catch (const asio::system_error& error) {

@@ -31,6 +31,11 @@ public:
     control::FrameArgs buildRegisterResponseArgs(const control::Session& session) override;
     void onUnknownClient(const control::Session& session) override;
 
+    // The client config keys of the REGISTER 0 response and of CONF-CHG.
+    control::FrameArgs buildClientConfigArgs(const control::Session& session);
+    // Applies settings that changed in place: clients that became known get a source and listener, clients that became
+    // unknown lose them; changed jitter and DSP reach the graph and SEND-TOs to removed targets end.
+    void onSettingsReloaded(const std::vector<control::Session>& becameKnown, const std::vector<control::Session>& becameUnknown);
     // Recomputes the routing after a state change.
     void updateRouting() { applyChanges(); }
     // Makes this the sender's only active SEND-TO; it ends with the sender's session.
@@ -58,6 +63,12 @@ private:
     void applyChanges();
     // True when the graph's source for the client belongs to the given session generation.
     bool isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const;
+    // Logs a refused graph change once per client session generation.
+    void logAddFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
+                       std::uint64_t generation, const char* what);
+    // Forgets what was logged or failed for the client.
+    void clearClientBookkeeping(const std::string& clientId);
+    JitterConfig getSessionJitter(const control::Session& session) const;
     // A random server SSRC that no client or other listener uses.
     std::uint32_t makeUniqueServerSsrc();
 
@@ -68,9 +79,14 @@ private:
     std::uint64_t nextGeneration_ = 1;
     std::map<std::string, WantedClient> wantedClients_;
     std::map<std::string, std::uint64_t> appliedSourceGenerations_;
+    std::map<std::string, JitterConfig> appliedJitterConfigs_;
+    std::map<std::string, InputDspConfig> appliedInputDsps_;
+    std::map<std::string, OutputDspConfig> appliedOutputDsps_;
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
     std::map<std::string, std::uint64_t> failedClientGenerations_;
     std::map<std::string, std::uint64_t> loggedRejectedGenerations_;
+    std::map<std::string, std::uint64_t> loggedSourceFailureGenerations_;
+    std::map<std::string, std::uint64_t> loggedListenerFailureGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     std::map<std::string, UdpEndpoint> listenerEndpoints_;
     std::map<std::string, RoutingSendTo> sendTosBySender_;

@@ -3,6 +3,7 @@
 #include "config/ConfigReader.hpp"
 #include "mix/RoutingInput.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <random>
 #include <utility>
@@ -66,12 +67,16 @@ void ServerCore::onSessionStarted(const control::Session& session) {
 
 void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
     wantedClients_.erase(session.clientId);
-    failedClientGenerations_.erase(session.clientId);
+    clearClientBookkeeping(session.clientId);
     sendTosBySender_.erase(session.clientId);
     applyChanges();
 }
 
 control::FrameArgs ServerCore::buildRegisterResponseArgs(const control::Session& session) {
+    return buildClientConfigArgs(session);
+}
+
+control::FrameArgs ServerCore::buildClientConfigArgs(const control::Session& session) {
     const EffectiveClientConfig clientConfig = resolveClientConfig(settings_, session.clientId, getLinkText(session.link));
     control::FrameArgs args{
         {"known", getFlagText(clientConfig.isKnown)},
@@ -107,6 +112,42 @@ void ServerCore::onUnknownClient(const control::Session& session) {
     if (const auto error = stateDb_.recordUnknownClient(session.clientId, linkText, typeText, options_.getNow())) {
         options_.writeLog("state: " + *error);
     }
+}
+
+void ServerCore::onSettingsReloaded(const std::vector<control::Session>& becameKnown,
+                                    const std::vector<control::Session>& becameUnknown) {
+    for (const control::Session& session : becameUnknown) {
+        onSessionEnded(session, control::SessionEndReason::Replaced);
+    }
+    for (const control::Session& session : becameKnown) {
+        clearClientBookkeeping(session.clientId);
+        wantedClients_[session.clientId] = {session, nextGeneration_++};
+    }
+    std::erase_if(sendTosBySender_, [this](const auto& senderAndSendTo) {
+        const RoutingSendTo& sendTo = senderAndSendTo.second;
+        const bool isTargetClientGone = sendTo.targetClientId && settings_.findClient(*sendTo.targetClientId) == nullptr;
+        const bool isTargetGroupGone =
+            sendTo.targetGroupId && std::ranges::none_of(settings_.groups, [&](const GroupEntry& group) {
+                return group.id == *sendTo.targetGroupId;
+            });
+        return isTargetClientGone || isTargetGroupGone;
+    });
+    applyChanges();
+}
+
+void ServerCore::clearClientBookkeeping(const std::string& clientId) {
+    failedClientGenerations_.erase(clientId);
+    loggedRejectedGenerations_.erase(clientId);
+    loggedSourceFailureGenerations_.erase(clientId);
+    loggedListenerFailureGenerations_.erase(clientId);
+}
+
+void ServerCore::logAddFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
+                               std::uint64_t generation, const char* what) {
+    const auto loggedIt = loggedGenerations.find(clientId);
+    if (loggedIt != loggedGenerations.end() && loggedIt->second == generation) return;
+    loggedGenerations[clientId] = generation;
+    options_.writeLog("client " + clientId + ": cannot add " + what + " (refused by the audio graph)");
 }
 
 void ServerCore::setSendTo(const RoutingSendTo& sendTo) {
@@ -179,6 +220,10 @@ std::vector<std::string> ServerCore::getSessionClientIds() const {
     return clientIds;
 }
 
+JitterConfig ServerCore::getSessionJitter(const control::Session& session) const {
+    return resolveClientConfig(settings_, session.clientId, getLinkText(session.link)).jitter;
+}
+
 std::uint32_t ServerCore::makeUniqueServerSsrc() {
     const auto isTaken = [this](std::uint32_t ssrc) {
         for (const auto& [clientId, wantedClient] : wantedClients_) {
@@ -207,6 +252,7 @@ void ServerCore::applyChanges() {
             audioGraph_.removeListener(listenerIt->first);
             listenerServerSsrcs_.erase(listenerIt->first);
             listenerEndpoints_.erase(listenerIt->first);
+            appliedOutputDsps_.erase(listenerIt->first);
             listenerIt = appliedListenerGenerations_.erase(listenerIt);
         } else {
             ++listenerIt;
@@ -218,10 +264,39 @@ void ServerCore::applyChanges() {
             continue;
         }
         if (audioGraph_.removeSource(sourceIt->first)) {
+            appliedJitterConfigs_.erase(sourceIt->first);
+            appliedInputDsps_.erase(sourceIt->first);
             sourceIt = appliedSourceGenerations_.erase(sourceIt);
         } else {
             isComplete = false;
             ++sourceIt;
+        }
+    }
+    // Changed jitter re-creates the source, changed DSP is updated in place.
+    for (const auto& [clientId, wantedClient] : wantedClients_) {
+        if (isAppliedSourceCurrent(clientId, wantedClient.generation)) {
+            if (appliedJitterConfigs_.at(clientId) != getSessionJitter(wantedClient.session)) {
+                if (audioGraph_.removeSource(clientId)) {
+                    appliedSourceGenerations_.erase(clientId);
+                } else {
+                    isComplete = false;
+                }
+            } else if (const InputDspConfig wantedDsp = resolveClientDsp(settings_, clientId);
+                       appliedInputDsps_.at(clientId) != wantedDsp) {
+                if (audioGraph_.updateDsp(clientId, wantedDsp)) {
+                    appliedInputDsps_[clientId] = wantedDsp;
+                } else {
+                    isComplete = false;
+                }
+            }
+        }
+        const auto outputIt = appliedOutputDsps_.find(clientId);
+        if (outputIt != appliedOutputDsps_.end() && outputIt->second != settings_.dsp.output) {
+            if (audioGraph_.updateOutputDsp(clientId, settings_.dsp.output)) {
+                outputIt->second = settings_.dsp.output;
+            } else {
+                isComplete = false;
+            }
         }
     }
     for (const auto& [clientId, wantedClient] : wantedClients_) {
@@ -240,11 +315,14 @@ void ServerCore::applyChanges() {
             continue;
         }
         if (!hasSource) {
-            const JitterConfig jitterConfig = resolveClientConfig(settings_, clientId, getLinkText(session.link)).jitter;
-            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId),
-                                      *peerEndpoint)) {
+            const JitterConfig jitterConfig = getSessionJitter(session);
+            const InputDspConfig inputDsp = resolveClientDsp(settings_, clientId);
+            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, inputDsp, *peerEndpoint)) {
                 appliedSourceGenerations_[clientId] = wantedClient.generation;
+                appliedJitterConfigs_[clientId] = jitterConfig;
+                appliedInputDsps_[clientId] = inputDsp;
             } else {
+                logAddFailure(loggedSourceFailureGenerations_, clientId, wantedClient.generation, "source");
                 isComplete = false;
             }
         }
@@ -255,11 +333,13 @@ void ServerCore::applyChanges() {
             const std::uint32_t serverSsrc = makeUniqueServerSsrc();
             if (audioGraph_.addListener(clientId, listenerEndpoint, serverSsrc, settings_.dsp.output)) {
                 appliedListenerGenerations_[clientId] = wantedClient.generation;
+                appliedOutputDsps_[clientId] = settings_.dsp.output;
                 listenerServerSsrcs_[clientId] = serverSsrc;
                 if (listenerEndpoint) {
                     listenerEndpoints_[clientId] = *listenerEndpoint;
                 }
             } else {
+                logAddFailure(loggedListenerFailureGenerations_, clientId, wantedClient.generation, "listener");
                 isComplete = false;
             }
         }

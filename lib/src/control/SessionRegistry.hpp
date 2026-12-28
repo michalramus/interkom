@@ -88,6 +88,15 @@ public:
     // Removes and returns the sessions without PING for longer than the timeout.
     std::vector<Session> expireSessions(SteadyTime now);
 
+    // Sessions whose client became known or unknown since they registered; their flag is updated.
+    struct KnownChanges {
+        std::vector<Session> becameKnown;
+        std::vector<Session> becameUnknown;
+    };
+    KnownChanges refreshKnownFlags();
+    // Every session, sorted by client id.
+    std::vector<Session> getSessions() const;
+
     const Session* findSession(const std::string& clientId) const;
     const Session* findSessionByConnection(ConnectionId connectionId) const;
     std::size_t getSessionCount() const { return sessionsByClient_.size(); }
