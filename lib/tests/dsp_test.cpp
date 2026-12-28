@@ -3,16 +3,40 @@
 #include "check.hpp"
 #include "dsp/Biquad.hpp"
 #include "dsp/Compressor.hpp"
+#include "dsp/DspChain.hpp"
 #include "dsp/DspNode.hpp"
 #include "dsp/Eq.hpp"
 #include "dsp/Limiter.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <new>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <vector>
+
+// Counts heap allocations so tests can check that produce() never allocates.
+std::atomic<std::size_t> allocationCount{0};
+
+void* operator new(std::size_t size) {
+    ++allocationCount;
+    if (void* memory = std::malloc(size == 0 ? 1 : size)) {
+        return memory;
+    }
+    throw std::bad_alloc();
+}
+
+void operator delete(void* memory) noexcept {
+    std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t) noexcept {
+    std::free(memory);
+}
 
 namespace {
 
@@ -291,9 +315,101 @@ void limiterPassesQuietSignalAndReleases() {
     CHECK(samples.back() == 10000);
 }
 
+InputDspConfig makeFullInputConfig() {
+    InputDspConfig config;
+    config.highpass = {true, 80};
+    config.lowpass = {true, 5000};
+    config.eq.bands[0] = {true, BiquadType::peaking, 1000, 3, 1.0};
+    config.eq.bands[1] = {true, BiquadType::highShelf, 3000, -3, kButterworthQ};
+    config.compressor = kCompressor;
+    config.limiter = {true, -1, 50};
+    return config;
+}
+
+void disabledChainIsBitExact() {
+    SignalSource source([](std::uint64_t index) { return static_cast<std::int32_t>(index * 2654435761u); });
+    SignalSource reference([](std::uint64_t index) { return static_cast<std::int32_t>(index * 2654435761u); });
+    DspChain chain(source, kSampleRate);
+    CHECK(chain.setConfig(InputDspConfig{}));
+    CHECK(runNode(chain, 1000) == runNode(reference, 1000));
+}
+
+void outputChainLimitsByDefault() {
+    SignalSource source(makeSine(440, 4 * kFullScale));
+    DspChain chain(source, kSampleRate);
+    CHECK(chain.setConfig(OutputDspConfig{}));
+    CHECK(getPeak(runNode(chain, kSampleRate)) <= static_cast<std::int32_t>(fromDbfs(-1)));
+}
+
+void inputChainRunsEveryStage() {
+    SignalSource source([](std::uint64_t index) {
+        return 15000 + static_cast<std::int32_t>(std::lround(30000 * std::sin(2 * kPi * 1000 * static_cast<double>(index) / kSampleRate)));
+    });
+    DspChain chain(source, kSampleRate);
+    CHECK(chain.setConfig(makeFullInputConfig()));
+    const std::vector<std::int32_t> samples = runNode(chain, 2 * kSampleRate);
+    const std::vector<std::int32_t> lastSecond(samples.end() - kSampleRate, samples.end());
+    std::int64_t sum = 0;
+    for (std::int32_t sample : lastSecond) {
+        sum += sample;
+    }
+    CHECK(std::abs(sum / static_cast<std::int64_t>(kSampleRate)) < 50);
+    CHECK(getPeak(lastSecond) <= static_cast<std::int32_t>(fromDbfs(-1)));
+    CHECK(getPeak(lastSecond) < 25000);
+}
+
+void updatesWhileRunningKeepOutputContinuous() {
+    SignalSource source(makeSine(200, 10000));
+    DspChain chain(source, kSampleRate);
+    InputDspConfig config = makeFullInputConfig();
+    config.compressor.enabled = false;
+    std::vector<std::int32_t> samples;
+    for (int chunk = 0; chunk < 2000; ++chunk) {
+        config.highpass.frequencyHz = chunk % 2 == 0 ? 60 : 120;
+        config.eq.bands[0].gainDb = chunk % 3 == 0 ? -6 : 6;
+        config.eq.bands[1].enabled = chunk % 5 != 0;
+        CHECK(chain.setConfig(config));
+        const std::int32_t* chunkSamples = chain.pull(nextTick++);
+        samples.insert(samples.end(), chunkSamples, chunkSamples + kFrames);
+    }
+    std::int64_t largestStep = 0;
+    for (std::size_t index = kSampleRate; index < samples.size(); ++index) {
+        largestStep = std::max<std::int64_t>(largestStep, std::abs(std::int64_t{samples[index]} - samples[index - 1]));
+    }
+    CHECK(largestStep < 2500);
+    CHECK(getPeak(samples) < 20000);
+}
+
+void publishWaitsForTheNextTick() {
+    SignalSource source(makeSine(200, 10000));
+    DspChain chain(source, kSampleRate);
+    CHECK(chain.setConfig(OutputDspConfig{}));
+    CHECK(chain.setConfig(OutputDspConfig{}));
+    CHECK(!chain.setConfig(OutputDspConfig{}));
+    chain.pull(nextTick++);
+    CHECK(chain.setConfig(OutputDspConfig{}));
+}
+
+void produceDoesNotAllocate() {
+    SignalSource source(makeSine(300, 20000));
+    DspChain chain(source, kSampleRate);
+    CHECK(chain.setConfig(makeFullInputConfig()));
+    const std::size_t allocationsBefore = allocationCount.load();
+    for (int chunk = 0; chunk < 100; ++chunk) {
+        chain.pull(nextTick++);
+    }
+    CHECK(allocationCount.load() == allocationsBefore);
+}
+
 } // namespace
 
 int main() {
+    disabledChainIsBitExact();
+    outputChainLimitsByDefault();
+    inputChainRunsEveryStage();
+    updatesWhileRunningKeepOutputContinuous();
+    publishWaitsForTheNextTick();
+    produceDoesNotAllocate();
     limiterNeverExceedsCeiling();
     limiterPassesQuietSignalAndReleases();
     compressorSteadyStateFollowsRatio();
