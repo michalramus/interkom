@@ -78,8 +78,11 @@ void printStats(const ServerCore& core, const MixEngine& engine, const RtpDemuxR
         if (const auto jitterStats = engine.getJitterStats(clientId)) {
             std::cout << *jitterStats;
         }
-        std::cout << " sent " << engine.getSentPacketCount(clientId) << " unknown-ssrc " << engine.getUnknownSsrcCount()
-                  << " dropped-sends " << receiver.getSendDroppedCount() << "\n";
+        const auto listenerEndpoint = core.getListenerEndpoint(clientId);
+        std::cout << " sent " << engine.getSentPacketCount(clientId) << " to "
+                  << (listenerEndpoint ? RtpDemuxReceiver::formatEndpoint(*listenerEndpoint) : "none")
+                  << " rejected-source " << engine.getRejectedPacketCount(clientId) << " unknown-ssrc "
+                  << engine.getUnknownSsrcCount() << " dropped-sends " << receiver.getSendDroppedCount() << "\n";
     }
 }
 
