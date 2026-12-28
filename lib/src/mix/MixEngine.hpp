@@ -5,6 +5,7 @@
 #include "dsp/DspChain.hpp"
 #include "dsp/DspConfig.hpp"
 #include "jitter/JitterBuffer.hpp"
+#include "mix/AudioGraph.hpp"
 #include "mix/Routing.hpp"
 #include "rtp/RtpDemuxReceiver.hpp"
 
@@ -33,28 +34,28 @@ struct MixEngineConfig {
 // finished (see README, Mix engine).
 // Control calls that change mixes return false, nothing changed, while some
 // mixer has no free layout slot yet; retry after a tick.
-class MixEngine {
+class MixEngine : public AudioGraph {
   public:
     // receiver must outlive the engine; it may already be running.
     MixEngine(RtpDemuxReceiver& receiver, const MixEngineConfig& config);
     // The mix thread must have stopped.
-    ~MixEngine();
+    ~MixEngine() override;
     MixEngine(const MixEngine&) = delete;
     MixEngine& operator=(const MixEngine&) = delete;
 
     // Control thread. False if the client already is a source or the SSRC cannot be registered.
     bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
-                   const InputDspConfig& inputDsp);
+                   const InputDspConfig& inputDsp) override;
     // Control thread. False if the client is no source.
-    bool removeSource(const std::string& clientId);
+    bool removeSource(const std::string& clientId) override;
 
     // Control thread. serverSsrc identifies the mix sent to this listener.
     bool addListener(const std::string& clientId, const UdpEndpoint& endpoint, std::uint32_t serverSsrc,
-                     const OutputDspConfig& outputDsp);
-    bool removeListener(const std::string& clientId);
+                     const OutputDspConfig& outputDsp) override;
+    bool removeListener(const std::string& clientId) override;
 
     // Control thread. Publishes every listener's mix; silent listeners get no RTP.
-    bool applyRouting(const Routing& routing);
+    bool applyRouting(const Routing& routing) override;
 
     // Control thread. False if the client is unknown or a DSP stage had no free slot (retry after a tick).
     bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp);
