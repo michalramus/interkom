@@ -115,3 +115,8 @@ add_executable(rtp_packetizer_test rtp_packetizer_test.cpp)
 target_link_libraries(rtp_packetizer_test PRIVATE interkom_core)
 target_compile_options(rtp_packetizer_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME rtp_packetizer COMMAND rtp_packetizer_test)
+
+add_executable(client_rtp_socket_test client_rtp_socket_test.cpp)
+target_link_libraries(client_rtp_socket_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(client_rtp_socket_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME client_rtp_socket COMMAND client_rtp_socket_test)
