@@ -26,7 +26,7 @@
 #include "control/SessionRegistry.hpp"
 #include "server/ServerControlHandler.hpp"
 #include "server/ServerCore.hpp"
-#include "mix/Mixer.hpp"
+#include "Mixer.hpp"
 #include "server/ServerReloader.hpp"
 #include "ThreadPriority.hpp"
 
