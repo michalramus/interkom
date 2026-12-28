@@ -43,8 +43,8 @@ std::optional<std::string> ServerReloader::reload() {
     ServerLoadResult loaded = options_.loadSettings();
     if (!loaded.isOk()) return loaded.error;
     ServerSettings newSettings = std::move(*loaded.settings);
-    keepRestartOnlyFields(newSettings);
     if (auto error = validate(newSettings)) return error;
+    keepRestartOnlyFields(newSettings);
 
     // Not a whole assignment: the mix thread reads audio and the startup copies of server fields.
     settings_.sourceName = std::move(newSettings.sourceName);

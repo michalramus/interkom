@@ -284,6 +284,16 @@ void testRestartOnlyFieldsKeepOldValues() {
     CHECK(!hasLine(fixture.logLines, "pingIntervalMs requires restart"));
 }
 
+void testRestartOnlyFieldIsValidatedAsWritten() {
+    Fixture fixture;
+    fixture.configText = "server { sessionTimeoutS = 0 }\n" + kBaseText;
+    const auto error = fixture.reloader.reload();
+    CHECK(error.has_value() && error->rfind("server.hcl:1: ", 0) == 0);
+    const std::string response = fixture.send(1, "RAPTOR:1:6|RELOAD-3-2-0");
+    CHECK(response.rfind("RAPTOR:1:6|460~RELOAD-3-2-1~error:server.hcl", 0) == 0);
+    CHECK(fixture.settings.groups.size() == 1);
+}
+
 void testWatcherChangeReloadsAndLogsInvalidOnce() {
     Fixture fixture;
     fixture.registerClient(1, kAnna, 1001);
@@ -316,6 +326,7 @@ int main() {
     testGroupMembershipChangeRebuildsRouting();
     testSendToRemovedClientIsDropped();
     testRestartOnlyFieldsKeepOldValues();
+    testRestartOnlyFieldIsValidatedAsWritten();
     testWatcherChangeReloadsAndLogsInvalidOnce();
     return 0;
 }
