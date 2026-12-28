@@ -4,7 +4,9 @@
 
 #include <cerrno>
 #include <cstring>
+#include <chrono>
 #include <iostream>
+#include <thread>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -27,6 +29,7 @@ namespace {
 constexpr std::size_t kRtpHeaderBytes{12};
 constexpr std::size_t kMaxDatagramBytes{2048};
 constexpr int kReceivePollMs{20}; // how often the receive loop checks for stop
+constexpr std::chrono::milliseconds kPollErrorBackoff{20}; // pause after a failed poll
 
 SocketHandle toHandle(std::intptr_t socketValue) { return static_cast<SocketHandle>(socketValue); }
 
@@ -66,19 +69,25 @@ bool setNonBlocking(std::intptr_t socketValue) {
 bool isReadable(std::intptr_t socketValue) {
 #ifdef _WIN32
     WSAPOLLFD pollEntry{toHandle(socketValue), POLLRDNORM, 0};
-    return ::WSAPoll(&pollEntry, 1, kReceivePollMs) > 0;
+    const int pollResult = ::WSAPoll(&pollEntry, 1, kReceivePollMs);
+    const bool isInterrupted = false;
 #else
     pollfd pollEntry{toHandle(socketValue), POLLIN, 0};
-    return ::poll(&pollEntry, 1, kReceivePollMs) > 0;
+    const int pollResult = ::poll(&pollEntry, 1, kReceivePollMs);
+    const bool isInterrupted = errno == EINTR;
 #endif
+    if (pollResult < 0 && !isInterrupted) {
+        std::this_thread::sleep_for(kPollErrorBackoff); // avoids a hot spin on a broken socket
+    }
+    return pollResult > 0;
 }
 
-// True if the last socket call failed only because it would have waited.
+// True if the last send failed only because it would have waited or the OS had no buffers.
 bool isWouldBlock() {
 #ifdef _WIN32
     return ::WSAGetLastError() == WSAEWOULDBLOCK;
 #else
-    return errno == EWOULDBLOCK || errno == EAGAIN;
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == ENOBUFS;
 #endif
 }
 
