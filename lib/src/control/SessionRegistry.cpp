@@ -124,6 +124,7 @@ RegisterOutcome SessionRegistry::registerClient(ConnectionId connectionId,
     session.instance = request.instance;
     session.isKnown = isKnownClient_ ? isKnownClient_(request.clientId) : false;
     session.lastPingTime = now;
+    session.sessionNumber = nextSessionNumber_++;
     sessionsByClient_[request.clientId] = session;
     clientByConnection_[connectionId] = request.clientId;
     outcome.session = std::move(session);

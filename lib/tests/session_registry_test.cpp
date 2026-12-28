@@ -126,6 +126,15 @@ void testRegisterCreatesSession() {
     CHECK(registry.findSessionByConnection(1)->clientId == kUuidAnna);
 }
 
+void testEverySessionGetsNewNumber() {
+    SessionRegistry registry = makeRegistry();
+    const std::uint64_t firstNumber = registry.registerClient(1, makeRequest(kUuidAnna, 111), "10.0.0.5", kStartTime).session->sessionNumber;
+    const std::uint64_t secondNumber = registry.registerClient(1, makeRequest(kUuidAnna, 111), "10.0.0.5", kStartTime).session->sessionNumber;
+    const std::uint64_t benNumber = registry.registerClient(2, makeRequest(kUuidBen, 222), "10.0.0.6", kStartTime).session->sessionNumber;
+    CHECK(firstNumber != secondNumber && secondNumber != benNumber && firstNumber != benNumber);
+    CHECK(registry.findSession(kUuidAnna)->sessionNumber == secondNumber);
+}
+
 void testUnknownClientGetsSession() {
     SessionRegistry registry = makeRegistry();
     RegisterOutcome outcome = registry.registerClient(1, makeRequest(kUuidStranger, 111), "10.0.0.5", kStartTime);
@@ -309,6 +318,7 @@ int main() {
     testParseRejectsInvalidArgs();
     testParseAcceptsEnums();
     testRegisterCreatesSession();
+    testEverySessionGetsNewNumber();
     testUnknownClientGetsSession();
     testReRegisterReplaces();
     testSameClientMayReuseSsrc();
