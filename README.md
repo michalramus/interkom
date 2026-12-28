@@ -19,39 +19,54 @@ is found.
 ## Running
 
 ```sh
-interkom-server --config <file> <id>=<ip>:<port>:<ssrc>...
+interkom-server --config <file>
 interkom-server --check-config <file>
 interkom-client-cli [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>
 interkom-client-cli --check-config <file>
 ```
 
-Until the session protocol exists, clients are addressed on the command line. The
-server listens on one UDP port (`server.bindAddress`:`server.rtpPort` in `server.hcl`)
-and tells clients apart by SSRC. Each `<id>=<ip>:<port>:<ssrc>` is a client that must be
-in `server.hcl` (unknown ids are rejected): its mic arrives with that SSRC and its mix
-is sent to `ip:port` with a random server SSRC. Who hears whom comes from the
-`server.hcl` groups and the mute, deaf and volume in `state.hcl`; both are read at
-start, so restart the server after editing the state. The client sends its mic to
+The server is driven by the session protocol ([docs/protocol](docs/protocol/README.md)).
+It listens for TCP on `server.bindAddress`:`server.controlPort` and for RTP on one UDP
+port, `server.rtpPort`, telling clients apart by SSRC. A client opens a session with
+REGISTER, giving its `rtpPort`, `ssrc` and `link`; the server then mixes the audio it
+gets with that SSRC and sends the client its mix at the TCP peer IP and `rtpPort`, with
+a random server SSRC. The REGISTER response carries the client's effective config. The
+session ends with BYE, with a new REGISTER of the same client id (the old SSRC is
+dropped), or after `server.sessionTimeoutS` without PING; a TCP close alone keeps it.
+Who hears whom comes from the `server.hcl` groups and the mute, deaf and volume in
+`state.hcl`, read at start. A client id that is not in `server.hcl` still registers, is
+logged and recorded in `state.hcl`, but is neither mixed nor sent anything.
+
+`interkom-client-cli` does not speak the protocol yet: it sends its mic to
 `<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
 receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
+Until it registers itself, register it by hand with `nc`.
 
-Two clients on loopback, ids as in `config/server.hcl`, each `client.hcl` with
-`rtpPort` 6001 and 6002:
+Two clients on loopback, ids as in `config/server.hcl` (`<idA>` Anna, `<idB>` Ben), each
+`client.hcl` with `rtpPort` 6001 and 6002. On macOS the AirPlay receiver holds port 7000:
+set `controlPort` to e.g. 7100 or turn AirPlay Receiver off.
 
 ```sh
-./build/debug/server/interkom-server --config config/server.hcl \
-    <idA>=127.0.0.1:6001:1001 <idB>=127.0.0.1:6002:1002
+./build/debug/server/interkom-server --config config/server.hcl
+nc 127.0.0.1 7000   # paste, then keep nc open:
+RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:<idA>~rtpPort:6001~ssrc:1001~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef
+nc 127.0.0.1 7000   # in a second terminal:
+RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:<idB>~rtpPort:6002~ssrc:1002~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef
 ./build/debug/client/interkom-client-cli --config a.hcl --server-rtp-port 5004 --ssrc 1001 127.0.0.1
 ./build/debug/client/interkom-client-cli --config b.hcl --server-rtp-port 5004 --ssrc 1002 127.0.0.1
 ```
 
-A hears B and the other way round. Set `mute = true` for B in `state.hcl` and restart
-the server: A no longer hears B. Set `deaf = true` for A: the server sends A nothing
-(`sent 0`).
+Each REGISTER is answered with `RAPTOR:1:1|0~REGISTER-1-1-<n>~serverRtpPort:5004~...`.
+The session lasts `sessionTimeoutS` (5 min) without PING; send
+`RAPTOR:1:2|PING-1-2-1~clientId:<idA>` to keep it. A hears B and the other way round.
+Send `RAPTOR:1:3|BYE-1-3-1~clientId:<idA>` in A's `nc`: A gets nothing more and B no
+longer hears A. Set `mute = true` for B in `state.hcl` and restart the server: A no
+longer hears B. Set `deaf = true` for A: the server sends A nothing (`sent 0`). Stop
+the server with ctrl-c (SIGINT or SIGTERM).
 
-The server prints one line per client per `statsIntervalS`: the jitter buffer stats
+The server prints one line per registered client per `statsIntervalS`: the jitter buffer stats
 (see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`
-(packets from no listed SSRC) and `dropped-sends` (sends the full socket buffer
+(packets from no registered SSRC) and `dropped-sends` (sends the full socket buffer
 refused). The client prints its jitter buffer stats. ctrl-c stops them. Settings are
 runtime structs; see [Configuration](#configuration) and [HCL config](#hcl-config).
 
