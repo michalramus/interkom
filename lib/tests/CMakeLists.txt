@@ -70,3 +70,8 @@ add_executable(mix_engine_test mix_engine_test.cpp)
 target_link_libraries(mix_engine_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(mix_engine_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME mix_engine COMMAND mix_engine_test)
+
+add_executable(routing_input_test routing_input_test.cpp)
+target_link_libraries(routing_input_test PRIVATE interkom_core)
+target_compile_options(routing_input_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME routing_input COMMAND routing_input_test)
