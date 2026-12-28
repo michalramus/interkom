@@ -26,6 +26,8 @@ add_library(interkom_core STATIC
     src/rtp/RtpDemuxReceiver.cpp
     src/protocol/Frame.cpp
     src/control/SessionRegistry.cpp
+    src/control/ControlServer.cpp
+    src/control/ServerProtocol.cpp
     src/hcl/HclDocument.cpp
     src/hcl/HclValue.cpp
 )
