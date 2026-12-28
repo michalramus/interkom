@@ -3,6 +3,7 @@
 #include "hcl/HclValue.hpp"
 
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -10,6 +11,9 @@
 #include <vector>
 
 namespace hcl {
+
+// A filesystem path from UTF-8 text on every platform.
+std::filesystem::path getPathFromUtf8(const std::string& text);
 
 struct HclError {
     enum class Kind { Syntax, UnsupportedExpression, NotFound, Io, InvalidValue };

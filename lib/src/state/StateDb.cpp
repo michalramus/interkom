@@ -183,9 +183,15 @@ StateLoadResult StateDb::parse(std::string text, std::string sourceName) {
 }
 
 StateLoadResult StateDb::loadFile(const std::string& path) {
-    std::error_code existsError;
-    if (!std::filesystem::exists(std::filesystem::path(path), existsError)) {
+    std::error_code statusError;
+    const std::filesystem::file_status fileStatus = std::filesystem::status(hcl::getPathFromUtf8(path), statusError);
+    const bool isMissing = fileStatus.type() == std::filesystem::file_type::not_found ||
+                           statusError == std::errc::no_such_file_or_directory || statusError == std::errc::not_a_directory;
+    if (isMissing) {
         return parse("", path);
+    }
+    if (statusError) {
+        return {std::nullopt, path + ": " + statusError.message()};
     }
     hcl::ParseResult loaded = hcl::HclDocument::loadFile(path);
     if (!loaded.isOk()) {

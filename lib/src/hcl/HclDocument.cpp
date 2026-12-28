@@ -32,16 +32,16 @@ extern "C" const TSLanguage* tree_sitter_hcl(void);
 
 namespace hcl {
 
+// A filesystem path from UTF-8 text on every platform.
+std::filesystem::path getPathFromUtf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
 namespace {
 
 std::string_view getNodeType(TSNode node) { return ts_node_type(node); }
 
 int getNodeLine(TSNode node) { return static_cast<int>(ts_node_start_point(node).row) + 1; }
-
-// A filesystem path from UTF-8 text on every platform.
-std::filesystem::path getPathFromUtf8(const std::string& text) {
-    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
-}
 
 #ifdef _WIN32
 // Creates the file, writes all text and flushes it to disk.

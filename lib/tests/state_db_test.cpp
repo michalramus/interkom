@@ -10,6 +10,10 @@
 #include <sstream>
 #include <string>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -312,6 +316,30 @@ void testEmptyClientBlockIsDropped() {
     CHECK(!hasText(readText(file.path), kUuidAnna));
 }
 
+void testPathThroughFileIsMissing() {
+    TempFile file;
+    writeText(file.path, "x");
+    StateLoadResult loaded = StateDb::loadFile((file.path / "state.hcl").string());
+    CHECK(loaded.isOk());
+    CHECK(loaded.db->getClientIds().empty());
+}
+
+#ifndef _WIN32
+void testUnreadableDirectoryIsError() {
+    if (::geteuid() == 0) {
+        return;
+    }
+    TempFile base;
+    const fs::path lockedDir = base.path.string() + "_locked";
+    fs::create_directory(lockedDir);
+    fs::permissions(lockedDir, fs::perms::none);
+    StateLoadResult loaded = StateDb::loadFile((lockedDir / "state.hcl").string());
+    fs::permissions(lockedDir, fs::perms::owner_all);
+    fs::remove(lockedDir);
+    CHECK(!loaded.isOk());
+}
+#endif
+
 int main() {
     testMissingFileIsEmpty();
     testLoadFullExample();
@@ -330,6 +358,10 @@ int main() {
     testExampleFile();
     testSetFlagRequiresMembership();
     testEmptyClientBlockIsDropped();
+    testPathThroughFileIsMissing();
+#ifndef _WIN32
+    testUnreadableDirectoryIsError();
+#endif
     std::cout << "state_db_test ok\n";
     return 0;
 }
