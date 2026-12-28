@@ -104,6 +104,12 @@ void unknownNamesAndTypesAreRejected() {
     CHECK(loadError("device \"x\" {}\n") == "client.hcl:1: block 'device' takes no label");
 }
 
+void duplicateAttributesAreRejected() {
+    CHECK(loadError("client {\n  volume = 1\n  volume = 2\n}\n") == "client.hcl:3: duplicate attribute 'volume'");
+    CHECK(loadError("device {\n  playoutChunks = 1\n  playoutChunks = 2\n}\n") ==
+          "client.hcl:3: duplicate attribute 'playoutChunks'");
+}
+
 void validationErrorsHaveLines() {
     CHECK(validateText("client {\n  link = \"lte\"\n}\n") == "client.hcl:2: link must be ethernet or wifi");
     CHECK(validateText("client {\n  serverHost = \"\"\n}\n") == "client.hcl:2: serverHost must not be empty");
@@ -189,6 +195,7 @@ int main() {
     fullFileIsParsed();
     missingBlocksKeepDefaults();
     unknownNamesAndTypesAreRejected();
+    duplicateAttributesAreRejected();
     validationErrorsHaveLines();
     ensureClientIdWritesOnceAndKeepsComments();
     ensureClientIdAddsMissingBlock();

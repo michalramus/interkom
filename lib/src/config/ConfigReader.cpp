@@ -197,6 +197,7 @@ void ConfigReader::readOverrides(const FieldAssigner& assigner, std::vector<Conf
 
 std::optional<std::string> ConfigReader::finish(std::initializer_list<std::string_view> knownBlocks) {
     const std::string location = context_.empty() ? "" : " in " + context_;
+    std::set<std::string, std::less<>> seenNames;
     for (const hcl::BodyItem& item : body_.items) {
         if (item.isBlock()) {
             const hcl::Block& block = item.getBlock();
@@ -209,6 +210,9 @@ std::optional<std::string> ConfigReader::finish(std::initializer_list<std::strin
             }
         } else {
             const hcl::Attribute& attribute = item.getAttribute();
+            if (!seenNames.insert(attribute.name).second) {
+                setError(attribute.line, "duplicate attribute '" + attribute.name + "'");
+            }
             if (readNames_.count(attribute.name) == 0) {
                 setError(attribute.line, "unknown attribute '" + attribute.name + "'" + location);
             }
