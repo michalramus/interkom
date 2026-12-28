@@ -619,12 +619,34 @@ void parsePort() {
     CHECK(!parse_port(" 80"));
 }
 
+void takesLeadingFlag() {
+    char program[] = "prog", flag[] = "--config", file[] = "a.hcl", rest[] = "x";
+    char* withFile[] = {program, flag, file, rest};
+    int argc = 4;
+    char** argv = withFile;
+    const auto taken = takeLeadingFlag(argc, argv, "--config");
+    CHECK(taken && taken->value == "a.hcl" && !taken->error);
+    CHECK(argc == 2 && argv[0] == std::string_view{"prog"} && argv[1] == std::string_view{"x"});
+
+    char* withoutFile[] = {program, flag};
+    argc = 2;
+    argv = withoutFile;
+    const auto missing = takeLeadingFlag(argc, argv, "--config");
+    CHECK(missing && missing->error == "--config needs a file" && argc == 2);
+
+    char* otherFlag[] = {program, rest};
+    argc = 2;
+    argv = otherFlag;
+    CHECK(!takeLeadingFlag(argc, argv, "--config") && argc == 2);
+}
+
 } // namespace
 
 int main() {
     toL16Saturates();
     toInt32Saturates();
     parsePort();
+    takesLeadingFlag();
     cachedPerTick();
     mixes();
     mixerAcceptsFullLayoutBeforeFirstPull();

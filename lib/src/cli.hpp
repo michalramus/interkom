@@ -27,18 +27,23 @@ inline std::optional<std::uint16_t> parse_port(std::string_view text) {
     return static_cast<std::uint16_t>(value);
 }
 
-// Takes a leading "<flag> <value>" off the arguments (argv[0] stays) and returns the value.
-// Nothing if the flag is not first; an empty value if the flag has none.
-inline std::optional<std::string> takeLeadingFlag(int& argc, char**& argv, std::string_view flag) {
+// A leading "<flag> <file>" taken off the arguments; the error is set if the file is missing.
+struct LeadingFlag {
+    std::string value;
+    std::optional<std::string> error;
+};
+
+// Takes a leading "<flag> <file>" off the arguments (argv[0] stays); nothing if the flag is not first.
+inline std::optional<LeadingFlag> takeLeadingFlag(int& argc, char**& argv, std::string_view flag) {
     if (argc < 2 || std::string_view{argv[1]} != flag) {
         return std::nullopt;
     }
-    if (argc < 3) {
-        return std::string{};
+    if (argc < 3 || std::string_view{argv[2]}.empty()) {
+        return LeadingFlag{"", std::string{flag} + " needs a file"};
     }
-    const std::string value = argv[2];
+    LeadingFlag taken{argv[2], std::nullopt};
     argv[2] = argv[0];
     argv += 2;
     argc -= 2;
-    return value;
+    return taken;
 }

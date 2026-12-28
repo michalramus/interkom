@@ -112,8 +112,12 @@ ServerConfig makeServerConfig(const ServerSettings& settings) {
 int main(int argc, char** argv) {
     ServerConfig config;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
+        if (checkPath->error) {
+            std::cerr << "usage: " << *checkPath->error << "\n";
+            return EXIT_FAILURE;
+        }
         ServerSettings settings;
-        if (const auto error = loadServerSettings(*checkPath, settings)) {
+        if (const auto error = loadServerSettings(checkPath->value, settings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
@@ -121,8 +125,12 @@ int main(int argc, char** argv) {
         return EXIT_SUCCESS;
     }
     if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
+        if (configPath->error) {
+            std::cerr << "usage: " << *configPath->error << "\n";
+            return EXIT_FAILURE;
+        }
         ServerSettings settings;
-        if (const auto error = loadServerSettings(*configPath, settings)) {
+        if (const auto error = loadServerSettings(configPath->value, settings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }

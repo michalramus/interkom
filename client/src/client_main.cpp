@@ -11,7 +11,7 @@
 //   interkom-client-cli --check-config <file>
 //
 // --config loads client.hcl (README, HCL config): the device settings, and the client id is
-// generated into the file if missing. --check-config does that, prints a summary and exits.
+// generated into the file if missing. --check-config validates, prints a summary and exits; it never writes.
 
 #include "audio/Audio.hpp"
 #include "cli.hpp"
@@ -32,17 +32,19 @@
 
 namespace {
 
-// Loads client.hcl, writes the client id if missing and validates it, or returns the error.
-std::optional<std::string> loadClientSettings(const std::string& path, ClientSettings& settings) {
+// Loads and validates client.hcl, then writes the client id if missing and asked to; or returns the error.
+std::optional<std::string> loadClientSettings(const std::string& path, bool isWritingId, ClientSettings& settings) {
     ClientConfigFile::LoadResult loaded = ClientConfigFile::loadFile(path);
     if (!loaded.isOk()) {
         return loaded.error;
     }
-    if (auto error = loaded.file->ensureClientId()) {
-        return error;
-    }
     if (auto error = validate(loaded.file->getSettings())) {
         return error;
+    }
+    if (isWritingId) {
+        if (auto error = loaded.file->ensureClientId()) {
+            return error;
+        }
     }
     settings = loaded.file->getSettings();
     return std::nullopt;
@@ -53,19 +55,27 @@ std::optional<std::string> loadClientSettings(const std::string& path, ClientSet
 int main(int argc, char** argv) {
     ClientConfig config;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
+        if (checkPath->error) {
+            std::cerr << "usage: " << *checkPath->error << "\n";
+            return EXIT_FAILURE;
+        }
         ClientSettings settings;
-        if (const auto error = loadClientSettings(*checkPath, settings)) {
+        if (const auto error = loadClientSettings(checkPath->value, false, settings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        std::cout << "id " << settings.id << "\nserver " << settings.serverHost << ":" << settings.serverPort
+        std::cout << "id " << (settings.id.empty() ? "(not set)" : settings.id) << "\nserver " << settings.serverHost << ":" << settings.serverPort
                   << "\nlink " << settings.link << "\nvolume " << settings.volume << "\ngain " << settings.gain
                   << "\n";
         return EXIT_SUCCESS;
     }
     if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
+        if (configPath->error) {
+            std::cerr << "usage: " << *configPath->error << "\n";
+            return EXIT_FAILURE;
+        }
         ClientSettings settings;
-        if (const auto error = loadClientSettings(*configPath, settings)) {
+        if (const auto error = loadClientSettings(configPath->value, true, settings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
