@@ -163,6 +163,25 @@ void highpassRejectsDc() {
     }
 }
 
+void highpassSettlesToZeroOnDc() {
+    struct Case { std::uint32_t sampleRate; double frequencyHz; };
+    for (const Case& testCase : {Case{48000, 10}, Case{12000, 10}, Case{48000, 40}}) {
+        const BiquadCoefficients coefficients = computeBiquadCoefficients(
+            {true, BiquadType::highpass, testCase.frequencyHz, 0, kButterworthQ}, testCase.sampleRate);
+        CHECK(coefficients.b0 + coefficients.b1 + coefficients.b2 == 0);
+        BiquadState state;
+        std::vector<std::int32_t> samples(testCase.sampleRate * 20, 32767);
+        filterBiquad(coefficients, state, samples.data(), samples.size());
+        CHECK(samples.back() == 0);
+    }
+}
+
+void lowpassKeepsDcGain() {
+    const BiquadCoefficients coefficients =
+        computeBiquadCoefficients({true, BiquadType::lowpass, 100, 0, kButterworthQ}, kSampleRate);
+    CHECK(coefficients.b1 == 2 * coefficients.b0 && coefficients.b2 == coefficients.b0);
+}
+
 void fullScaleInputSaturatesWithoutWrapping() {
     constexpr std::int32_t kMax = std::numeric_limits<std::int32_t>::max();
     SignalSource source([](std::uint64_t index) {
@@ -438,6 +457,8 @@ int main() {
     lowpassMatchesAnalyticMagnitude();
     peakingAndShelvesReachTheirGain();
     highpassRejectsDc();
+    highpassSettlesToZeroOnDc();
+    lowpassKeepsDcGain();
     fullScaleInputSaturatesWithoutWrapping();
     disabledBiquadIsBitExact();
     std::cout << "dsp tests passed\n";

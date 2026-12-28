@@ -57,7 +57,17 @@ BiquadCoefficients computeBiquadCoefficients(const BiquadConfig& config, std::ui
         a2 = (amplitude + 1) - (amplitude - 1) * cosOmega - shelfTerm;
         break;
     }
-    return {convertToFixed(b0 / a0), convertToFixed(b1 / a0), convertToFixed(b2 / a0), convertToFixed(a1 / a0), convertToFixed(a2 / a0)};
+    BiquadCoefficients coefficients{convertToFixed(b0 / a0), convertToFixed(b1 / a0), convertToFixed(b2 / a0),
+                                    convertToFixed(a1 / a0), convertToFixed(a2 / a0)};
+    // Exact zeros of the filter at DC (highpass) and at Nyquist (lowpass).
+    if (config.type == BiquadType::highpass) {
+        coefficients.b1 = -2 * coefficients.b0;
+        coefficients.b2 = coefficients.b0;
+    } else if (config.type == BiquadType::lowpass) {
+        coefficients.b1 = 2 * coefficients.b0;
+        coefficients.b2 = coefficients.b0;
+    }
+    return coefficients;
 }
 
 void filterBiquad(const BiquadCoefficients& coefficients, BiquadState& state, std::int32_t* samples,
