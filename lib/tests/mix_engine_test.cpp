@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -239,6 +240,63 @@ void unknownSsrcIsDropped() {
     CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
 }
 
+// Sources and listeners come and go while the mix thread runs.
+void removeWhileRunning() {
+    Harness harness;
+    harness.addAll();
+    MixEngine& engine = harness.getEngine();
+    CHECK(engine.applyRouting(makeGroupRouting()));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
+
+    CHECK(waitUntil([&] { return engine.removeSource("B"); }));
+    CHECK(!engine.removeSource("B"));
+    CHECK(!engine.getJitterStats("B").has_value());
+    CHECK(hasSteadySample(harness.getClient(0), 4000));
+    CHECK(hasSteadySample(harness.getClient(2), 1000));
+
+    FakeClient& clientB = harness.getClient(1);
+    CHECK(waitUntil([&] { return engine.addSource("B", clientB.ssrc, JitterConfig{}, InputDspConfig{}); }));
+    CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
+
+    CHECK(waitUntil([&] { return engine.removeListener("C"); }));
+    CHECK(engine.getSentPacketCount("C") == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const int receivedByC = harness.getClient(2).receivedCount.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(harness.getClient(2).receivedCount.load() == receivedByC);
+    CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
+
+    // Churn: every round frees what earlier rounds retired.
+    for (int round = 0; round < 50; ++round) {
+        CHECK(waitUntil([&] { return engine.removeSource("A"); }));
+        CHECK(waitUntil([&] { return engine.addSource("A", harness.getClient(0).ssrc, JitterConfig{}, InputDspConfig{}); }));
+    }
+    CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
+}
+
+// The output limiter and input DSP can be changed while running.
+void dspUpdatesApply() {
+    Harness harness;
+    harness.addAll();
+    MixEngine& engine = harness.getEngine();
+    CHECK(engine.applyRouting(makeGroupRouting()));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
+    OutputDspConfig quietOutput;
+    quietOutput.limiter.ceilingDb = -20; // about 3277
+    CHECK(waitUntil([&] { return engine.updateOutputDsp("A", quietOutput); }));
+    CHECK(waitUntil([&] { return std::abs(harness.getClient(0).lastFirstSample.load()) <= 3277; }));
+    InputDspConfig compressedInput;
+    compressedInput.compressor.enabled = true;
+    compressedInput.compressor.thresholdDb = -40;
+    compressedInput.compressor.ratio = 20;
+    CHECK(waitUntil([&] { return engine.updateDsp("C", compressedInput); }));
+    CHECK(waitUntil([&] { return harness.getClient(1).lastFirstSample.load() < 1000 + 4000 - 1000; }));
+    CHECK(!engine.updateDsp("X", compressedInput));
+    CHECK(!engine.updateOutputDsp("X", quietOutput));
+}
+
 } // namespace
 
 int main() {
@@ -247,6 +305,8 @@ int main() {
     halfVolumeHalvesAmplitude();
     silentListenersGetNothing();
     unknownSsrcIsDropped();
+    removeWhileRunning();
+    dspUpdatesApply();
     std::cout << "mix_engine: all passed\n";
     return 0;
 }
