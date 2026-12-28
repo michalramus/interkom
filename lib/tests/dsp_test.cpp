@@ -3,6 +3,7 @@
 #include "check.hpp"
 #include "dsp/Biquad.hpp"
 #include "dsp/DspNode.hpp"
+#include "dsp/Eq.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -161,9 +162,29 @@ void disabledBiquadIsBitExact() {
     CHECK(runNode(node, 1000) == runNode(reference, 1000));
 }
 
+// Gain in dB of an eq node on a steady sine.
+double measureEqDb(const EqConfig& config, double frequencyHz) {
+    constexpr double kAmplitude = 8000;
+    SignalSource source(makeSine(frequencyHz, kAmplitude));
+    DspNode<Eq> node(source, kSampleRate);
+    CHECK(node.setConfig(config));
+    return toDb(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate) / kAmplitude);
+}
+
+void eqAppliesEnabledBandsOnly() {
+    EqConfig eq;
+    eq.bands[0] = {true, BiquadType::peaking, 1000, 6, 2.0};
+    eq.bands[1] = {false, BiquadType::peaking, 1000, 6, 2.0};
+    eq.bands[3] = {true, BiquadType::peaking, 3000, -6, 2.0};
+    CHECK(isNear(measureEqDb(eq, 1000), 6, 0.2));
+    CHECK(isNear(measureEqDb(eq, 3000), -6, 0.2));
+    CHECK(isNear(measureEqDb(EqConfig{}, 1000), 0, 0.01));
+}
+
 } // namespace
 
 int main() {
+    eqAppliesEnabledBandsOnly();
     highpassMatchesAnalyticMagnitude();
     lowpassMatchesAnalyticMagnitude();
     peakingAndShelvesReachTheirGain();
