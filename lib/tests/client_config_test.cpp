@@ -174,6 +174,22 @@ void saveVolumeAndGainKeepComments() {
     CHECK(reloaded.volume == 70 && reloaded.gain == 130);
 }
 
+void saveRejectsOutOfRangeValues() {
+    const std::string path = getTempPath("range.hcl");
+    writeFile(path, "client {\n  volume = 100\n}\n");
+    ClientConfigFile file = loadFileOk(path);
+    const std::string savedText = readFile(path);
+    CHECK(file.saveVolume(201).has_value() && file.saveGain(201).has_value());
+    CHECK(readFile(path) == savedText && file.getSettings().volume == 100 && file.getSettings().gain == 100);
+    CHECK(!file.saveVolume(200).has_value() && !file.saveGain(0).has_value());
+}
+
+void clientIdIsLowercased() {
+    const ClientSettings settings =
+        loadOk("client {\n  id = \"7B0C3A52-6F1E-4D2A-9C58-3E1D0A4B9F10\"\n}\n").getSettings();
+    CHECK(settings.id == "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10");
+}
+
 void saveWithoutFileFails() {
     ClientConfigFile file = loadOk("client {}\n");
     CHECK(file.saveVolume(50).has_value());
@@ -201,6 +217,8 @@ int main() {
     ensureClientIdAddsMissingBlock();
     generatedIdsDiffer();
     saveVolumeAndGainKeepComments();
+    saveRejectsOutOfRangeValues();
+    clientIdIsLowercased();
     saveWithoutFileFails();
     exampleFileLoadsAndValidates();
     std::cout << "client_config_test ok\n";

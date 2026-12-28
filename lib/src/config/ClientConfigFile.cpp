@@ -31,6 +31,7 @@ std::optional<std::string> readSettings(const hcl::HclDocument& document, Client
         ConfigReader reader(sourceName, block->body, type);
         if (std::string_view(type) == "client") {
             reader.readString("id", settings.id);
+            settings.id = toLowerAscii(settings.id);
             reader.readString("link", settings.link);
             reader.readString("serverHost", settings.serverHost);
             reader.readUint("serverPort", settings.serverPort);
@@ -53,15 +54,19 @@ std::optional<std::string> readSettings(const hcl::HclDocument& document, Client
 
 std::string makeUuidV4() {
     std::random_device randomDevice;
-    std::mt19937_64 engine((std::uint64_t{randomDevice()} << 32) ^ randomDevice());
-    std::uint64_t high = engine();
-    std::uint64_t low = engine();
-    high = (high & ~(std::uint64_t{0xF} << 12)) | (std::uint64_t{4} << 12);
-    low = (low & ~(std::uint64_t{0x3} << 62)) | (std::uint64_t{2} << 62);
+    std::uint8_t bytes[16];
+    for (int word = 0; word < 4; ++word) {
+        const std::uint32_t randomWord = randomDevice();
+        for (int part = 0; part < 4; ++part) {
+            bytes[word * 4 + part] = static_cast<std::uint8_t>(randomWord >> (8 * part));
+        }
+    }
+    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0F) | 0x40);
+    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3F) | 0x80);
     char text[37];
-    std::snprintf(text, sizeof(text), "%08x-%04x-%04x-%04x-%012llx", static_cast<unsigned>(high >> 32),
-                  static_cast<unsigned>((high >> 16) & 0xFFFF), static_cast<unsigned>(high & 0xFFFF),
-                  static_cast<unsigned>(low >> 48), static_cast<unsigned long long>(low & 0xFFFFFFFFFFFFULL));
+    std::snprintf(text, sizeof(text), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", bytes[0],
+                  bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10],
+                  bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
     return text;
 }
 
@@ -113,12 +118,14 @@ std::optional<std::string> ClientConfigFile::ensureClientId() {
 }
 
 std::optional<std::string> ClientConfigFile::saveVolume(std::uint32_t volumePercent) {
+    if (volumePercent > 200) return "volume must be 0..200";
     if (auto error = saveAttribute("volume", std::int64_t{volumePercent})) return error;
     settings_.volume = volumePercent;
     return std::nullopt;
 }
 
 std::optional<std::string> ClientConfigFile::saveGain(std::uint32_t gainPercent) {
+    if (gainPercent > 200) return "gain must be 0..200";
     if (auto error = saveAttribute("gain", std::int64_t{gainPercent})) return error;
     settings_.gain = gainPercent;
     return std::nullopt;
