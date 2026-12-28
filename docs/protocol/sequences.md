@@ -180,20 +180,16 @@ sequenceDiagram
     participant A as Client Anna
     participant S as Server
     participant B as Client Ben
-    participant C as Client Cleo
-    A->>S: ALARM [15] group=foh, duration=5
-    Note over S: Anna need not be a member of foh
-    S->>B: ALARM [7] from=Anna, group=foh, duration=5
-    S->>C: ALARM [3] from=Anna, group=foh, duration=5
+    A->>S: ALARM [15] client=Ben, duration=5
+    S->>B: ALARM [7] from=Anna, duration=5
     S-->>A: 0 [15]
     B-->>S: 0 [7]
-    C-->>S: 0 [3]
-    Note over B,C: play attention sound for 5 s
+    Note over B: signals on its own hardware for 5 s
     A->>S: ALARM [16] client=Ben, duration=0
-    S->>B: ALARM [8] from=Anna, client=Ben, duration=0
+    S->>B: ALARM [8] from=Anna, duration=0
     S-->>A: 0 [16]
     B-->>S: 0 [8]
-    Note over B: sound stops
+    Note over B: signal stops
 ```
 
 ## WebSocket upgrade

@@ -240,7 +240,7 @@ RAPTOR:1:6|460~RELOAD-3-2-1~error:server.hcl\c12\c unknown block "grp"
 
 ## Class 4: talk and attention
 
-Target args, used by SEND-TO and ALARM: exactly one of `client` and `group`,
+Target args, used by SEND-TO: exactly one of `client` and `group`,
 otherwise 422.
 
 | Arg | Type | Meaning |
@@ -289,32 +289,32 @@ RAPTOR:1:14|0~SEND-STOP-4-2-0
 
 ### ALARM (4-3), C→S→C, session
 
-Makes the target play an attention sound for a time. `duration:0` stops a
-playing alarm; it is a normal ALARM. Not retried.
+Information for one client: the server forwards it to the target, which
+signals it on its own hardware (a tone on a desktop client, a buzzer on
+dedicated hardware). There is no group alarm. `duration:0` stops a playing
+alarm; it is a normal ALARM. Not retried.
 
 C→S:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `client` or `group` | | yes | the target; may be the sender itself, a group need not include the sender |
+| `client` | uuid | yes | the target; may be the sender itself |
 | `duration` | uint 0..60 | yes | seconds |
 
-The server sends ALARM S→C to every connected target client (a group: every
-connected member, the sender too if it is one), then answers 0 without waiting
-for their responses.
+The server sends ALARM S→C to the target if it is connected, then answers 0
+without waiting for the target's response.
 
 | Code | When |
 |---|---|
 | 403 | the sender is an unknown client |
-| 404 | client or group not in the config |
-| 480 | no target client is connected: a client in the config that is offline or never connected, or a group without a connected member |
+| 404 | client not in the config |
+| 480 | the target is not connected: offline or never connected |
 
 S→C:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
 | `from` | uuid | yes | the client that raised the alarm |
-| `client` or `group` | | yes | exactly one: the kind of target. `client` is the receiver's own id |
 | `duration` | uint 0..60 | yes | seconds; a new alarm replaces a playing one |
 
 Response 0: no args.
@@ -322,12 +322,10 @@ Response 0: no args.
 ```
 RAPTOR:1:15|ALARM-4-3-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:5
 RAPTOR:1:15|0~ALARM-4-3-0
-RAPTOR:1:7|ALARM-4-3-3~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:5
+RAPTOR:1:7|ALARM-4-3-2~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~duration:5
 RAPTOR:1:7|0~ALARM-4-3-0
-RAPTOR:1:3|ALARM-4-3-3~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~group:foh~duration:10
-RAPTOR:1:3|0~ALARM-4-3-0
-RAPTOR:1:16|ALARM-4-3-2~group:foh~duration:10
-RAPTOR:1:16|480~ALARM-4-3-1~error:no target connected
+RAPTOR:1:16|ALARM-4-3-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:10
+RAPTOR:1:16|480~ALARM-4-3-1~error:target not connected
 ```
 
 ## Errors on any command
