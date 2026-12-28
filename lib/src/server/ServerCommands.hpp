@@ -48,6 +48,7 @@ private:
                                        control::StateKind kind, bool value);
     protocol::Frame handleSendTo(control::ConnectionId connectionId, const protocol::Frame& request);
     protocol::Frame handleSendStop(control::ConnectionId connectionId, const protocol::Frame& request);
+    protocol::Frame handleAlarm(control::ConnectionId connectionId, const protocol::Frame& request);
     bool isConfigGroup(const std::string& groupId) const;
     // The client's groups in config order.
     std::vector<std::string> getMemberGroupIds(const std::string& clientId) const;

@@ -503,6 +503,55 @@ void testSendToEndsWithSession() {
     CHECK(fixture.getMixIds(kCleo).empty());
 }
 
+void testAlarmIsForwardedToTarget() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:15|ALARM-4-3-2~client:" + kBen + "~duration:5"), "RAPTOR:1:15|0~ALARM-4-3-0"));
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:1|ALARM-4-3-2~from:" + kAnna + "~duration:5"});
+    CHECK(fixture.link.sentRequests.back().connectionId == 2);
+    fixture.link.answer(0, std::nullopt); // not retried
+    fixture.tickAfter(2s);
+    CHECK(fixture.link.takeNewLines().empty());
+    // The sender itself may be the target; duration 0 stops an alarm.
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:16|ALARM-4-3-2~client:" + kAnna + "~duration:0"), "RAPTOR:1:16|0~ALARM-4-3-0"));
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|ALARM-4-3-2~from:" + kAnna + "~duration:0"});
+    CHECK(fixture.link.sentRequests.back().connectionId == 1);
+}
+
+void testAlarmToOfflineTargetIs480() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:16|ALARM-4-3-2~client:" + kCleo + "~duration:10"),
+                     "RAPTOR:1:16|480~ALARM-4-3-1~error:target not connected"));
+    fixture.handler.onDisconnected(2); // the session stays without a connection
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:17|ALARM-4-3-2~client:" + kBen + "~duration:10"),
+                     "RAPTOR:1:17|480~ALARM-4-3-1~error:target not connected"));
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testAlarmErrors() {
+    Fixture fixture;
+    CHECK(expectLine(fixture.send(9, "RAPTOR:1:1|ALARM-4-3-2~client:" + kBen + "~duration:5"),
+                     "RAPTOR:1:1|440~ALARM-4-3-1~error:no session for this connection"));
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:2|ALARM-4-3-2~client:" + kStranger + "~duration:5"),
+                     "RAPTOR:1:2|404~ALARM-4-3-1~error:unknown client"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:3|ALARM-4-3-1~duration:5"),
+                     "RAPTOR:1:3|422~ALARM-4-3-1~error:client required"));
+    for (const std::string durationText : {"61", "", "05", "x", "-1"}) {
+        CHECK(expectLine(fixture.send(1, "RAPTOR:1:4|ALARM-4-3-2~client:" + kAnna + "~duration:" + durationText),
+                         "RAPTOR:1:4|422~ALARM-4-3-1~error:duration must be 0..60"));
+    }
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:5|ALARM-4-3-1~client:" + kAnna),
+                     "RAPTOR:1:5|422~ALARM-4-3-1~error:duration must be 0..60"));
+    fixture.registerClient(2, kStranger, 1009);
+    CHECK(expectLine(fixture.send(2, "RAPTOR:1:6|ALARM-4-3-2~client:" + kAnna + "~duration:5"),
+                     "RAPTOR:1:6|403~ALARM-4-3-1~error:unknown client"));
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
 } // namespace
 
 int main() {
@@ -535,6 +584,9 @@ int main() {
     testSendToArgErrors();
     testSendToNeedsKnownSession();
     testSendToEndsWithSession();
+    testAlarmIsForwardedToTarget();
+    testAlarmToOfflineTargetIs480();
+    testAlarmErrors();
     std::cout << "server_commands: all tests passed\n";
     return 0;
 }

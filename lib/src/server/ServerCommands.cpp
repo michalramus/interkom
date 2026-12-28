@@ -17,6 +17,17 @@ const char* getStateKey(control::StateKind kind) {
     return kind == control::StateKind::Mute ? "mute" : "deaf";
 }
 
+// A protocol uint up to maxValue: digits only, no leading zeros.
+std::optional<std::uint32_t> parseBoundedNumber(const std::string& text, std::uint32_t maxValue) {
+    if (text.empty() || text.size() > 10 || (text.size() > 1 && text[0] == '0')) return std::nullopt;
+    if (!std::ranges::all_of(text, [](char character) { return character >= '0' && character <= '9'; })) return std::nullopt;
+    const unsigned long long value = std::stoull(text);
+    if (value > maxValue) return std::nullopt;
+    return static_cast<std::uint32_t>(value);
+}
+
+constexpr std::uint32_t kMaxAlarmSeconds = 60;
+
 constexpr auto kRetryInterval = std::chrono::seconds(1);
 
 // The MUTE/UNMUTE/DEAF/UNDEAF request for a state change.
@@ -55,6 +66,7 @@ std::optional<protocol::Frame> ServerCommands::onRequest(control::ConnectionId c
     }
     if (request.commandClass == 4 && request.commandId == 1) return handleSendTo(connectionId, request);
     if (request.commandClass == 4 && request.commandId == 2) return handleSendStop(connectionId, request);
+    if (request.commandClass == 4 && request.commandId == 3) return handleAlarm(connectionId, request);
     return std::nullopt;
 }
 
@@ -213,6 +225,33 @@ protocol::Frame ServerCommands::handleSendStop(control::ConnectionId connectionI
     const control::Session* session = registry_.findSessionByConnection(connectionId);
     if (session == nullptr) return makeErrorReply(request, control::code::kNoSession, kNoSessionMessage);
     core_.clearSendTo(session->clientId);
+    return protocol::makeResponse(request, protocol::code::kOk);
+}
+
+protocol::Frame ServerCommands::handleAlarm(control::ConnectionId connectionId, const protocol::Frame& request) {
+    const control::Session* session = registry_.findSessionByConnection(connectionId);
+    if (session == nullptr) return makeErrorReply(request, control::code::kNoSession, kNoSessionMessage);
+    if (!session->isKnown) return makeErrorReply(request, protocol::code::kForbidden, "unknown client");
+
+    const std::string* clientArg = request.getArg("client");
+    if (clientArg == nullptr) return makeErrorReply(request, control::code::kInvalidArgument, "client required");
+    const std::string* durationArg = request.getArg("duration");
+    const std::optional<std::uint32_t> durationSeconds =
+        durationArg != nullptr ? parseBoundedNumber(*durationArg, kMaxAlarmSeconds) : std::nullopt;
+    if (!durationSeconds) return makeErrorReply(request, control::code::kInvalidArgument, "duration must be 0..60");
+    if (settings_.findClient(*clientArg) == nullptr) return makeErrorReply(request, protocol::code::kNotFound, "unknown client");
+    const control::Session* targetSession = registry_.findSession(*clientArg);
+    if (targetSession == nullptr || !targetSession->connectionId) {
+        return makeErrorReply(request, protocol::code::kTargetOffline, "target not connected");
+    }
+
+    protocol::Frame alarmRequest;
+    alarmRequest.command = "ALARM";
+    alarmRequest.commandClass = 4;
+    alarmRequest.commandId = 3;
+    alarmRequest.args = {{"from", session->clientId}, {"duration", std::to_string(*durationSeconds)}};
+    // The sender's answer does not wait for the target's response.
+    link_.sendRequest(*targetSession->connectionId, std::move(alarmRequest), [](std::optional<protocol::Frame>) {});
     return protocol::makeResponse(request, protocol::code::kOk);
 }
 
