@@ -32,6 +32,8 @@ public:
 
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
+    std::map<std::string, std::uint64_t> failedListenerGenerations_;
+    std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     bool hasPendingChanges() const { return hasPendingChanges_; }
     // Known clients with an active session, sorted.
     std::vector<std::string> getSessionClientIds() const;
@@ -45,6 +47,8 @@ private:
 
     // Moves the graph towards the wanted clients; refused changes stay pending.
     void applyChanges();
+    // A random server SSRC that no client or other listener uses.
+    std::uint32_t makeUniqueServerSsrc();
 
     const ServerSettings& settings_;
     StateDb& stateDb_;

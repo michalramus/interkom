@@ -170,6 +170,27 @@ void testRegisterAddsSourceAndListener() {
     CHECK(fixture.core.getSessionClientIds() == std::vector<std::string>{kAnna});
 }
 
+void testBadListenerAddressIsLoggedOnce() {
+    Fixture fixture;
+    control::Session badSession = makeSession(kAnna, 1001);
+    badSession.peerAddress = "not an address";
+    fixture.core.onSessionStarted(badSession);
+    fixture.core.onSessionStarted(makeSession(kBen, 1002));
+    fixture.core.retryPendingChanges();
+    CHECK(fixture.logLines.size() == 1);
+    CHECK(!fixture.graph.listeners.contains(kAnna) && fixture.graph.listeners.contains(kBen));
+}
+
+void testServerSsrcAvoidsOtherSsrcs() {
+    Fixture fixture;
+    fixture.nextRandomNumber = 1001; // collides with the client SSRC first
+    fixture.core.onSessionStarted(makeSession(kAnna, 1001));
+    CHECK(fixture.graph.listeners.at(kAnna).serverSsrc == 1002);
+    fixture.nextRandomNumber = 1002; // collides with Anna's server SSRC first
+    fixture.core.onSessionStarted(makeSession(kBen, 5));
+    CHECK(fixture.graph.listeners.at(kBen).serverSsrc == 1003);
+}
+
 void testJitterProfileFollowsLink() {
     Fixture fixture{kProfileText, ""};
     fixture.core.onSessionStarted(makeSession(kBen, 1, control::LinkType::Ethernet));
@@ -286,6 +307,8 @@ void testUnknownClientIsLoggedAndRecorded() {
 
 int main() {
     testRegisterAddsSourceAndListener();
+    testBadListenerAddressIsLoggedOnce();
+    testServerSsrcAvoidsOtherSsrcs();
     testJitterProfileFollowsLink();
     testRoutingHoldsOnlySessions();
     testMuteInStateIsNotHeard();
