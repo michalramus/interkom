@@ -24,6 +24,7 @@ set(INTERKOM_WARNINGS
 # Components. The audio backend is picked by platform; RTP needs uvgRTP.
 add_library(interkom_core STATIC
     src/Config.cpp
+    src/ConfigFile.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp
@@ -125,6 +126,12 @@ if(INTERKOM_BUILD_TESTS)
     target_link_libraries(config_test PRIVATE interkom_core)
     target_compile_options(config_test PRIVATE ${INTERKOM_WARNINGS})
     add_test(NAME config COMMAND config_test)
+
+    add_executable(config_file_test tests/config_file_test.cpp)
+    target_link_libraries(config_file_test PRIVATE interkom_core)
+    target_compile_definitions(config_file_test PRIVATE INTERKOM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(config_file_test PRIVATE ${INTERKOM_WARNINGS})
+    add_test(NAME config_file COMMAND config_file_test)
 
     add_executable(playout_test tests/playout_test.cpp)
     target_link_libraries(playout_test PRIVATE interkom_core)
