@@ -32,6 +32,9 @@ public:
 
     // Recomputes the routing after a state change.
     void updateRouting() { applyChanges(); }
+    // Makes this the sender's only active SEND-TO; it ends with the sender's session.
+    void setSendTo(const RoutingSendTo& sendTo);
+    void clearSendTo(const std::string& senderId);
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
     bool hasPendingChanges() const { return hasPendingChanges_; }
@@ -60,5 +63,6 @@ private:
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
     std::map<std::string, std::uint64_t> failedListenerGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
+    std::map<std::string, RoutingSendTo> sendTosBySender_;
     bool hasPendingChanges_ = false;
 };

@@ -53,6 +53,8 @@ std::optional<protocol::Frame> ServerCommands::onRequest(control::ConnectionId c
         default: break;
         }
     }
+    if (request.commandClass == 4 && request.commandId == 1) return handleSendTo(connectionId, request);
+    if (request.commandClass == 4 && request.commandId == 2) return handleSendStop(connectionId, request);
     return std::nullopt;
 }
 
@@ -149,9 +151,8 @@ protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connect
     const std::vector<std::string> memberGroupIds = getMemberGroupIds(clientId);
     const std::string* groupArg = request.getArg("group");
     if (groupArg != nullptr && std::ranges::find(memberGroupIds, *groupArg) == memberGroupIds.end()) {
-        const bool isConfigGroup = std::ranges::any_of(settings_.groups, [&](const GroupEntry& group) { return group.id == *groupArg; });
         return makeStateResponse(request, protocol::code::kNotFound, clientId, kind,
-                                 isConfigGroup ? "not a member of the group" : "unknown group");
+                                 isConfigGroup(*groupArg) ? "not a member of the group" : "unknown group");
     }
 
     const std::vector<std::string> coveredGroupIds = groupArg != nullptr ? std::vector<std::string>{*groupArg} : memberGroupIds;
@@ -173,6 +174,50 @@ protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connect
     for (const std::string& groupId : appliedGroupIds) registry_.setHighestFrameId(clientId, kind, groupId, request.frameId);
     dropStateSlots(clientId, kind, appliedGroupIds);
     return makeStateResponse(request, protocol::code::kOk, clientId, kind);
+}
+
+protocol::Frame ServerCommands::handleSendTo(control::ConnectionId connectionId, const protocol::Frame& request) {
+    const control::Session* session = registry_.findSessionByConnection(connectionId);
+    if (session == nullptr) return makeErrorReply(request, control::code::kNoSession, kNoSessionMessage);
+    if (!session->isKnown) return makeErrorReply(request, protocol::code::kForbidden, "unknown client");
+
+    const std::string* clientArg = request.getArg("client");
+    const std::string* groupArg = request.getArg("group");
+    const std::string* exclusiveArg = request.getArg("exclusive");
+    if (clientArg != nullptr && groupArg != nullptr) {
+        return makeErrorReply(request, control::code::kInvalidArgument, "client and group both given");
+    }
+    if (clientArg == nullptr && groupArg == nullptr) {
+        return makeErrorReply(request, control::code::kInvalidArgument, "client or group required");
+    }
+    if (exclusiveArg == nullptr || (*exclusiveArg != "0" && *exclusiveArg != "1")) {
+        return makeErrorReply(request, control::code::kInvalidArgument, "exclusive must be 0 or 1");
+    }
+    if (clientArg != nullptr && settings_.findClient(*clientArg) == nullptr) {
+        return makeErrorReply(request, protocol::code::kNotFound, "unknown client");
+    }
+    if (groupArg != nullptr && !isConfigGroup(*groupArg)) {
+        return makeErrorReply(request, protocol::code::kNotFound, "unknown group");
+    }
+
+    RoutingSendTo sendTo;
+    sendTo.senderId = session->clientId;
+    if (clientArg != nullptr) sendTo.targetClientId = *clientArg;
+    if (groupArg != nullptr) sendTo.targetGroupId = *groupArg;
+    sendTo.isExclusive = *exclusiveArg == "1";
+    core_.setSendTo(sendTo);
+    return protocol::makeResponse(request, protocol::code::kOk);
+}
+
+protocol::Frame ServerCommands::handleSendStop(control::ConnectionId connectionId, const protocol::Frame& request) {
+    const control::Session* session = registry_.findSessionByConnection(connectionId);
+    if (session == nullptr) return makeErrorReply(request, control::code::kNoSession, kNoSessionMessage);
+    core_.clearSendTo(session->clientId);
+    return protocol::makeResponse(request, protocol::code::kOk);
+}
+
+bool ServerCommands::isConfigGroup(const std::string& groupId) const {
+    return std::ranges::any_of(settings_.groups, [&](const GroupEntry& group) { return group.id == groupId; });
 }
 
 std::vector<std::string> ServerCommands::getMemberGroupIds(const std::string& clientId) const {

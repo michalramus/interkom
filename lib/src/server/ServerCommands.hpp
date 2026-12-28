@@ -46,6 +46,9 @@ private:
 
     protocol::Frame handleStateCommand(control::ConnectionId connectionId, const protocol::Frame& request,
                                        control::StateKind kind, bool value);
+    protocol::Frame handleSendTo(control::ConnectionId connectionId, const protocol::Frame& request);
+    protocol::Frame handleSendStop(control::ConnectionId connectionId, const protocol::Frame& request);
+    bool isConfigGroup(const std::string& groupId) const;
     // The client's groups in config order.
     std::vector<std::string> getMemberGroupIds(const std::string& clientId) const;
     // A response carrying the client's state of this kind for all its groups.

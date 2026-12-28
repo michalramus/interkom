@@ -412,6 +412,97 @@ void testSkippedClientCommandKeepsServerSlot() {
     CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|UNMUTE-2-6-1~group:stage"});
 }
 
+void testSendToGroupExclusive() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    fixture.registerClient(3, kCleo, 1003);
+    CHECK(fixture.getMixIds(kCleo).empty()); // Anna is muted in foh
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1"), "RAPTOR:1:10|0~SEND-TO-4-1-0"));
+    CHECK(fixture.getMixIds(kCleo) == std::vector<std::string>{kAnna});
+    CHECK(fixture.getMixIds(kBen).empty());
+}
+
+void testSendToClientKeepsGroups() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    fixture.registerClient(3, kCleo, 1003);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:11|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:0"), "RAPTOR:1:11|0~SEND-TO-4-1-0"));
+    CHECK(fixture.getMixIds(kCleo) == std::vector<std::string>{kAnna});
+    CHECK(fixture.getMixIds(kBen) == std::vector<std::string>{kAnna});
+}
+
+void testNewSendToReplacesAndSendStopEnds() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    fixture.registerClient(3, kCleo, 1003);
+    fixture.send(1, "RAPTOR:1:10|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:1");
+    fixture.send(1, "RAPTOR:1:11|SEND-TO-4-1-2~group:stage~exclusive:1");
+    CHECK(fixture.getMixIds(kCleo).empty());
+    CHECK(fixture.getMixIds(kBen) == std::vector<std::string>{kAnna});
+    fixture.send(1, "RAPTOR:1:12|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:1");
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:14|SEND-STOP-4-2-0"), "RAPTOR:1:14|0~SEND-STOP-4-2-0"));
+    CHECK(fixture.getMixIds(kCleo).empty());
+    CHECK(fixture.getMixIds(kBen) == std::vector<std::string>{kAnna});
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:15|SEND-STOP-4-2-0"), "RAPTOR:1:15|0~SEND-STOP-4-2-0"));
+}
+
+void testSendToDeafRules() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(3, kCleo, 1003);
+    fixture.send(3, "RAPTOR:1:2|DEAF-2-7-1~group:foh");
+    fixture.send(1, "RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1");
+    CHECK(fixture.getMixIds(kCleo).empty());
+    fixture.send(1, "RAPTOR:1:11|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:1");
+    CHECK(fixture.getMixIds(kCleo) == std::vector<std::string>{kAnna});
+}
+
+void testSendToArgErrors() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:13|SEND-TO-4-1-3~client:" + kBen + "~group:foh~exclusive:0"),
+                     "RAPTOR:1:13|422~SEND-TO-4-1-1~error:client and group both given"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:14|SEND-TO-4-1-1~exclusive:0"),
+                     "RAPTOR:1:14|422~SEND-TO-4-1-1~error:client or group required"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:15|SEND-TO-4-1-1~group:foh"),
+                     "RAPTOR:1:15|422~SEND-TO-4-1-1~error:exclusive must be 0 or 1"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:16|SEND-TO-4-1-2~group:foh~exclusive:yes"),
+                     "RAPTOR:1:16|422~SEND-TO-4-1-1~error:exclusive must be 0 or 1"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:17|SEND-TO-4-1-2~group:monitors~exclusive:0"),
+                     "RAPTOR:1:17|404~SEND-TO-4-1-1~error:unknown group"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:18|SEND-TO-4-1-2~client:" + kStranger + "~exclusive:0"),
+                     "RAPTOR:1:18|404~SEND-TO-4-1-1~error:unknown client"));
+}
+
+void testSendToNeedsKnownSession() {
+    Fixture fixture;
+    CHECK(expectLine(fixture.send(9, "RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1"),
+                     "RAPTOR:1:10|440~SEND-TO-4-1-1~error:no session for this connection"));
+    CHECK(expectLine(fixture.send(9, "RAPTOR:1:11|SEND-STOP-4-2-0"),
+                     "RAPTOR:1:11|440~SEND-STOP-4-2-1~error:no session for this connection"));
+    fixture.registerClient(1, kStranger, 1009);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:12|SEND-TO-4-1-2~group:foh~exclusive:1"),
+                     "RAPTOR:1:12|403~SEND-TO-4-1-1~error:unknown client"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:13|SEND-STOP-4-2-0"), "RAPTOR:1:13|0~SEND-STOP-4-2-0"));
+}
+
+void testSendToEndsWithSession() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(3, kCleo, 1003);
+    fixture.send(1, "RAPTOR:1:10|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:1");
+    fixture.registerClient(2, kAnna, 1001); // replaced
+    CHECK(fixture.getMixIds(kCleo).empty());
+    fixture.send(2, "RAPTOR:1:11|SEND-TO-4-1-2~client:" + kCleo + "~exclusive:1");
+    CHECK(fixture.getMixIds(kCleo) == std::vector<std::string>{kAnna});
+    fixture.send(2, "RAPTOR:1:12|BYE-1-3-1~clientId:" + kAnna);
+    fixture.registerClient(4, kAnna, 1001);
+    CHECK(fixture.getMixIds(kCleo).empty());
+}
+
 } // namespace
 
 int main() {
@@ -437,6 +528,13 @@ int main() {
     testCrossingClientCommandDropsServerSlot();
     testCrossingClientCommandSplitsAllGroupsSlot();
     testSkippedClientCommandKeepsServerSlot();
+    testSendToGroupExclusive();
+    testSendToClientKeepsGroups();
+    testNewSendToReplacesAndSendStopEnds();
+    testSendToDeafRules();
+    testSendToArgErrors();
+    testSendToNeedsKnownSession();
+    testSendToEndsWithSession();
     std::cout << "server_commands: all tests passed\n";
     return 0;
 }
