@@ -303,6 +303,8 @@ void exampleFileLoadsAndValidates() {
     CHECK(result.settings->configDir == std::string(INTERKOM_SOURCE_DIR) + "/config");
     CHECK(!result.settings->clients.empty() && !result.settings->groups.empty());
     CHECK(hasText(describeServerSettings(*result.settings), "ethernet"));
+    CHECK(hasText(describeServerSettings(*result.settings), "dsp input hp 80 Hz, comp -20 dB 3:1, lim -1 dB"));
+    CHECK(hasText(describeServerSettings(*result.settings), "    dsp input hp 120 Hz, comp -26 dB 3:1, lim -1 dB"));
 }
 
 

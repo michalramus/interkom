@@ -29,6 +29,68 @@ audio {
   framesPerChunk = 32
 }
 
+# Audio processing, int32 fixed point. Levels in dBFS (0 = int16 full scale).
+# Missing blocks are disabled, except the output limiter (enabled at -1 dB).
+dsp {
+  # Each client's microphone, in this order; a client may override single fields.
+  input {
+    # Butterworth highpass: removes rumble.
+    highpass {
+      enabled = true
+      # Cutoff, 10 Hz .. below sampleRate / 2.
+      frequencyHz = 80
+    }
+    # Butterworth lowpass.
+    lowpass {
+      enabled = false
+      frequencyHz = 5000
+    }
+    # Up to 4 bands "1".."4"; a listed band is on unless enabled = false.
+    eq {
+      band "1" {
+        enabled = false
+        # highpass, lowpass, peaking, lowShelf or highShelf.
+        type = "peaking"
+        frequencyHz = 1000
+        # Boost or cut, -15..15 dB (peaking and shelves).
+        gainDb = 0
+        # Bandwidth, > 0 .. 20.
+        q = 1.0
+      }
+    }
+    # Feed-forward compressor.
+    compressor {
+      enabled = true
+      # Level where compression starts, -60..0.
+      thresholdDb = -20
+      # Input dB above threshold per output dB, 1..20.
+      ratio = 3
+      # Envelope time constants.
+      attackMs = 5
+      releaseMs = 100
+      # Gain added after compression, 0..24 dB.
+      makeupDb = 0
+      # Soft knee width, 0..24 dB; 0 is a hard knee.
+      kneeDb = 0
+    }
+    # Peak limiter, instant attack.
+    limiter {
+      enabled = true
+      # Output never exceeds this, -40..0.
+      ceilingDb = -1
+      releaseMs = 50
+    }
+  }
+  # Every output mix: a limiter only.
+  output {
+    limiter {
+      enabled = true
+      ceilingDb = -1
+      releaseMs = 50
+    }
+  }
+}
+
 # Jitter buffer profile for clients on a wired link; missing fields keep the defaults.
 jitter "ethernet" {
   # Allowed target depths in chunks, strictly increasing.
@@ -81,6 +143,17 @@ client "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10" {
   # Optional: per-field changes on top of the profile.
   jitter {
     storeChunks = 384
+  }
+  # Optional: per-field changes on top of dsp.input.
+  dsp {
+    input {
+      highpass {
+        frequencyHz = 120
+      }
+      compressor {
+        thresholdDb = -26
+      }
+    }
   }
 }
 
