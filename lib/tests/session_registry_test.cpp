@@ -271,10 +271,22 @@ void testSameInstanceKeepsFrameIds() {
     SessionRegistry registry = makeRegistry();
     registry.registerClient(1, makeRequest(kUuidAnna, 111, "aaaa"), "10.0.0.5", kStartTime);
     registry.setHighestFrameId(kUuidAnna, StateKind::Mute, "stage", 17);
-    registry.endSession(1, kUuidAnna);
     RegisterOutcome outcome = registry.registerClient(2, makeRequest(kUuidAnna, 222, "aaaa"), "10.0.0.5", kStartTime);
     CHECK(!outcome.isInstanceChanged);
     CHECK(registry.getHighestFrameId(kUuidAnna, StateKind::Mute, "stage") == 17u);
+}
+
+void testEndedSessionDropsFrameIds() {
+    SessionRegistry registry = makeRegistry();
+    registry.registerClient(1, makeRequest(kUuidAnna, 111), "10.0.0.5", kStartTime);
+    registry.setHighestFrameId(kUuidAnna, StateKind::Mute, "stage", 17);
+    registry.endSession(1, kUuidAnna);
+    CHECK(!registry.getHighestFrameId(kUuidAnna, StateKind::Mute, "stage").has_value());
+
+    registry.registerClient(2, makeRequest(kUuidBen, 222), "10.0.0.6", kStartTime);
+    registry.setHighestFrameId(kUuidBen, StateKind::Deaf, "foh", 4);
+    CHECK(registry.expireSessions(kStartTime + 301s).size() == 1);
+    CHECK(!registry.getHighestFrameId(kUuidBen, StateKind::Deaf, "foh").has_value());
 }
 
 void testInstanceChangeClearsFrameIds() {
@@ -310,6 +322,7 @@ int main() {
     testExpiry();
     testFrameIdStore();
     testSameInstanceKeepsFrameIds();
+    testEndedSessionDropsFrameIds();
     testInstanceChangeClearsFrameIds();
     std::cout << "session_registry_test ok\n";
     return 0;

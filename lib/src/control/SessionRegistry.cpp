@@ -144,6 +144,7 @@ std::optional<Session> SessionRegistry::endSession(ConnectionId connectionId, co
     auto sessionIt = sessionsByClient_.find(clientId);
     Session endedSession = std::move(sessionIt->second);
     sessionsByClient_.erase(sessionIt);
+    frameIdsByClient_.erase(clientId);
     return endedSession;
 }
 
@@ -159,6 +160,7 @@ std::vector<Session> SessionRegistry::expireSessions(SteadyTime now) {
     for (auto sessionIt = sessionsByClient_.begin(); sessionIt != sessionsByClient_.end();) {
         if (now - sessionIt->second.lastPingTime > sessionTimeout_) {
             if (sessionIt->second.connectionId) clientByConnection_.erase(*sessionIt->second.connectionId);
+            frameIdsByClient_.erase(sessionIt->first);
             expiredSessions.push_back(std::move(sessionIt->second));
             sessionIt = sessionsByClient_.erase(sessionIt);
         } else {
