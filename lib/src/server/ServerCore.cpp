@@ -128,7 +128,7 @@ void ServerCore::updateListenerEndpoints() {
     for (const auto& [clientId, wantedClient] : wantedClients_) {
         const control::Session& session = wantedClient.session;
         if (session.rtpPort || !appliedListenerGenerations_.contains(clientId) ||
-            !appliedSourceGenerations_.contains(clientId)) {
+            !isAppliedSourceCurrent(clientId, wantedClient.generation)) {
             continue;
         }
         const std::optional<UdpEndpoint> sourceEndpoint = audioGraph_.getSourceEndpoint(clientId);
@@ -148,6 +148,11 @@ void ServerCore::updateListenerEndpoints() {
             options_.writeLog("client " + clientId + " rtp from " + RtpDemuxReceiver::formatEndpoint(*sourceEndpoint));
         }
     }
+}
+
+bool ServerCore::isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const {
+    const auto sourceIt = appliedSourceGenerations_.find(clientId);
+    return sourceIt != appliedSourceGenerations_.end() && sourceIt->second == generation;
 }
 
 std::optional<UdpEndpoint> ServerCore::getListenerEndpoint(const std::string& clientId) const {
@@ -210,7 +215,7 @@ void ServerCore::applyChanges() {
     }
     for (const auto& [clientId, wantedClient] : wantedClients_) {
         const control::Session& session = wantedClient.session;
-        const bool hasSource = appliedSourceGenerations_.contains(clientId);
+        const bool hasSource = isAppliedSourceCurrent(clientId, wantedClient.generation);
         const bool hasListener = appliedListenerGenerations_.contains(clientId);
         const auto failedIt = failedClientGenerations_.find(clientId);
         if ((hasSource && hasListener) ||

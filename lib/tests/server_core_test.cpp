@@ -331,6 +331,19 @@ void testReplacedSessionLearnsAgain() {
     CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7000));
 }
 
+void testStaleSourceDoesNotFeedNewListener() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7000);
+    fixture.core.updateListenerEndpoints();
+    fixture.graph.refusedCallCount = 1; // the old source is not removed
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 2002));
+    CHECK(fixture.core.hasPendingChanges());
+    fixture.core.updateListenerEndpoints();
+    CHECK(!fixture.graph.listeners.at(kAnna).endpoint.has_value());
+    CHECK(!fixture.core.getListenerEndpoint(kAnna).has_value());
+}
+
 int main() {
     testRegisterAddsSourceAndListener();
     testBadPeerAddressIsLoggedOnce();
@@ -348,6 +361,7 @@ int main() {
     testLearningIgnoresOtherIp();
     testFixedPortSkipsLearning();
     testReplacedSessionLearnsAgain();
+    testStaleSourceDoesNotFeedNewListener();
     std::cout << "server_core: all tests passed\n";
     return 0;
 }

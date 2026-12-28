@@ -55,6 +55,8 @@ private:
 
     // Moves the graph towards the wanted clients; refused changes stay pending.
     void applyChanges();
+    // True when the graph's source for the client belongs to the given session generation.
+    bool isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const;
     // A random server SSRC that no client or other listener uses.
     std::uint32_t makeUniqueServerSsrc();
 
