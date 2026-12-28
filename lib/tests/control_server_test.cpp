@@ -435,6 +435,16 @@ void testSniffDeadlineClosesSilentConnection() {
     CHECK(partialClient.readUntilClosed().has_value());
 }
 
+void testSniffDeadlineClosesStalledHttpConnection() {
+    ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
+    config.sniffDeadline = 100ms;
+    ServerFixture fixture(config);
+    TestClient httpClient(fixture.server.getLocalPort()); // never reads
+    httpClient.sendText("GET / HTTP/1.1\r\n");
+    CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 1; }));
+    CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 0; }));
+}
+
 void testRegisterDeadlineClosesSessionlessConnection() {
     ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
     config.registerDeadline = 100ms;
@@ -494,6 +504,7 @@ void testStopFromTickStopsTicking() {
 
 int main() {
     testSniffDeadlineClosesSilentConnection();
+    testSniffDeadlineClosesStalledHttpConnection();
     testRegisterDeadlineClosesSessionlessConnection();
     testMaxConnectionsClosesExtraConnections();
     testSlowReaderIsDropped();

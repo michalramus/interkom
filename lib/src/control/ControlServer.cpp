@@ -130,7 +130,7 @@ void ControlServer::dropIdleConnections() {
     auto now = std::chrono::steady_clock::now();
     std::vector<std::shared_ptr<Connection>> idleConnections;
     for (auto& [connectionId, connection] : connections_) {
-        if (connection->mode == Connection::Mode::Sniffing) {
+        if (connection->mode != Connection::Mode::Raw) {
             if (now - connection->acceptedTime > config_.sniffDeadline) idleConnections.push_back(connection);
         } else if (connection->mode == Connection::Mode::Raw) {
             if (handler_ == nullptr || handler_->hasSession(connectionId)) connection->lastSessionTime = now;
