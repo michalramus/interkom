@@ -1,4 +1,4 @@
-// The whole server on loopback: TCP REGISTER, RTP in, each client's mix out, BYE stops it.
+// The whole server on loopback: TCP REGISTER, RTP in, each client's mix out, MUTE and BYE stop it.
 
 #include "check.hpp"
 #include "control/ControlServer.hpp"
@@ -84,6 +84,7 @@ struct Server {
     std::thread controlThread;
 
     Server() {
+        stateDb.setSaveFunction([](const hcl::HclDocument&, const std::string&) { return std::optional<hcl::HclError>{}; });
         CHECK(receiver.start("127.0.0.1", 0));
         engine = std::make_unique<MixEngine>(receiver, MixEngineConfig{.audio = settings.audio});
         mixThread = std::thread([this] {
@@ -211,10 +212,31 @@ void testClientsHearEachOtherUntilBye() {
     CHECK(benSamples.empty());
 }
 
+void testMuteOverTcpSilencesClient() {
+    Server server;
+    Client anna{kAnna, 1001, 1000, server};
+    Client ben{kBen, 1002, 2000, server};
+    CHECK(anna.registerSession().rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    CHECK(ben.registerSession().rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    std::vector<int> annaSamples;
+    std::vector<int> benSamples;
+    exchangeAudio(anna, ben, 1000ms, annaSamples, benSamples);
+    CHECK(hasSample(benSamples, 1000));
+
+    CHECK(anna.sendRequest("RAPTOR:1:2|MUTE-2-5-1~group:stage\n") == "RAPTOR:1:2|0~MUTE-2-5-2~groups:stage~groups.stage.mute:1");
+    exchangeAudio(anna, ben, 200ms, annaSamples, benSamples); // packets already in flight
+    annaSamples.clear();
+    benSamples.clear();
+    exchangeAudio(anna, ben, 300ms, annaSamples, benSamples);
+    CHECK(!hasSample(benSamples, 1000));
+    CHECK(hasSample(annaSamples, 2000));
+}
+
 } // namespace
 
 int main() {
     testClientsHearEachOtherUntilBye();
+    testMuteOverTcpSilencesClient();
     std::cout << "server_e2e: all tests passed\n";
     return 0;
 }
