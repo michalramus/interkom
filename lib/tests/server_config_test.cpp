@@ -171,6 +171,9 @@ void validationErrorsHaveLines() {
     CHECK(validateText("client \"not-a-uuid\" {}\n") ==
           "server.hcl:1: client id \"not-a-uuid\" is not a UUID");
     CHECK(validateText("group \"\" {}\n") == "server.hcl:1: group id must not be empty");
+    CHECK(validateText("group \"foh main\" {}\n") == "server.hcl:1: invalid group id \"foh main\"");
+    CHECK(validateText("group \"a,b\" {}\n") == "server.hcl:1: invalid group id \"a,b\"");
+    CHECK(validateText("group \"foh_main-1\" {}\n") == "");
     CHECK(validateText("group \"g\" {\n  members = [\"" + std::string(kUuidAnna) + "\"]\n}\n") ==
           "server.hcl:2: member \"" + std::string(kUuidAnna) + "\" of group \"g\" is not a known client");
     const std::string badOverride = "client \"" + std::string(kUuidAnna) + "\" {\n  jitter {\n    storeChunks = 0\n  }\n}\n";

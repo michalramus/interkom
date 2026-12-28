@@ -1,0 +1,201 @@
+#include "server/ServerCore.hpp"
+
+#include "config/ConfigReader.hpp"
+#include "mix/RoutingInput.hpp"
+
+#include <iostream>
+#include <random>
+#include <utility>
+
+namespace {
+
+const char* getLinkText(control::LinkType link) {
+    return link == control::LinkType::Wifi ? "wifi" : "ethernet";
+}
+
+const char* getClientTypeText(control::ClientType type) {
+    switch (type) {
+    case control::ClientType::Hardware: return "hardware";
+    case control::ClientType::Web: return "web";
+    case control::ClientType::Desktop: break;
+    }
+    return "desktop";
+}
+
+const char* getFlagText(bool isSet) {
+    return isSet ? "1" : "0";
+}
+
+// Comma-separated ids, as protocol lists are sent.
+template <typename Item>
+std::string joinIds(const std::vector<Item>& items) {
+    std::string joinedIds;
+    for (const Item& item : items) {
+        joinedIds += (joinedIds.empty() ? "" : ",") + item.id;
+    }
+    return joinedIds;
+}
+
+ServerCoreOptions fillDefaultOptions(ServerCoreOptions options) {
+    if (!options.makeRandomNumber) {
+        options.makeRandomNumber = [generator = std::mt19937{std::random_device{}()}]() mutable {
+            return static_cast<std::uint32_t>(generator());
+        };
+    }
+    if (!options.getNow) {
+        options.getNow = [] { return std::chrono::system_clock::now(); };
+    }
+    if (!options.writeLog) {
+        options.writeLog = [](const std::string& line) { std::cout << line << "\n"; };
+    }
+    return options;
+}
+
+} // namespace
+
+ServerCore::ServerCore(const ServerSettings& settings, StateDb& stateDb, AudioGraph& audioGraph, ServerCoreOptions options)
+    : settings_(settings), stateDb_(stateDb), audioGraph_(audioGraph), options_(fillDefaultOptions(std::move(options))) {}
+
+void ServerCore::onSessionStarted(const control::Session& session) {
+    if (!session.isKnown) {
+        return;
+    }
+    wantedClients_[session.clientId] = {session, nextGeneration_++};
+    applyChanges();
+}
+
+void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
+    wantedClients_.erase(session.clientId);
+    failedListenerGenerations_.erase(session.clientId);
+    applyChanges();
+}
+
+control::FrameArgs ServerCore::buildRegisterResponseArgs(const control::Session& session) {
+    const EffectiveClientConfig clientConfig = resolveClientConfig(settings_, session.clientId, getLinkText(session.link));
+    control::FrameArgs args{
+        {"known", getFlagText(clientConfig.isKnown)},
+        {"name", clientConfig.name},
+        {"audio.sampleRate", std::to_string(clientConfig.audio.sampleRate)},
+        {"audio.framesPerChunk", std::to_string(clientConfig.audio.framesPerChunk)},
+        {"ping.intervalMs", std::to_string(clientConfig.pingIntervalMs)},
+    };
+    for (auto& [fieldName, fieldText] : getJitterFieldTexts(clientConfig.jitter)) {
+        args.emplace_back("jitter." + fieldName, std::move(fieldText));
+    }
+    args.emplace_back("groups", joinIds(clientConfig.groups));
+    for (const GroupInfo& group : clientConfig.groups) {
+        const GroupState groupState = stateDb_.getGroupState(session.clientId, group.id);
+        const std::string prefix = "groups." + group.id + ".";
+        args.emplace_back(prefix + "name", group.name);
+        args.emplace_back(prefix + "mute", getFlagText(groupState.mute));
+        args.emplace_back(prefix + "deaf", getFlagText(groupState.deaf));
+        args.emplace_back(prefix + "volume", std::to_string(groupState.volume));
+    }
+    args.emplace_back("clients", joinIds(clientConfig.clients));
+    for (const ClientInfo& client : clientConfig.clients) {
+        args.emplace_back("clients." + client.id + ".name", client.name);
+    }
+    return args;
+}
+
+void ServerCore::onUnknownClient(const control::Session& session) {
+    const char* linkText = getLinkText(session.link);
+    const char* typeText = getClientTypeText(session.type);
+    options_.writeLog("unknown client " + session.clientId + " from " + session.peerAddress + " (" + linkText + ", " +
+                      typeText + ")");
+    if (const auto error = stateDb_.recordUnknownClient(session.clientId, linkText, typeText, options_.getNow())) {
+        options_.writeLog("state: " + *error);
+    }
+}
+
+void ServerCore::retryPendingChanges() {
+    if (hasPendingChanges_) {
+        applyChanges();
+    }
+}
+
+std::vector<std::string> ServerCore::getSessionClientIds() const {
+    std::vector<std::string> clientIds;
+    for (const auto& [clientId, wantedClient] : wantedClients_) {
+        clientIds.push_back(clientId);
+    }
+    return clientIds;
+}
+
+std::uint32_t ServerCore::makeUniqueServerSsrc() {
+    const auto isTaken = [this](std::uint32_t ssrc) {
+        for (const auto& [clientId, wantedClient] : wantedClients_) {
+            if (wantedClient.session.ssrc == ssrc) return true;
+        }
+        for (const auto& [clientId, listenerSsrc] : listenerServerSsrcs_) {
+            if (listenerSsrc == ssrc) return true;
+        }
+        return false;
+    };
+    std::uint32_t serverSsrc = 0;
+    while (serverSsrc == 0 || isTaken(serverSsrc)) {
+        serverSsrc = options_.makeRandomNumber();
+    }
+    return serverSsrc;
+}
+
+void ServerCore::applyChanges() {
+    bool isComplete = true;
+    const auto isOutdated = [this](const std::string& clientId, std::uint64_t generation) {
+        const auto wantedIt = wantedClients_.find(clientId);
+        return wantedIt == wantedClients_.end() || wantedIt->second.generation != generation;
+    };
+    for (auto listenerIt = appliedListenerGenerations_.begin(); listenerIt != appliedListenerGenerations_.end();) {
+        if (isOutdated(listenerIt->first, listenerIt->second)) {
+            audioGraph_.removeListener(listenerIt->first);
+            listenerServerSsrcs_.erase(listenerIt->first);
+            listenerIt = appliedListenerGenerations_.erase(listenerIt);
+        } else {
+            ++listenerIt;
+        }
+    }
+    for (auto sourceIt = appliedSourceGenerations_.begin(); sourceIt != appliedSourceGenerations_.end();) {
+        if (!isOutdated(sourceIt->first, sourceIt->second)) {
+            ++sourceIt;
+            continue;
+        }
+        if (audioGraph_.removeSource(sourceIt->first)) {
+            sourceIt = appliedSourceGenerations_.erase(sourceIt);
+        } else {
+            isComplete = false;
+            ++sourceIt;
+        }
+    }
+    for (const auto& [clientId, wantedClient] : wantedClients_) {
+        const control::Session& session = wantedClient.session;
+        if (!appliedSourceGenerations_.contains(clientId)) {
+            const JitterConfig jitterConfig = resolveClientConfig(settings_, clientId, getLinkText(session.link)).jitter;
+            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId))) {
+                appliedSourceGenerations_[clientId] = wantedClient.generation;
+            } else {
+                isComplete = false;
+            }
+        }
+        if (!appliedListenerGenerations_.contains(clientId)) {
+            const auto failedIt = failedListenerGenerations_.find(clientId);
+            if (failedIt != failedListenerGenerations_.end() && failedIt->second == wantedClient.generation) {
+                continue;
+            }
+            const auto endpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort);
+            if (!endpoint) {
+                options_.writeLog("bad address " + session.peerAddress + ":" + std::to_string(session.rtpPort));
+                failedListenerGenerations_[clientId] = wantedClient.generation;
+                continue;
+            }
+            const std::uint32_t serverSsrc = makeUniqueServerSsrc();
+            if (audioGraph_.addListener(clientId, *endpoint, serverSsrc, settings_.dsp.output)) {
+                appliedListenerGenerations_[clientId] = wantedClient.generation;
+                listenerServerSsrcs_[clientId] = serverSsrc;
+            } else {
+                isComplete = false;
+            }
+        }
+    }
+    const bool isRoutingApplied = audioGraph_.applyRouting(buildRouting(settings_, stateDb_, getSessionClientIds()));
+    hasPendingChanges_ = !isComplete || !isRoutingApplied;
+}

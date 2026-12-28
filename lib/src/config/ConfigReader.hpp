@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // A value from a config block that is applied later, with the line it came from.
@@ -30,6 +31,8 @@ struct FieldAssign {
 FieldAssign assignJitterField(JitterConfig& config, std::string_view name, const hcl::Value& value);
 FieldAssign assignAudioField(AudioConfig& config, std::string_view name, const hcl::Value& value);
 FieldAssign assignDeviceField(DeviceConfig& config, std::string_view name, const hcl::Value& value);
+// Every JitterConfig field as name and text in struct order; lists are comma-separated.
+std::vector<std::pair<std::string, std::string>> getJitterFieldTexts(const JitterConfig& config);
 
 // Reads the attributes of one body strictly: the first problem becomes an error with file and line.
 class ConfigReader {

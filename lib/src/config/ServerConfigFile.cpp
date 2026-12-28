@@ -153,6 +153,14 @@ std::optional<std::string> readClientBlock(const std::string& sourceName, const 
     return std::nullopt;
 }
 
+// 1 to 32 characters of a-z 0-9 _ -, as the protocol allows.
+bool isValidGroupId(const std::string& groupId) {
+    if (groupId.empty() || groupId.size() > 32) return false;
+    return std::all_of(groupId.begin(), groupId.end(), [](char letter) {
+        return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_' || letter == '-';
+    });
+}
+
 std::optional<std::string> readGroupBlock(const std::string& sourceName, const Block& block,
                                           ServerSettings& settings) {
     if (auto error = checkLabelCount(sourceName, block, 1)) return error;
@@ -349,6 +357,7 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     for (const GroupEntry& group : settings.groups) {
         const std::string prefix = "group." + group.id;
         if (group.id.empty()) return fail(prefix, "group id must not be empty");
+        if (!isValidGroupId(group.id)) return fail(prefix, "invalid group id \"" + group.id + "\"");
         for (const std::string& member : group.members) {
             if (settings.findClient(member) == nullptr) {
                 return fail(prefix + ".members", "member \"" + member + "\" of " + formatLabeled("group", group.id) +
