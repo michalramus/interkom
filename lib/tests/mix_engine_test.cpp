@@ -297,6 +297,65 @@ void dspUpdatesApply() {
     CHECK(!engine.updateOutputDsp("X", quietOutput));
 }
 
+// Routing of one listener "L" hearing A and B, with optional per-client state.
+Routing makeListenerRouting(std::map<std::string, GroupState> statesById = {}) {
+    std::vector<RoutingClient> routingClients;
+    for (const char* clientId : {"A", "B", "L"}) {
+        RoutingClient routingClient{clientId, {"all"}, {}};
+        if (auto stateIt = statesById.find(clientId); stateIt != statesById.end()) {
+            routingClient.groupStates["all"] = stateIt->second;
+        }
+        routingClients.push_back(routingClient);
+    }
+    return Routing{routingClients, {}};
+}
+
+// A silent listener's mixer keeps advancing, so routing can change again after it went deaf.
+void silentListenerCanBeRoutedAgain() {
+    RtpDemuxReceiver server{8};
+    CHECK(server.start(kLoopback, 0));
+    MixEngine engine(server, MixEngineConfig{});
+    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, 9);
+    CHECK(listenerEndpoint.has_value());
+    CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}));
+    CHECK(engine.addSource("B", 2, JitterConfig{}, InputDspConfig{}));
+    CHECK(engine.addListener("L", *listenerEndpoint, 100, OutputDspConfig{}));
+    CHECK(engine.applyRouting(makeListenerRouting({{"B", GroupState{.mute = true}}})));
+    for (int tickIndex = 0; tickIndex < 3; ++tickIndex) {
+        engine.tick();
+    }
+    CHECK(engine.applyRouting(makeListenerRouting()));
+    CHECK(engine.applyRouting(makeListenerRouting({{"L", GroupState{.deaf = true}}})));
+    for (int tickIndex = 0; tickIndex < 100; ++tickIndex) {
+        engine.tick();
+    }
+    CHECK(engine.applyRouting(makeListenerRouting()));
+}
+
+// DSP of an unheard source and of a silent listener can still be updated.
+void dspOfSilentPartsCanBeUpdated() {
+    RtpDemuxReceiver server{8};
+    CHECK(server.start(kLoopback, 0));
+    MixEngine engine(server, MixEngineConfig{});
+    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, 9);
+    CHECK(listenerEndpoint.has_value());
+    CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}));
+    CHECK(engine.addListener("L", *listenerEndpoint, 100, OutputDspConfig{}));
+    CHECK(engine.applyRouting(makeListenerRouting({{"L", GroupState{.deaf = true}}})));
+    OutputDspConfig outputConfig;
+    InputDspConfig inputConfig;
+    inputConfig.compressor.enabled = true;
+    for (int round = 0; round < 6; ++round) {
+        for (int tickIndex = 0; tickIndex < 5; ++tickIndex) {
+            engine.tick();
+        }
+        outputConfig.limiter.ceilingDb = -1.0f * static_cast<float>(round + 1);
+        inputConfig.compressor.thresholdDb = -10.0f * static_cast<float>(round + 1);
+        CHECK(engine.updateOutputDsp("L", outputConfig));
+        CHECK(engine.updateDsp("A", inputConfig));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -307,6 +366,8 @@ int main() {
     unknownSsrcIsDropped();
     removeWhileRunning();
     dspUpdatesApply();
+    silentListenerCanBeRoutedAgain();
+    dspOfSilentPartsCanBeUpdated();
     std::cout << "mix_engine: all passed\n";
     return 0;
 }

@@ -177,9 +177,9 @@ void MixEngine::tick() {
     // Pairs with the fence in getStartedTick(): either control sees this tick, or this tick sees control's changes.
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const Snapshot* snapshot = snapshot_.load(std::memory_order_acquire);
-    // Unheard sources are pulled too, so their inboxes never fill with stale audio.
+    // Unheard sources are pulled too, so their inboxes never fill and their DSP updates settle.
     for (Source* source : snapshot->sources) {
-        source->jitter.pull(tickNumber);
+        source->dsp.pull(tickNumber);
     }
     for (Listener* listener : snapshot->listeners) {
         sendMix(*listener, tickNumber);
@@ -188,11 +188,12 @@ void MixEngine::tick() {
 }
 
 void MixEngine::sendMix(Listener& listener, std::uint64_t tickNumber) {
+    // Pulled even when silent, so mixer and DSP updates settle.
+    const std::int32_t* chunk = listener.output.pull(tickNumber);
     if (listener.isSilent.load(std::memory_order_acquire)) {
         listener.timestamp += framesPerChunk_; // time goes on while nothing is sent
         return;
     }
-    const std::int32_t* chunk = listener.output.pull(tickNumber);
     writeRtpHeader(listener.packet.data(), config_.payloadType, listener.sequence, listener.timestamp,
                    listener.serverSsrc);
     for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk_; ++frameIndex) {
