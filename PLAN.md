@@ -1,0 +1,52 @@
+# Plan: interkom v2
+
+## Decisions
+
+- **Layout**: one root CMake, subdirectories:
+  - `lib/`: shared library (rtp, jitter, Mixer/Subtractor, Input, Converters, Clock, ThreadPriority, DSP, HCL, protocol codec, asio networking).
+  - `server/`: `interkom-server`.
+  - `client/`: client core (audio backends coreaudio/pulse/wasapi) + `interkom-client-cli` + `interkom-client-tray` (Qt6).
+  - Platforms: macOS, Linux, Windows.
+- **Kept**: rtp, audio paths, jitter, Mixer, Subtractor. **Rewritten**: Config, ConfigFile, cli, both mains. New mix graph manager configures the existing Mixers.
+- **HCL**: tree-sitter-hcl (FetchContent) + own layer: typed reads, edits keeping comments (replace value, add/remove block), atomic write (tmp + rename).
+- **Networking**: standalone asio. Client core runs on its own thread; Qt gets events via signals.
+- **Protocol** (`docs/protocol/`, English):
+  - TCP, one port. WebSocket later on the same port, sniffed by the first bytes (`GET ` vs `RAPTOR:`).
+  - Frame: `RAPTOR:<ver>:<frame-id>|<NAME>-<class>-<id>-<argc>~arg:val~arg2:val2\n`.
+  - Response: `RAPTOR:<ver>:<frame-id>|<code>~<NAME>-<class>-<id>-<argc>~...\n`, echoes the request frame id; codes modeled on HTTP, 0 = ok.
+  - `| ~ : \n` escaped inside values.
+- **RTP**: one server UDP port, clients told apart by SSRC (uvgRTP socket multiplexing). Client picks a random SSRC at registration. The SSRC is never stored in the DB: an in-memory session object maps client id ↔ current SSRC; packets with an unknown SSRC are dropped. Muted client sends no RTP. Server sends no RTP to a deaf client or one with nothing to hear; the client's jitter buffer treats that as silence, not loss.
+- **Session**:
+  - Client pings every 1 s, forever. "No session" reply or broken TCP → reconnect + re-register.
+  - Server resets a client's RTP on re-registration or after 5 min without ping.
+  - MUTE/UNMUTE, DEAF/UNDEAF both ways; sender retries every 1 s until confirmed.
+- **Server is master of config**:
+  - Config HCL: globals (audio, jitter profiles for ethernet and wifi, DSP), clients with overrides (e.g. force wifi), groups with members.
+  - DB HCL (edited live by the server): per client per group mute, deaf, volume; unknown clients.
+  - Reload on file change or RELOAD command. Invalid config → keep old, log error. Then CONF-CHG to every client; clients removed from config are cleaned from the DB.
+- **Unknown client**: registers, belongs to no group; logged and written to the DB. Protocol event comes later with the admin panel.
+- **Client config HCL**: id (UUID generated on first start), link type (ethernet/wifi), volume, mic gain, server host and port. Volume/gain changed from the tray or by the server (SET-VOLUME, SET-GAIN) are applied and saved.
+- **ALARM**: client plays an attention sound for the given duration; for now a generated varying tone.
+- **Mix**: each listener hears the sum of non-muted members of its groups (weight from DB), minus itself, each source once, unless deaf in that group. Plus active SEND-TO: toggle, `target` user or group, `exclusive` argument picks target only vs target + own groups. Naive per-listener Mixer for now (`docs/mix-tree` optimisation later).
+- **DSP** (int32): per client input: filters, EQ, compressor, limiter. Limiter on every output mix. Parameters from server config, global with per-client override.
+
+## Phases
+
+| # | Phase | Complexity |
+|---|---|---|
+| 1 | Split into `lib/`, `server/`, `client/`; rename binaries; behaviour unchanged, all tests green | normal |
+| 2 | Protocol docs `docs/protocol/`: framing, escaping, name grammar, class/id/response-code tables, all commands, sequence diagrams; user approves before code | normal |
+| 3 | Protocol codec: encode/decode, escaping, name parse, response codes, line splitter with length limit | normal |
+| 4 | HCL: tree-sitter FetchContent, `HclDocument` read/edit/atomic write, comments kept, errors with line | complex |
+| 5 | Config models: server (globals, clients + overrides, groups, DSP, link profiles), client (UUID, saved volume/gain); `validate()`; effective client config | normal |
+| 6 | State DB: mute/deaf/volume per client per group, unknown clients, cleanup, round-trip | normal |
+| 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config | complex |
+| 8 | Mix manager: uvgRTP multi-SSRC spike first; DSP per input, Mixer per listener, output limiter, rebuild on change, no RTP to deaf/silent clients; who-hears-whom matrix tests | complex |
+| 9 | Server A: asio TCP, REGISTER (→ CONF + mute list), PING, BYE, resets, unknown client | complex |
+| 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO, ALARM, SET-VOLUME, SET-GAIN | normal |
+| 11 | Server C: reload (file watch + RELOAD), validate, CONF-CHG, DB cleanup | normal |
+| 12 | Client core + CLI: register, ping forever, reconnect, apply CONF, mute stops RTP, retry, alarm tone, volume/gain saved | complex |
+| 13 | WASAPI audio backend | complex |
+| 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal |
+| 15 | WebSocket on the TCP port | normal |
+| 16 | README and docs | normal |
