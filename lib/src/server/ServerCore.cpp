@@ -191,9 +191,12 @@ void ServerCore::applyChanges() {
             if (failedIt != failedListenerGenerations_.end() && failedIt->second == wantedClient.generation) {
                 continue;
             }
-            const auto endpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort);
+            if (!session.rtpPort) {
+                continue;
+            }
+            const auto endpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, *session.rtpPort);
             if (!endpoint) {
-                options_.writeLog("bad address " + session.peerAddress + ":" + std::to_string(session.rtpPort));
+                options_.writeLog("bad address " + session.peerAddress + ":" + std::to_string(*session.rtpPort));
                 failedListenerGenerations_[clientId] = wantedClient.generation;
                 continue;
             }

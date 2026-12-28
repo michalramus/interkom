@@ -90,11 +90,28 @@ void testParseRejectsInvalidArgs() {
         CHECK(!parsed.request.has_value());
         CHECK(!parsed.errorMessage.empty());
     }
-    for (const char* key : {"type", "clientId", "rtpPort", "ssrc", "link", "appVersion", "instance"}) {
+    for (const char* key : {"type", "clientId", "ssrc", "link", "appVersion", "instance"}) {
         protocol::Frame frame = makeRegisterFrame();
         removeArg(frame, key);
         CHECK(!parseRegisterArgs(frame).request.has_value());
     }
+}
+
+void testParseWithoutRtpPortLearnsPort() {
+    protocol::Frame frame = makeRegisterFrame();
+    removeArg(frame, "rtpPort");
+    RegisterParseResult parsed = parseRegisterArgs(frame);
+    CHECK(parsed.request.has_value());
+    CHECK(!parsed.request->rtpPort.has_value());
+}
+
+void testSessionKeepsFixedRtpPort() {
+    SessionRegistry registry = makeRegistry();
+    RegisterRequest fixedRequest = makeRequest(kUuidAnna, 111);
+    CHECK(registry.registerClient(1, fixedRequest, "10.0.0.5", kStartTime).session->rtpPort == std::optional<std::uint16_t>(40000));
+    RegisterRequest learnedRequest = makeRequest(kUuidBen, 222);
+    learnedRequest.rtpPort.reset();
+    CHECK(!registry.registerClient(2, learnedRequest, "10.0.0.6", kStartTime).session->rtpPort.has_value());
 }
 
 void testParseAcceptsEnums() {
@@ -316,6 +333,8 @@ int main() {
     testParseValidRegister();
     testParseIgnoresUnknownKeys();
     testParseRejectsInvalidArgs();
+    testParseWithoutRtpPortLearnsPort();
+    testSessionKeepsFixedRtpPort();
     testParseAcceptsEnums();
     testRegisterCreatesSession();
     testEverySessionGetsNewNumber();
