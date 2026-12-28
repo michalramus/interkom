@@ -67,7 +67,7 @@ void ServerCore::onSessionStarted(const control::Session& session) {
 
 void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
     wantedClients_.erase(session.clientId);
-    failedClientGenerations_.erase(session.clientId);
+    clearClientBookkeeping(session.clientId);
     sendTosBySender_.erase(session.clientId);
     applyChanges();
 }
@@ -120,6 +120,7 @@ void ServerCore::onSettingsReloaded(const std::vector<control::Session>& becameK
         onSessionEnded(session, control::SessionEndReason::Replaced);
     }
     for (const control::Session& session : becameKnown) {
+        clearClientBookkeeping(session.clientId);
         wantedClients_[session.clientId] = {session, nextGeneration_++};
     }
     std::erase_if(sendTosBySender_, [this](const auto& senderAndSendTo) {
@@ -132,6 +133,21 @@ void ServerCore::onSettingsReloaded(const std::vector<control::Session>& becameK
         return isTargetClientGone || isTargetGroupGone;
     });
     applyChanges();
+}
+
+void ServerCore::clearClientBookkeeping(const std::string& clientId) {
+    failedClientGenerations_.erase(clientId);
+    loggedRejectedGenerations_.erase(clientId);
+    loggedSourceFailureGenerations_.erase(clientId);
+    loggedListenerFailureGenerations_.erase(clientId);
+}
+
+void ServerCore::logAddFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
+                               std::uint64_t generation, const char* what) {
+    const auto loggedIt = loggedGenerations.find(clientId);
+    if (loggedIt != loggedGenerations.end() && loggedIt->second == generation) return;
+    loggedGenerations[clientId] = generation;
+    options_.writeLog("client " + clientId + ": cannot add " + what + " (refused by the audio graph)");
 }
 
 void ServerCore::setSendTo(const RoutingSendTo& sendTo) {
@@ -306,6 +322,7 @@ void ServerCore::applyChanges() {
                 appliedJitterConfigs_[clientId] = jitterConfig;
                 appliedInputDsps_[clientId] = inputDsp;
             } else {
+                logAddFailure(loggedSourceFailureGenerations_, clientId, wantedClient.generation, "source");
                 isComplete = false;
             }
         }
@@ -322,6 +339,7 @@ void ServerCore::applyChanges() {
                     listenerEndpoints_[clientId] = *listenerEndpoint;
                 }
             } else {
+                logAddFailure(loggedListenerFailureGenerations_, clientId, wantedClient.generation, "listener");
                 isComplete = false;
             }
         }

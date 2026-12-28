@@ -361,6 +361,23 @@ void testRejectedSourceIsLoggedOncePerSession() {
     CHECK(fixture.logLines.size() == 2);
 }
 
+void testRefusedSourceIsLoggedOncePerSession() {
+    Fixture fixture;
+    fixture.graph.refusedCallCount = 1000;
+    fixture.core.onSessionStarted(makeSession(kAnna, 1001));
+    for (int tick = 0; tick < 20; ++tick) fixture.core.retryPendingChanges();
+    CHECK(fixture.core.hasPendingChanges());
+    const auto getSourceFailureCount = [&] {
+        return std::ranges::count_if(fixture.logLines, [](const std::string& line) {
+            return line.rfind("client " + kAnna + ": cannot add source (", 0) == 0;
+        });
+    };
+    CHECK(getSourceFailureCount() == 1);
+    fixture.graph.refusedCallCount = 0;
+    fixture.core.retryPendingChanges(); // still retried
+    CHECK(!fixture.core.hasPendingChanges() && fixture.graph.sources.contains(kAnna));
+}
+
 int main() {
     testRegisterAddsSourceAndListener();
     testBadPeerAddressIsLoggedOnce();
@@ -380,6 +397,7 @@ int main() {
     testReplacedSessionLearnsAgain();
     testStaleSourceDoesNotFeedNewListener();
     testRejectedSourceIsLoggedOncePerSession();
+    testRefusedSourceIsLoggedOncePerSession();
     std::cout << "server_core: all tests passed\n";
     return 0;
 }

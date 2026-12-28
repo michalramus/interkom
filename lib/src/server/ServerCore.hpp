@@ -63,6 +63,11 @@ private:
     void applyChanges();
     // True when the graph's source for the client belongs to the given session generation.
     bool isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const;
+    // Logs a refused graph change once per client session generation.
+    void logAddFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
+                       std::uint64_t generation, const char* what);
+    // Forgets what was logged or failed for the client.
+    void clearClientBookkeeping(const std::string& clientId);
     JitterConfig getSessionJitter(const control::Session& session) const;
     // A random server SSRC that no client or other listener uses.
     std::uint32_t makeUniqueServerSsrc();
@@ -80,6 +85,8 @@ private:
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
     std::map<std::string, std::uint64_t> failedClientGenerations_;
     std::map<std::string, std::uint64_t> loggedRejectedGenerations_;
+    std::map<std::string, std::uint64_t> loggedSourceFailureGenerations_;
+    std::map<std::string, std::uint64_t> loggedListenerFailureGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     std::map<std::string, UdpEndpoint> listenerEndpoints_;
     std::map<std::string, RoutingSendTo> sendTosBySender_;
