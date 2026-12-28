@@ -357,7 +357,7 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     for (const GroupEntry& group : settings.groups) {
         const std::string prefix = "group." + group.id;
         if (group.id.empty()) return fail(prefix, "group id must not be empty");
-        if (!isValidGroupId(group.id)) return fail(prefix, "invalid " + formatLabeled("group", group.id));
+        if (!isValidGroupId(group.id)) return fail(prefix, "invalid group id \"" + group.id + "\"");
         for (const std::string& member : group.members) {
             if (settings.findClient(member) == nullptr) {
                 return fail(prefix + ".members", "member \"" + member + "\" of " + formatLabeled("group", group.id) +
