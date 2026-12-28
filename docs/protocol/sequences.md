@@ -1,0 +1,155 @@
+# Sequences
+
+Arrow labels are short forms, not frames: `REGISTER [1]` is a REGISTER request
+with frame id 1, `0 [1]` its response with code 0. Full frames:
+[commands.md](commands.md).
+
+## Registration
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: TCP connect
+    C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion
+    Note over S: new session in memory: clientId, ssrc, RTP address
+    alt known client id
+        S-->>C: 0 [1] rtpPort, known=1, config, groups with mute/deaf/volume, clients
+    else unknown client id
+        Note over S: log, record in DB
+        S-->>C: 0 [1] rtpPort, known=0, config, groups empty, clients
+    else ssrc used by another session
+        S-->>C: 409 [1]
+        C->>S: REGISTER [2] new ssrc
+        S-->>C: 0 [2] ...
+    end
+    C->>S: RTP to server rtpPort, SSRC from REGISTER (only if unmuted somewhere)
+    S->>C: RTP mix to TCP peer IP and client rtpPort (unless deaf or nothing to hear)
+```
+
+## Ping, server restart, no session
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    loop every ping.intervalMs
+        C->>S: PING [n] clientId
+        S-->>C: 0 [n]
+    end
+    Note over S: server restarts, all sessions lost
+    C--xS: TCP broken
+    loop every 1 s until connected
+        C->>S: TCP connect
+    end
+    C->>S: REGISTER [1] new ssrc
+    S-->>C: 0 [1] rtpPort, config
+    Note over C,S: later: session dropped while TCP stays open
+    C->>S: PING [7] clientId
+    S-->>C: 440 [7] no session
+    C->>S: close, TCP connect
+    C->>S: REGISTER [1] new ssrc
+    S-->>C: 0 [1] rtpPort, config
+```
+
+## Mute with retry across a wifi drop
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    Note over C: user mutes group stage
+    C-xS: MUTE [20] group=stage (wifi down)
+    C-xS: MUTE [21] group=stage, after 1 s
+    C-xS: PING, MUTE retries, no response
+    Note over C: no response for 5 s: connection broken
+    Note over S: meanwhile config reloaded, group foh removed
+    C->>S: TCP connect
+    C->>S: REGISTER [1] new ssrc
+    Note over S: replaces old session, closes old connection, RTP reset
+    S-->>C: 0 [1] groups=stage, groups.stage.mute=0
+    Note over C: pending slot mute/stage kept (stage still in groups)
+    C->>S: MUTE [2] group=stage
+    Note over S: DB: stage mute=1, mix updated
+    S-->>C: 0 [2]
+    Note over C: confirmed, slot cleared, stops RTP if muted everywhere
+```
+
+## Config reload and CONF-CHG
+
+```mermaid
+sequenceDiagram
+    participant A as Admin tool
+    participant S as Server
+    participant C1 as Client 1
+    participant C2 as Client 2
+    A->>S: RELOAD [1]
+    Note over S: load and validate config file
+    alt valid
+        Note over S: apply, clean removed clients from DB, rebuild mix
+        S->>C1: CONF-CHG [5] full config
+        S->>C2: CONF-CHG [9] full config
+        S-->>A: 0 [1]
+        C1-->>S: 0 [5]
+        C2-->>S: 0 [9]
+    else invalid
+        Note over S: keep old config, log error
+        S-->>A: 460 [1] error=file:line: message
+    end
+    Note over S: file watcher change: same as RELOAD, without a response
+```
+
+## SEND-TO
+
+```mermaid
+sequenceDiagram
+    participant A as Client Anna
+    participant S as Server
+    participant B as Client Ben
+    Note over A: user holds talk to Ben
+    A->>S: SEND-TO [10] client=Ben, exclusive=1
+    S-->>A: 0 [10]
+    A->>S: RTP
+    S->>B: RTP mix with Anna (Anna's groups do not hear her)
+    Note over A: user releases
+    A->>S: SEND-STOP [11]
+    S-->>A: 0 [11]
+    Note over S: Anna back to normal group mix (by her mute state)
+```
+
+## ALARM
+
+```mermaid
+sequenceDiagram
+    participant A as Client Anna
+    participant S as Server
+    participant B as Client Ben
+    participant C as Client Cleo
+    A->>S: ALARM [15] group=foh, duration=5
+    S->>B: ALARM [7] from=Anna, group=foh, duration=5
+    S->>C: ALARM [3] from=Anna, group=foh, duration=5
+    S-->>A: 0 [15]
+    B-->>S: 0 [7]
+    C-->>S: 0 [3]
+    Note over B,C: play attention sound for 5 s
+    A->>S: ALARM [16] client=Ben, duration=0
+    S->>B: ALARM [8] from=Anna, duration=0
+    S-->>A: 0 [16]
+    B-->>S: 0 [8]
+    Note over B: sound stops
+```
+
+## WebSocket upgrade
+
+```mermaid
+sequenceDiagram
+    participant W as Web client
+    participant S as Server
+    W->>S: TCP connect
+    W->>S: GET /raptor HTTP/1.1, Upgrade: websocket
+    Note over S: first bytes "GET " means HTTP, "RAPTOR:" means raw
+    S-->>W: HTTP/1.1 101 Switching Protocols
+    W->>S: WS text: REGISTER [1] ... (one frame, no LF)
+    S-->>W: WS text: 0 [1] ...
+    Note over W,S: from here identical to raw TCP
+```
