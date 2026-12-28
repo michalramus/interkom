@@ -201,6 +201,16 @@ void ssrcsComeAndGoWhilePacketsFlow() {
     server.stop();
 }
 
+// The socket gets the requested receive buffer, or what the OS allows.
+void receiveBufferIsEnlarged() {
+    RtpDemuxReceiver server(1);
+    CHECK(server.getReceiveBufferBytes() == 0);
+    RtpDemuxConfig config;
+    config.receiveBufferBytes = 1 << 20;
+    CHECK(server.start(kLoopback, 0, config));
+    CHECK(server.getReceiveBufferBytes() >= (1 << 19));
+}
+
 // A datagram over the size limit is dropped as malformed, even when its header is valid.
 void oversizedDatagramIsDropped() {
     RtpDemuxReceiver server(1);
@@ -280,6 +290,7 @@ int main() {
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();
     oversizedDatagramIsDropped();
+    receiveBufferIsEnlarged();
 #ifndef _WIN32
     sendToLeavesFromTheBoundPort();
     dualStackSocketServesIpv4Peers();

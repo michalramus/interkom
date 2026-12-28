@@ -1,5 +1,7 @@
 #include "rtp/RtpDemuxReceiver.hpp"
 
+#include "ThreadPriority.hpp"
+
 #include <cstring>
 #include <iostream>
 
@@ -56,6 +58,19 @@ bool setReceiveTimeout(std::intptr_t socketValue) {
     timeval timeout{0, kReceiveTimeoutMs * 1000};
     return ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
 #endif
+}
+
+// Asks for a receive buffer; the OS may clamp it, so the granted size is read back.
+int setReceiveBuffer(std::intptr_t socketValue, int requestedBytes) {
+    ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&requestedBytes),
+                 sizeof(requestedBytes));
+    int grantedBytes = 0;
+    SocketLength grantedLength = sizeof(grantedBytes);
+    if (::getsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&grantedBytes),
+                     &grantedLength) != 0) {
+        return 0;
+    }
+    return grantedBytes;
 }
 
 // Lets an IPv6 socket talk to IPv4 peers as well.
@@ -116,7 +131,7 @@ RtpDemuxReceiver::RtpDemuxReceiver(std::size_t maxStreams)
 
 RtpDemuxReceiver::~RtpDemuxReceiver() { stop(); }
 
-bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port) {
+bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port, const RtpDemuxConfig& config) {
     if (socket_ != -1 || !initSockets()) {
         return false;
     }
@@ -153,6 +168,12 @@ bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port) {
                      : ntohs(reinterpret_cast<sockaddr_in*>(&boundAddress)->sin_port);
     socket_ = newSocket;
     isIpv6Socket_ = isIpv6;
+    config_ = config;
+    receiveBufferBytes_ = setReceiveBuffer(newSocket, config.receiveBufferBytes);
+    if (receiveBufferBytes_ < config.receiveBufferBytes) {
+        std::cerr << "rtp demux: receive buffer is " << receiveBufferBytes_ << " bytes, wanted "
+                  << config.receiveBufferBytes << "\n";
+    }
     isStopping_ = false;
     receiveThread_ = std::thread([this] { runReceiveLoop(); });
     return true;
@@ -167,6 +188,7 @@ void RtpDemuxReceiver::stop() {
     closeSocket(socket_);
     socket_ = -1;
     localPort_ = 0;
+    receiveBufferBytes_ = 0;
 }
 
 bool RtpDemuxReceiver::registerSsrc(std::uint32_t ssrc, Callback callback) {
@@ -230,7 +252,8 @@ std::optional<UdpEndpoint> RtpDemuxReceiver::resolveEndpoint(const std::string& 
 }
 
 bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet) {
-    if (socket_ == -1) {
+    std::intptr_t socketValue = socket_.load();
+    if (socketValue == -1) {
         return false;
     }
     const auto* destination = reinterpret_cast<const sockaddr*>(endpoint.storage.data());
@@ -246,12 +269,13 @@ bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::
         destination = reinterpret_cast<const sockaddr*>(&mappedDestination);
         destinationLength = sizeof(mappedDestination);
     }
-    auto sentBytes = ::sendto(toHandle(socket_), reinterpret_cast<const char*>(packet.data()),
+    auto sentBytes = ::sendto(toHandle(socketValue), reinterpret_cast<const char*>(packet.data()),
                               static_cast<int>(packet.size()), 0, destination, destinationLength);
     return sentBytes == static_cast<decltype(sentBytes)>(packet.size());
 }
 
 void RtpDemuxReceiver::runReceiveLoop() {
+    raiseThreadPriority(config_.rtPriorityOffset, config_.chunkPeriodNs);
     // One byte over the limit tells a datagram that fills it from one that fits.
     std::array<std::uint8_t, kMaxDatagramBytes + 1> datagram{};
     while (!isStopping_.load(std::memory_order_relaxed)) {

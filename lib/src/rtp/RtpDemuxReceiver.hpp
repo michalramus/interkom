@@ -17,10 +17,14 @@ struct UdpEndpoint {
     std::uint32_t length = 0;
 };
 
-// One UDP port for many RTP senders, told apart by SSRC.
-// Its own thread receives every packet, decodes L16 and calls the callback
-// registered for the packet's SSRC; packets with an unknown SSRC are dropped
-// and counted. The same socket also sends, so replies leave from this port.
+// Receiver settings for RtpDemuxReceiver::start().
+struct RtpDemuxConfig {
+    int receiveBufferBytes = 4 * 1024 * 1024; // the OS may grant less
+    int rtPriorityOffset = 10;
+    std::uint32_t chunkPeriodNs = 2'666'666; // period for the real-time priority on macOS
+};
+
+// One UDP port for many RTP senders, told apart by SSRC, which also sends replies.
 //
 // Threads: one control thread registers and unregisters; the receive thread
 // never allocates, locks or waits. Callbacks run on the receive thread.
@@ -36,8 +40,11 @@ class RtpDemuxReceiver {
     RtpDemuxReceiver& operator=(const RtpDemuxReceiver&) = delete;
 
     // Binds address:port (port 0 picks a free one) and starts receiving.
-    bool start(const std::string& address, std::uint16_t port);
+    bool start(const std::string& address, std::uint16_t port, const RtpDemuxConfig& config = {});
     void stop();
+
+    // The receive buffer the OS granted, 0 before start().
+    int getReceiveBufferBytes() const { return receiveBufferBytes_; }
 
     // The bound port, 0 before start().
     std::uint16_t getLocalPort() const { return localPort_; }
@@ -59,6 +66,7 @@ class RtpDemuxReceiver {
     static std::optional<UdpEndpoint> resolveEndpoint(const std::string& address, std::uint16_t port);
 
     // Sends one datagram from the bound port. False if not started or the send failed.
+    // Any one thread may call it, but not while stop() runs.
     bool sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet);
 
     struct Slot; // public so the source file can define it
@@ -69,7 +77,9 @@ class RtpDemuxReceiver {
 
     std::unique_ptr<Slot[]> slots_;
     std::size_t slotCount_;
-    std::intptr_t socket_ = -1;
+    std::atomic<std::intptr_t> socket_{-1};
+    int receiveBufferBytes_ = 0;
+    RtpDemuxConfig config_;
     std::uint16_t localPort_ = 0;
     bool isIpv6Socket_ = false;
     std::thread receiveThread_;
