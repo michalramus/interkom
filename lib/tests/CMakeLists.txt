@@ -100,3 +100,8 @@ add_executable(server_commands_test server_commands_test.cpp)
 target_link_libraries(server_commands_test PRIVATE interkom_core)
 target_compile_options(server_commands_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_commands COMMAND server_commands_test)
+
+add_executable(config_watcher_test config_watcher_test.cpp)
+target_link_libraries(config_watcher_test PRIVATE interkom_core)
+target_compile_options(config_watcher_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME config_watcher COMMAND config_watcher_test)

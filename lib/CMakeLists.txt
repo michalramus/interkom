@@ -4,6 +4,7 @@ add_library(interkom_core STATIC
     src/config/DspConfigReader.cpp
     src/config/ServerConfigFile.cpp
     src/config/ClientConfigFile.cpp
+    src/config/ConfigWatcher.cpp
     src/state/StateDb.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
