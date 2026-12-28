@@ -65,3 +65,8 @@ add_executable(rtp_demux_test rtp_demux_test.cpp)
 target_link_libraries(rtp_demux_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(rtp_demux_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME rtp_demux COMMAND rtp_demux_test)
+
+add_executable(mix_engine_test mix_engine_test.cpp)
+target_link_libraries(mix_engine_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(mix_engine_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME mix_engine COMMAND mix_engine_test)

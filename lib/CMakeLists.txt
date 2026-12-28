@@ -9,6 +9,7 @@ add_library(interkom_core STATIC
     src/Input.cpp
     src/Mixer.cpp
     src/mix/Routing.cpp
+    src/mix/MixEngine.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
     src/dsp/DspConfig.cpp

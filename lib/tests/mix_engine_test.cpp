@@ -1,0 +1,190 @@
+// MixEngine over loopback UDP: fake clients send RTP, listeners receive their mixes.
+
+#include "check.hpp"
+#include "mix/MixEngine.hpp"
+#include "mix/Routing.hpp"
+#include "rtp/RtpDemuxReceiver.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+const char* const kLoopback = "127.0.0.1";
+constexpr std::uint16_t kFrames = 32;
+constexpr auto kTickPeriod = std::chrono::microseconds(2667);
+
+// An RTP packet with L16 samples in network byte order.
+std::vector<std::uint8_t> buildPacket(std::uint32_t ssrc, std::uint16_t sequence, std::uint32_t timestamp,
+                                      std::int16_t sampleValue) {
+    std::vector<std::uint8_t> packet{0x80, 96};
+    packet.push_back(static_cast<std::uint8_t>(sequence >> 8));
+    packet.push_back(static_cast<std::uint8_t>(sequence));
+    for (std::uint32_t word : {timestamp, ssrc}) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            packet.push_back(static_cast<std::uint8_t>(word >> shift));
+        }
+    }
+    for (std::uint16_t frameIndex = 0; frameIndex < kFrames; ++frameIndex) {
+        auto bits = static_cast<std::uint16_t>(sampleValue);
+        packet.push_back(static_cast<std::uint8_t>(bits >> 8));
+        packet.push_back(static_cast<std::uint8_t>(bits));
+    }
+    return packet;
+}
+
+// Polls until the condition holds or three seconds pass.
+bool waitUntil(const std::function<bool()>& condition) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (condition()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return condition();
+}
+
+std::uint32_t getServerSsrc(std::size_t clientIndex) { return 0x5000 + static_cast<std::uint32_t>(clientIndex); }
+
+// One client: sends a constant tone with its SSRC and records the mix it gets back.
+struct FakeClient {
+    std::string clientId;
+    std::uint32_t ssrc = 0;
+    std::int16_t sampleValue = 0;
+    RtpDemuxReceiver socket{1};
+    std::atomic<int> receivedCount{0};
+    std::atomic<int> lastFirstSample{0};
+    std::atomic<int> lastLastSample{0};
+    std::atomic<std::uint32_t> lastTimestamp{0};
+    std::atomic<int> receivedFrames{0};
+    std::uint16_t sentSequence = 0;
+};
+
+// Three clients, an engine and a mix thread that sends every client's packet and ticks each period.
+class Harness {
+  public:
+    Harness() : server_(16), engine_(server_, MixEngineConfig{}) {
+        CHECK(server_.start(kLoopback, 0));
+        auto serverEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, server_.getLocalPort());
+        CHECK(serverEndpoint.has_value());
+        serverEndpoint_ = *serverEndpoint;
+        const std::array<std::int16_t, 3> sampleValues{1000, 2000, 4000};
+        for (std::size_t clientIndex = 0; clientIndex < sampleValues.size(); ++clientIndex) {
+            auto& client = *clients_.emplace_back(std::make_unique<FakeClient>());
+            client.clientId = std::string(1, static_cast<char>('A' + clientIndex));
+            client.ssrc = 0x1000 + static_cast<std::uint32_t>(clientIndex);
+            client.sampleValue = sampleValues[clientIndex];
+            CHECK(client.socket.start(kLoopback, 0));
+            CHECK(client.socket.registerSsrc(
+                getServerSsrc(clientIndex),
+                [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames) {
+                    client.lastFirstSample.store(samples[0]);
+                    client.lastLastSample.store(samples[frames - 1]);
+                    client.lastTimestamp.store(timestamp);
+                    client.receivedFrames.store(frames);
+                    client.receivedCount.fetch_add(1);
+                }));
+        }
+    }
+
+    ~Harness() { stopMixThread(); }
+
+    FakeClient& getClient(std::size_t clientIndex) { return *clients_[clientIndex]; }
+    MixEngine& getEngine() { return engine_; }
+    RtpDemuxReceiver& getServer() { return server_; }
+    const UdpEndpoint& getServerEndpoint() const { return serverEndpoint_; }
+
+    // Adds every client as source and listener.
+    void addAll() {
+        for (std::size_t clientIndex = 0; clientIndex < clients_.size(); ++clientIndex) {
+            FakeClient& client = *clients_[clientIndex];
+            CHECK(engine_.addSource(client.clientId, client.ssrc, JitterConfig{}, InputDspConfig{}));
+            auto clientEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, client.socket.getLocalPort());
+            CHECK(clientEndpoint.has_value());
+            CHECK(engine_.addListener(client.clientId, *clientEndpoint, getServerSsrc(clientIndex), OutputDspConfig{}));
+        }
+    }
+
+    void startMixThread() {
+        isRunning_.store(true);
+        mixThread_ = std::thread([this] {
+            auto deadline = std::chrono::steady_clock::now();
+            std::uint32_t timestamp = 0;
+            while (isRunning_.load()) {
+                for (auto& client : clients_) {
+                    CHECK(client->socket.sendTo(serverEndpoint_,
+                                                buildPacket(client->ssrc, client->sentSequence++, timestamp,
+                                                            client->sampleValue)));
+                }
+                timestamp += kFrames;
+                engine_.tick();
+                deadline += kTickPeriod;
+                std::this_thread::sleep_until(deadline);
+            }
+        });
+    }
+
+    void stopMixThread() {
+        isRunning_.store(false);
+        if (mixThread_.joinable()) {
+            mixThread_.join();
+        }
+    }
+
+  private:
+    RtpDemuxReceiver server_;
+    MixEngine engine_;
+    UdpEndpoint serverEndpoint_;
+    std::vector<std::unique_ptr<FakeClient>> clients_;
+    std::atomic<bool> isRunning_{false};
+    std::thread mixThread_;
+};
+
+// Everyone in one group, with optional per-client state.
+Routing makeGroupRouting(std::map<std::string, GroupState> statesById = {}) {
+    std::vector<RoutingClient> routingClients;
+    for (const char* clientId : {"A", "B", "C"}) {
+        RoutingClient routingClient{clientId, {"all"}, {}};
+        if (auto stateIt = statesById.find(clientId); stateIt != statesById.end()) {
+            routingClient.groupStates["all"] = stateIt->second;
+        }
+        routingClients.push_back(routingClient);
+    }
+    return Routing{routingClients, {}};
+}
+
+// True once the client's latest mix packet holds the expected constant sample.
+bool hasSteadySample(FakeClient& client, int expectedSample) {
+    return waitUntil([&] {
+        return client.lastFirstSample.load() == expectedSample && client.lastLastSample.load() == expectedSample;
+    });
+}
+
+void eachListenerHearsTheOthersAtUnity() {
+    Harness harness;
+    harness.addAll();
+    CHECK(harness.getEngine().applyRouting(makeGroupRouting()));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
+    CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
+    CHECK(hasSteadySample(harness.getClient(2), 1000 + 2000));
+    CHECK(harness.getClient(0).receivedFrames.load() == kFrames);
+}
+
+} // namespace
+
+int main() {
+    eachListenerHearsTheOthersAtUnity();
+    std::cout << "mix_engine: all passed\n";
+    return 0;
+}
