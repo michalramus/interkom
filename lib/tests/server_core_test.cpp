@@ -122,14 +122,14 @@ void testRegisterAddsSourceAndListener() {
     CHECK(fixture.graph.sources.size() == 1);
     CHECK(fixture.graph.sources.at(kAnna).ssrc == 1001);
     CHECK(fixture.graph.listeners.size() == 1);
-    CHECK(isSameEndpoint(fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 6001));
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 6001));
     CHECK(fixture.graph.listeners.at(kAnna).serverSsrc != 0); // the first random number is 0
     CHECK(fixture.graph.latestRouting.has_value());
     CHECK(!fixture.core.hasPendingChanges());
     CHECK(fixture.core.getSessionClientIds() == std::vector<std::string>{kAnna});
 }
 
-void testBadListenerAddressIsLoggedOnce() {
+void testBadPeerAddressIsLoggedOnce() {
     Fixture fixture;
     control::Session badSession = makeSession(kAnna, 1001);
     badSession.peerAddress = "not an address";
@@ -138,6 +138,7 @@ void testBadListenerAddressIsLoggedOnce() {
     fixture.core.retryPendingChanges();
     CHECK(fixture.logLines.size() == 1);
     CHECK(!fixture.graph.listeners.contains(kAnna) && fixture.graph.listeners.contains(kBen));
+    CHECK(!fixture.graph.sources.contains(kAnna));
 }
 
 void testServerSsrcAvoidsOtherSsrcs() {
@@ -185,7 +186,7 @@ void testReplacedSessionSwapsSsrc() {
     fixture.core.onSessionEnded(oldSession, control::SessionEndReason::Replaced);
     fixture.core.onSessionStarted(makeSession(kAnna, 2002, control::LinkType::Ethernet, 7002));
     CHECK(fixture.graph.sources.at(kAnna).ssrc == 2002);
-    CHECK(isSameEndpoint(fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7002));
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7002));
 }
 
 void testByeAndTimeoutRemove() {
@@ -266,7 +267,7 @@ void testUnknownClientIsLoggedAndRecorded() {
 
 int main() {
     testRegisterAddsSourceAndListener();
-    testBadListenerAddressIsLoggedOnce();
+    testBadPeerAddressIsLoggedOnce();
     testServerSsrcAvoidsOtherSsrcs();
     testJitterProfileFollowsLink();
     testRoutingHoldsOnlySessions();

@@ -66,7 +66,7 @@ void ServerCore::onSessionStarted(const control::Session& session) {
 
 void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
     wantedClients_.erase(session.clientId);
-    failedListenerGenerations_.erase(session.clientId);
+    failedClientGenerations_.erase(session.clientId);
     sendTosBySender_.erase(session.clientId);
     applyChanges();
 }
@@ -178,30 +178,34 @@ void ServerCore::applyChanges() {
     }
     for (const auto& [clientId, wantedClient] : wantedClients_) {
         const control::Session& session = wantedClient.session;
-        if (!appliedSourceGenerations_.contains(clientId)) {
+        const bool hasSource = appliedSourceGenerations_.contains(clientId);
+        const bool hasListener = appliedListenerGenerations_.contains(clientId);
+        const auto failedIt = failedClientGenerations_.find(clientId);
+        if ((hasSource && hasListener) ||
+            (failedIt != failedClientGenerations_.end() && failedIt->second == wantedClient.generation)) {
+            continue;
+        }
+        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort.value_or(0));
+        if (!peerEndpoint) {
+            options_.writeLog("bad address " + session.peerAddress);
+            failedClientGenerations_[clientId] = wantedClient.generation;
+            continue;
+        }
+        if (!hasSource) {
             const JitterConfig jitterConfig = resolveClientConfig(settings_, clientId, getLinkText(session.link)).jitter;
-            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId))) {
+            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId),
+                                      *peerEndpoint)) {
                 appliedSourceGenerations_[clientId] = wantedClient.generation;
             } else {
                 isComplete = false;
             }
         }
-        if (!appliedListenerGenerations_.contains(clientId)) {
-            const auto failedIt = failedListenerGenerations_.find(clientId);
-            if (failedIt != failedListenerGenerations_.end() && failedIt->second == wantedClient.generation) {
-                continue;
-            }
-            if (!session.rtpPort) {
-                continue;
-            }
-            const auto endpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, *session.rtpPort);
-            if (!endpoint) {
-                options_.writeLog("bad address " + session.peerAddress + ":" + std::to_string(*session.rtpPort));
-                failedListenerGenerations_[clientId] = wantedClient.generation;
-                continue;
-            }
+        if (!hasListener) {
+            // A learned port is set once the client's first packet comes in.
+            const std::optional<UdpEndpoint> listenerEndpoint =
+                session.rtpPort ? peerEndpoint : std::optional<UdpEndpoint>{};
             const std::uint32_t serverSsrc = makeUniqueServerSsrc();
-            if (audioGraph_.addListener(clientId, *endpoint, serverSsrc, settings_.dsp.output)) {
+            if (audioGraph_.addListener(clientId, listenerEndpoint, serverSsrc, settings_.dsp.output)) {
                 appliedListenerGenerations_[clientId] = wantedClient.generation;
                 listenerServerSsrcs_[clientId] = serverSsrc;
             } else {

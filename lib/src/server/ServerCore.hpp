@@ -61,7 +61,7 @@ private:
     std::map<std::string, WantedClient> wantedClients_;
     std::map<std::string, std::uint64_t> appliedSourceGenerations_;
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
-    std::map<std::string, std::uint64_t> failedListenerGenerations_;
+    std::map<std::string, std::uint64_t> failedClientGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     std::map<std::string, RoutingSendTo> sendTosBySender_;
     bool hasPendingChanges_ = false;

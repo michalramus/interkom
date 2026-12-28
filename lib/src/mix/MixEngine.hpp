@@ -44,15 +44,22 @@ class MixEngine : public AudioGraph {
     MixEngine& operator=(const MixEngine&) = delete;
 
     // Control thread. False if the client already is a source or the SSRC cannot be registered.
+    // Packets from other IPs than peerAddress's are dropped and counted.
     bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
-                   const InputDspConfig& inputDsp) override;
+                   const InputDspConfig& inputDsp, const UdpEndpoint& peerAddress) override;
     // Control thread. False if the client is no source.
     bool removeSource(const std::string& clientId) override;
 
-    // Control thread. serverSsrc identifies the mix sent to this listener.
-    bool addListener(const std::string& clientId, const UdpEndpoint& endpoint, std::uint32_t serverSsrc,
+    // Control thread. serverSsrc identifies the mix sent to this listener; without endpoint nothing is sent.
+    bool addListener(const std::string& clientId, const std::optional<UdpEndpoint>& endpoint, std::uint32_t serverSsrc,
                      const OutputDspConfig& outputDsp) override;
     bool removeListener(const std::string& clientId) override;
+    // Control thread. Sends the listener's mix to endpoint from the next tick on; false if the client is no listener.
+    bool setListenerEndpoint(const std::string& clientId, const UdpEndpoint& endpoint) override;
+    // Control thread.
+    std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const override;
+    // Control thread. Packets with the source's SSRC from another IP, 0 if unknown.
+    std::uint64_t getRejectedPacketCount(const std::string& clientId) const;
 
     // Control thread. Publishes every listener's mix; silent listeners get no RTP.
     bool applyRouting(const Routing& routing) override;
@@ -88,6 +95,7 @@ class MixEngine : public AudioGraph {
         std::unique_ptr<Source> source;
         std::unique_ptr<Listener> listener;
         std::unique_ptr<Snapshot> snapshot;
+        std::unique_ptr<UdpEndpoint> endpoint;
     };
 
     // Builds every listener's layout from the latest routing; false, nothing published, if a mixer is busy.
