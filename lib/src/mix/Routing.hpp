@@ -31,7 +31,7 @@ struct MixSource {
     bool operator==(const MixSource& other) const = default;
 };
 
-// Mixer weight for a volume percent: 1/128 units, so 100% = 128; 200% saturates at 255.
+// Mixer weight for a volume percent, in 1/128 units; saturates at 255.
 std::uint8_t getWeightFromVolume(int volumePercent);
 
 // Who hears whom, computed once from clients and active SEND-TOs.
