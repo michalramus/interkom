@@ -439,10 +439,30 @@ void testSniffDeadlineClosesStalledHttpConnection() {
     ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
     config.sniffDeadline = 100ms;
     ServerFixture fixture(config);
-    TestClient httpClient(fixture.server.getLocalPort()); // never reads
-    httpClient.sendText("GET / HTTP/1.1\r\n");
-    CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 1; }));
+    TestClient stalledClient(fixture.server.getLocalPort());
+    stalledClient.sendText("GE"); // sniffing never completes
+    CHECK(stalledClient.readUntilClosed().has_value());
     CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 0; }));
+}
+
+bool isIpv6Available() {
+    asio::io_context probeIo;
+    asio::error_code probeError;
+    asio::ip::tcp::acceptor probeAcceptor(probeIo);
+    probeAcceptor.open(asio::ip::tcp::v6(), probeError);
+    if (probeError) return false;
+    probeAcceptor.bind({asio::ip::address_v6::loopback(), 0}, probeError);
+    return !probeError;
+}
+
+void testIpv6BindAcceptsIpv4Clients() {
+    if (!isIpv6Available()) {
+        std::cout << "skipped: no IPv6\n";
+        return;
+    }
+    ServerFixture fixture(ControlServerConfig{"::", 0, 300ms, 20ms});
+    TestClient ipv4Client(fixture.server.getLocalPort());
+    registerClient(ipv4Client, kUuidAnna, 111);
 }
 
 void testRegisterDeadlineClosesSessionlessConnection() {
@@ -505,6 +525,7 @@ void testStopFromTickStopsTicking() {
 int main() {
     testSniffDeadlineClosesSilentConnection();
     testSniffDeadlineClosesStalledHttpConnection();
+    testIpv6BindAcceptsIpv4Clients();
     testRegisterDeadlineClosesSessionlessConnection();
     testMaxConnectionsClosesExtraConnections();
     testSlowReaderIsDropped();

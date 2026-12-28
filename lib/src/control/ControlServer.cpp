@@ -66,6 +66,9 @@ void ControlServer::start(ControlHandler& handler) {
 #ifndef _WIN32
     acceptor_.set_option(asio::ip::tcp::acceptor::reuse_address(true));
 #endif
+    if (endpoint.protocol() == asio::ip::tcp::v6()) {
+        acceptor_.set_option(asio::ip::v6_only(false));
+    }
     acceptor_.bind(endpoint);
     acceptor_.listen();
     acceptNext();
