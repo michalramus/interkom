@@ -59,7 +59,9 @@ void ControlServer::start(ControlHandler& handler) {
     isStopped_ = false;
     asio::ip::tcp::endpoint endpoint(asio::ip::make_address(config_.bindAddress), config_.controlPort);
     acceptor_.open(endpoint.protocol());
+#ifndef _WIN32
     acceptor_.set_option(asio::ip::tcp::acceptor::reuse_address(true));
+#endif
     acceptor_.bind(endpoint);
     acceptor_.listen();
     acceptNext();
