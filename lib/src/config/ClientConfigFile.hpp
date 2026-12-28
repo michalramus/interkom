@@ -16,6 +16,7 @@ struct ClientSettings {
     std::string serverHost = "intercom.local";
     std::uint32_t serverPort = 7000;
     std::uint32_t rtpPort = 0; // local UDP port, 0 = any free
+    bool fixedRtpPort = false; // the server sends to rtpPort instead of learning it from RTP
     std::uint32_t volume = 100; // percent
     std::uint32_t gain = 100;   // percent
     DeviceConfig device;

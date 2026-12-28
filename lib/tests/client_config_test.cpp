@@ -195,6 +195,14 @@ void saveWithoutFileFails() {
     CHECK(file.saveVolume(50).has_value());
 }
 
+void fixedRtpPortNeedsAPort() {
+    CHECK(!loadOk("").getSettings().fixedRtpPort);
+    CHECK(loadOk("client {\n  rtpPort = 6000\n  fixedRtpPort = true\n}\n").getSettings().fixedRtpPort);
+    CHECK(validateText("client {\n  rtpPort = 6000\n  fixedRtpPort = true\n}\n").empty());
+    CHECK(validateText("client {\n  fixedRtpPort = true\n}\n") ==
+          "client.hcl:2: fixedRtpPort needs rtpPort 1..65535");
+}
+
 void exampleFileLoadsAndValidates() {
     const std::string path = std::string(INTERKOM_SOURCE_DIR) + "/config/client.hcl";
     ClientConfigFile::LoadResult result = ClientConfigFile::loadFile(path);
@@ -220,6 +228,7 @@ int main() {
     saveRejectsOutOfRangeValues();
     clientIdIsLowercased();
     saveWithoutFileFails();
+    fixedRtpPortNeedsAPort();
     exampleFileLoadsAndValidates();
     std::cout << "client_config_test ok\n";
 }
