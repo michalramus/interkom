@@ -66,6 +66,9 @@ public:
                                                    const std::string& type, StateTime now);
     std::optional<std::string> removeUnknownClient(const std::string& clientId);
 
+    // Whether the latest write changed the state, even if saving then reported an error.
+    bool hasAppliedLastWrite() const { return hasAppliedLastWrite_; }
+
     // Replaces how the document is saved; for tests.
     using SaveFunction = std::function<std::optional<hcl::HclError>(const hcl::HclDocument&, const std::string&)>;
     void setSaveFunction(SaveFunction saveFunction) { saveFunction_ = std::move(saveFunction); }
@@ -90,6 +93,7 @@ private:
                                              const std::vector<std::string>& memberGroupIds, bool GroupState::*flag,
                                              bool value);
 
+    bool hasAppliedLastWrite_ = false;
     hcl::HclDocument document_;
     std::string path_;
     SaveFunction saveFunction_ = [](const hcl::HclDocument& document, const std::string& path) { return document.saveFile(path); };

@@ -81,10 +81,8 @@ std::uint32_t ServerCommands::requestClientState(const std::string& clientId, co
                                                      ? stateDb_.setMute(clientId, groupId, value, memberGroupIds)
                                                      : stateDb_.setDeaf(clientId, groupId, value, memberGroupIds);
     core_.updateRouting();
-    if (saveError) {
-        writeLog_("state: " + *saveError);
-        return protocol::code::kInternalError;
-    }
+    if (saveError) writeLog_("state: " + *saveError);
+    if (saveError && !stateDb_.hasAppliedLastWrite()) return protocol::code::kInternalError;
     if (const control::Session* session = registry_.findSession(clientId)) placeStateSlot(*session, kind, groupId, value);
     return protocol::code::kOk;
 }
@@ -207,8 +205,8 @@ protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connect
                                                      ? stateDb_.setMute(clientId, std::nullopt, value, appliedGroupIds)
                                                      : stateDb_.setDeaf(clientId, std::nullopt, value, appliedGroupIds);
     core_.updateRouting();
-    if (saveError) {
-        writeLog_("state: " + *saveError);
+    if (saveError) writeLog_("state: " + *saveError);
+    if (saveError && !stateDb_.hasAppliedLastWrite()) {
         return makeStateResponse(request, protocol::code::kInternalError, clientId, kind, "state not saved");
     }
     for (const std::string& groupId : appliedGroupIds) registry_.setHighestFrameId(clientId, kind, groupId, request.frameId);

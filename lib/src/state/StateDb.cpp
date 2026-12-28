@@ -226,6 +226,7 @@ std::vector<std::string> StateDb::getClientIds() const {
 }
 
 std::optional<std::string> StateDb::commit(Snapshot nextSnapshot) {
+    hasAppliedLastWrite_ = false;
     hcl::HclDocument nextDocument = document_;
     std::map<std::string, std::string> nextClientLabels = clientLabels_;
     std::map<std::string, std::string> nextUnknownLabels = unknownLabels_;
@@ -311,12 +312,14 @@ std::optional<std::string> StateDb::commit(Snapshot nextSnapshot) {
     unknownClients_ = std::move(nextSnapshot.unknownClients);
     clientLabels_ = std::move(nextClientLabels);
     unknownLabels_ = std::move(nextUnknownLabels);
+    hasAppliedLastWrite_ = true;
     return toError(saveError);
 }
 
 std::optional<std::string> StateDb::setGroupFlags(const std::string& clientId, const std::optional<std::string>& groupId,
                                                   const std::vector<std::string>& memberGroupIds, bool GroupState::*flag,
                                                   bool value) {
+    hasAppliedLastWrite_ = false;
     if (groupId && std::find(memberGroupIds.begin(), memberGroupIds.end(), *groupId) == memberGroupIds.end()) {
         return "client is not a member of group '" + *groupId + "'";
     }

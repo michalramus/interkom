@@ -95,6 +95,7 @@ struct Fixture {
     FakeLink link;
     control::SteadyTime now = control::SteadyTime{} + 1000s;
     bool isSaveFailing = false;
+    bool isSaveReplacingFile = false;
     std::vector<std::string> logLines;
     std::uint32_t nextRandomNumber = 1;
     control::SessionRegistry registry{300s, [this](const std::string& clientId) { return settings.findClient(clientId) != nullptr; }};
@@ -108,6 +109,7 @@ struct Fixture {
 
     Fixture() {
         stateDb.setSaveFunction([this](const hcl::HclDocument&, const std::string&) -> std::optional<hcl::HclError> {
+            if (isSaveReplacingFile) return hcl::HclError{hcl::HclError::Kind::Io, "sync failed", 0, true};
             if (isSaveFailing) return hcl::HclError{hcl::HclError::Kind::Io, "disk full", 0, false};
             return std::nullopt;
         });
@@ -273,6 +275,30 @@ void testDeafListenerHearsNothing() {
     fixture.send(2, "RAPTOR:1:3|DEAF-2-7-0");
     CHECK(fixture.graph.latestRouting->isSilent(kBen));
     CHECK(fixture.getMixIds(kAnna) == std::vector<std::string>{kBen});
+}
+
+void testReplacedFileSaveCountsAsApplied() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.isSaveReplacingFile = true;
+    const std::string response = fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage");
+    CHECK(response.rfind("RAPTOR:1:3|0~MUTE-2-5-", 0) == 0);
+    CHECK(response.find("groups.stage.mute:1") != std::string::npos);
+    CHECK(!fixture.logLines.empty());
+    // The frame id was stored, so an older command is skipped.
+    fixture.isSaveReplacingFile = false;
+    fixture.send(1, "RAPTOR:1:2|UNMUTE-2-6-1~group:stage");
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+}
+
+void testReplacedFileSaveStillSendsServerState() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.isSaveReplacingFile = true;
+    CHECK(fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true) == 0);
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:1|MUTE-2-5-1~group:stage"});
+    CHECK(!fixture.logLines.empty());
 }
 
 void testServerStateAppliesAndSends() {
@@ -592,6 +618,8 @@ int main() {
     testSaveFailureIs500WithState();
     testMutedSourceLeavesOtherMixes();
     testDeafListenerHearsNothing();
+    testReplacedFileSaveCountsAsApplied();
+    testReplacedFileSaveStillSendsServerState();
     testServerStateAppliesAndSends();
     testServerStateRejectsUnknownTargets();
     testServerStateWithoutSessionOnlyChangesDb();
