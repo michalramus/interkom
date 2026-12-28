@@ -65,6 +65,7 @@ struct FakeClient {
     std::int16_t sampleValue = 0;
     RtpDemuxReceiver socket{1};
     std::atomic<int> receivedCount{0};
+    std::atomic<int> markedCount{0};
     std::atomic<int> lastFirstSample{0};
     std::atomic<int> lastLastSample{0};
     std::atomic<std::uint32_t> lastTimestamp{0};
@@ -90,7 +91,11 @@ class Harness {
             CHECK(client.socket.start(kLoopback, 0));
             CHECK(client.socket.registerSsrc(
                 getServerSsrc(clientIndex),
-                [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames) {
+                [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
+                          bool isTalkspurtStart) {
+                    if (isTalkspurtStart) {
+                        client.markedCount.fetch_add(1);
+                    }
                     client.lastFirstSample.store(samples[0]);
                     client.lastLastSample.store(samples[frames - 1]);
                     client.lastTimestampStep.store(timestamp - client.lastTimestamp.load());
@@ -223,6 +228,25 @@ void silentListenersGetNothing() {
         CHECK(jitterStats->received > 256);
         CHECK(jitterStats->dropped == 0);
     }
+}
+
+// The first packet of every audible stretch has the RTP marker, the others do not.
+void markerFlagsTheFirstPacketAfterSilence() {
+    Harness harness;
+    harness.addAll();
+    MixEngine& engine = harness.getEngine();
+    CHECK(engine.applyRouting(makeGroupRouting()));
+    harness.startMixThread();
+    FakeClient& client = harness.getClient(0);
+    CHECK(waitUntil([&] { return client.receivedCount.load() > 20; }));
+    CHECK(client.markedCount.load() == 1);
+    const GroupState deafState{.deaf = true};
+    CHECK(waitUntil([&] { return engine.applyRouting(makeGroupRouting({{"A", deafState}})); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(waitUntil([&] { return engine.applyRouting(makeGroupRouting()); }));
+    const int receivedWhileDeaf = client.receivedCount.load();
+    CHECK(waitUntil([&] { return client.receivedCount.load() > receivedWhileDeaf + 20; }));
+    CHECK(client.markedCount.load() == 2);
 }
 
 // Packets whose SSRC is no source are counted and dropped.
@@ -363,6 +387,7 @@ int main() {
     mutedSourceIsLeftOut();
     halfVolumeHalvesAmplitude();
     silentListenersGetNothing();
+    markerFlagsTheFirstPacketAfterSilence();
     unknownSsrcIsDropped();
     removeWhileRunning();
     dspUpdatesApply();

@@ -308,6 +308,7 @@ void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet) {
     for (std::size_t frameIndex = 0; frameIndex < frames; ++frameIndex) {
         samples[frameIndex] = static_cast<std::int16_t>(readBigEndian16(&(*payload)[frameIndex * 2]));
     }
+    const bool isTalkspurtStart = (packet[1] & 0x80) != 0;
     std::uint32_t timestamp = readBigEndian32(&packet[4]);
     std::uint32_t ssrc = readBigEndian32(&packet[8]);
 
@@ -316,7 +317,7 @@ void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet) {
     for (std::size_t slotIndex = 0; slotIndex < slotCount_ && !isKnown; ++slotIndex) {
         Slot& slot = slots_[slotIndex];
         if (slot.isActive.load(std::memory_order_seq_cst) && slot.ssrc.load(std::memory_order_relaxed) == ssrc) {
-            slot.callback(timestamp, samples.data(), frames);
+            slot.callback(timestamp, samples.data(), frames, isTalkspurtStart);
             isKnown = true;
         }
     }

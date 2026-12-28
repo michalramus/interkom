@@ -104,7 +104,9 @@ int main(int argc, char** argv) {
     JitterBuffer jitter{config.audio, config.jitter};
     RTPReceiver receiver{{.address = config.bindAddress, .port = *receivePort}, config.audio.sampleRate,
                          [&](std::uint32_t timestamp, const std::int16_t* samples,
-                             std::uint16_t frames) { jitter.add(timestamp, samples, frames); }};
+                             std::uint16_t frames, bool isTalkspurtStart) {
+                             jitter.add(timestamp, samples, frames, isTalkspurtStart);
+                         }};
 
     RTPSender sender{{.address = serverAddress, .port = *sendPort}, config.audio,
                     config.rtPriorityOffset};

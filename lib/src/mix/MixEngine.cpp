@@ -10,11 +10,11 @@ namespace {
 
 constexpr std::size_t kRtpHeaderBytes{12};
 
-// Writes an RTP header: version 2, no padding, extension or CSRCs, no marker.
-void writeRtpHeader(std::uint8_t* packet, std::uint8_t payloadType, std::uint16_t sequence, std::uint32_t timestamp,
-                    std::uint32_t ssrc) {
+// Writes an RTP header: version 2, no padding, extension or CSRCs.
+void writeRtpHeader(std::uint8_t* packet, std::uint8_t payloadType, bool hasMarker, std::uint16_t sequence,
+                    std::uint32_t timestamp, std::uint32_t ssrc) {
     packet[0] = 0x80;
-    packet[1] = static_cast<std::uint8_t>(payloadType & 0x7F);
+    packet[1] = static_cast<std::uint8_t>((payloadType & 0x7F) | (hasMarker ? 0x80 : 0));
     packet[2] = static_cast<std::uint8_t>(sequence >> 8);
     packet[3] = static_cast<std::uint8_t>(sequence);
     for (int byteIndex = 0; byteIndex < 4; ++byteIndex) {
@@ -58,6 +58,7 @@ struct MixEngine::Listener {
     // Mix thread only.
     std::uint16_t sequence = 0;
     std::uint32_t timestamp = 0;
+    bool isTalkspurtStart = true; // the next packet follows silence
     std::array<std::uint8_t, kRtpHeaderBytes + std::size_t{2} * kMaxFrames> packet{};
 };
 
@@ -82,7 +83,9 @@ bool MixEngine::addSource(const std::string& clientId, std::uint32_t ssrc, const
     source->dsp.setConfig(inputDsp); // a fresh chain always has free slots
     JitterBuffer* jitter = &source->jitter;
     if (!receiver_.registerSsrc(ssrc, [jitter](std::uint32_t timestamp, const std::int16_t* samples,
-                                               std::uint16_t frames) { jitter->add(timestamp, samples, frames); })) {
+                                               std::uint16_t frames, bool isTalkspurtStart) {
+            jitter->add(timestamp, samples, frames, isTalkspurtStart);
+        })) {
         return false;
     }
     sourcesById_.emplace(clientId, std::move(source));
@@ -192,10 +195,12 @@ void MixEngine::sendMix(Listener& listener, std::uint64_t tickNumber) {
     const std::int32_t* chunk = listener.output.pull(tickNumber);
     if (listener.isSilent.load(std::memory_order_acquire)) {
         listener.timestamp += framesPerChunk_; // time goes on while nothing is sent
+        listener.isTalkspurtStart = true;
         return;
     }
-    writeRtpHeader(listener.packet.data(), config_.payloadType, listener.sequence, listener.timestamp,
-                   listener.serverSsrc);
+    writeRtpHeader(listener.packet.data(), config_.payloadType, listener.isTalkspurtStart, listener.sequence,
+                   listener.timestamp, listener.serverSsrc);
+    listener.isTalkspurtStart = false;
     for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk_; ++frameIndex) {
         writeL16BigEndian(chunk[frameIndex], &listener.packet[kRtpHeaderBytes + std::size_t{2} * frameIndex]);
     }

@@ -29,7 +29,7 @@ void on_frame(void* arg, uvgrtp::frame::rtp_frame* frame) {
         hook->samples[i] =
             static_cast<std::int16_t>(frame->payload[i * 2] << 8 | frame->payload[i * 2 + 1]);
     }
-    hook->callback(frame->header.timestamp, hook->samples.data(), frames);
+    hook->callback(frame->header.timestamp, hook->samples.data(), frames, frame->header.marker != 0);
     uvgrtp::frame::dealloc_frame(frame);
 }
 

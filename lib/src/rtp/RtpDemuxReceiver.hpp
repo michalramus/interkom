@@ -31,7 +31,9 @@ struct RtpDemuxConfig {
 class RtpDemuxReceiver {
   public:
     // samples are valid only for the duration of the call.
-    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames)>;
+    // isTalkspurtStart is the RTP marker bit: the sender was silent before this packet.
+    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
+                                        bool isTalkspurtStart)>;
 
     // maxStreams bounds how many SSRCs can be registered at once.
     explicit RtpDemuxReceiver(std::size_t maxStreams);

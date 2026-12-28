@@ -74,7 +74,9 @@ struct Client {
         : jitter(config.audio, config.jitter),
           receiver({.address = config.bindAddress, .port = peer.receivePort}, config.audio.sampleRate,
                    [this](std::uint32_t timestamp, const std::int16_t* samples,
-                          std::uint16_t frames) { jitter.add(timestamp, samples, frames); }),
+                          std::uint16_t frames, bool isTalkspurtStart) {
+                       jitter.add(timestamp, samples, frames, isTalkspurtStart);
+                   }),
           sender({.address = peer.address, .port = peer.clientPort}, config.audio,
                  config.rtPriorityOffset),
           minus(&mixer, &jitter) {}

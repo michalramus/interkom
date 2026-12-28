@@ -468,12 +468,13 @@ chains it hears, an output `DspChain` (limiter) and an RTP packetiser.
   Layouts are rebuilt from the latest routing on every add/remove/routing, and
   only changed ones are published. A call that would publish to a mixer with no
   free layout slot returns false and changes nothing: retry after a tick.
-- **tick() (mix thread).** Pulls every source's jitter buffer (heard or not, so
-  no inbox fills with stale audio), then each non-silent listener's chain, and
-  sends one packet per listener. It never allocates, locks or waits.
+- **tick() (mix thread).** Pulls every source's DSP chain and jitter buffer
+  (heard or not, so no inbox fills and DSP updates settle), then every
+  listener's chain, silent or not, and sends one packet per non-silent listener. It never allocates, locks or waits.
 - **Silent listeners.** An empty layout (routing `isSilent`, or none of its
   sources added yet) sends nothing; its RTP timestamp keeps advancing, its
-  sequence does not.
+  sequence does not. The first packet after silence (and the very first) has the
+  RTP marker bit set.
 - **Freeing.** The mix thread walks an immutable snapshot (lists of sources and
   listeners) behind one atomic pointer. A change publishes new layouts and a
   new snapshot, then retires what was removed (and the old snapshot) tagged with
@@ -482,6 +483,6 @@ chains it hears, an output `DspChain` (limiter) and an RTP packetiser.
   the change, so a retired item is freed, on the control thread, once that tick
   has finished. `removeSource` unregisters the SSRC before retiring, so the
   receive thread no longer touches the jitter buffer.
-- **Packets.** RTP version 2, no padding/extension/CSRC, marker 0, payload type
+- **Packets.** RTP version 2, no padding/extension/CSRC, marker 1 on the first packet after silence, payload type
   `MixEngineConfig::payloadType` (96), sequence from 0, timestamp in samples,
   SSRC = the listener's `serverSsrc`, payload `framesPerChunk` L16 big-endian.

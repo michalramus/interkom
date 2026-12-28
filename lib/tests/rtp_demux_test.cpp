@@ -61,11 +61,14 @@ struct StreamRecord {
     std::atomic<int> firstSample{0};
     std::atomic<int> lastFrames{0};
     std::atomic<bool> isRetired{false};
+    std::atomic<bool> lastIsTalkspurtStart{false};
 };
 
 RtpDemuxReceiver::Callback makeRecorder(StreamRecord& record) {
-    return [&record](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames) {
+    return [&record](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
+                     bool isTalkspurtStart) {
         CHECK(!record.isRetired.load());
+        record.lastIsTalkspurtStart.store(isTalkspurtStart);
         record.lastTimestamp.store(timestamp);
         record.firstSample.store(frames > 0 ? samples[0] : 0);
         record.lastFrames.store(frames);
@@ -116,6 +119,24 @@ void sendersWithDistinctSsrcsShareOnePort() {
         CHECK(records[senderIndex]->lastFrames == 32);
         CHECK(records[senderIndex]->lastTimestamp == 4 * 32u);
     }
+}
+
+// The RTP marker bit reaches the callback.
+void markerBitIsPassedOn() {
+    RtpDemuxReceiver server(2);
+    CHECK(server.start(kLoopback, 0));
+    StreamRecord record;
+    CHECK(server.registerSsrc(88, makeRecorder(record)));
+    RtpDemuxReceiver sender(1);
+    CHECK(sender.start(kLoopback, 0));
+    std::vector<std::uint8_t> markedPacket = buildPacket(88, 0, 0, {5});
+    markedPacket[1] |= 0x80;
+    CHECK(sender.sendTo(getEndpointOf(server), markedPacket));
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    CHECK(record.lastIsTalkspurtStart.load());
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(88, 1, 1, {5})));
+    CHECK(waitUntil([&] { return record.packetCount == 2; }));
+    CHECK(!record.lastIsTalkspurtStart.load());
 }
 
 void malformedPacketsAreDroppedAndCounted() {
@@ -286,6 +307,7 @@ void dualStackSocketServesIpv4Peers() {
 
 int main() {
     sendersWithDistinctSsrcsShareOnePort();
+    markerBitIsPassedOn();
     malformedPacketsAreDroppedAndCounted();
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();
