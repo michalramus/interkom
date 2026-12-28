@@ -28,6 +28,7 @@ add_library(interkom_core STATIC
     src/control/SessionRegistry.cpp
     src/control/ControlServer.cpp
     src/control/ServerProtocol.cpp
+    src/server/ServerCore.cpp
     src/hcl/HclDocument.cpp
     src/hcl/HclValue.cpp
 )

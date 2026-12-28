@@ -89,6 +89,18 @@ FieldAssign assignJitterField(JitterConfig& config, std::string_view name, const
     return assignUintField(kJitterFields, config, name, value);
 }
 
+std::vector<std::pair<std::string, std::string>> getJitterFieldTexts(const JitterConfig& config) {
+    std::string levelsText;
+    for (std::uint32_t level : config.depthLevelsChunks) {
+        levelsText += (levelsText.empty() ? "" : ",") + std::to_string(level);
+    }
+    std::vector<std::pair<std::string, std::string>> fieldTexts{{"depthLevelsChunks", levelsText}};
+    for (const Field<JitterConfig>& field : kJitterFields) {
+        fieldTexts.emplace_back(field.name, std::to_string(config.*field.member));
+    }
+    return fieldTexts;
+}
+
 FieldAssign assignAudioField(AudioConfig& config, std::string_view name, const hcl::Value& value) {
     return assignUintField(kAudioFields, config, name, value);
 }

@@ -1,0 +1,58 @@
+#pragma once
+
+#include "config/ServerConfigFile.hpp"
+#include "control/ServerProtocol.hpp"
+#include "control/SessionRegistry.hpp"
+#include "mix/AudioGraph.hpp"
+#include "state/StateDb.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+// What ServerCore needs from the outside world; empty functions get the real ones.
+struct ServerCoreOptions {
+    std::function<std::uint32_t()> makeRandomNumber; // server SSRCs
+    std::function<StateTime()> getNow;               // unknown client timestamps
+    std::function<void(const std::string& line)> writeLog;
+};
+
+// Turns session changes into mix graph changes, REGISTER answers and state DB records.
+// Control thread only. Known clients get a source and a listener; unknown ones are only recorded.
+class ServerCore : public control::ServerHooks {
+public:
+    ServerCore(const ServerSettings& settings, StateDb& stateDb, AudioGraph& audioGraph, ServerCoreOptions options = {});
+
+    void onSessionStarted(const control::Session& session) override;
+    void onSessionEnded(const control::Session& session, control::SessionEndReason reason) override;
+    control::FrameArgs buildRegisterResponseArgs(const control::Session& session) override;
+    void onUnknownClient(const control::Session& session) override;
+
+    // Applies graph changes that could not be applied yet; call on every control tick.
+    void retryPendingChanges();
+    bool hasPendingChanges() const { return hasPendingChanges_; }
+    // Known clients with an active session, sorted.
+    std::vector<std::string> getSessionClientIds() const;
+
+private:
+    // A session as the mix graph should have it; a new generation means a fresh source and listener.
+    struct WantedClient {
+        control::Session session;
+        std::uint64_t generation = 0;
+    };
+
+    // Moves the graph towards the wanted clients; refused changes stay pending.
+    void applyChanges();
+
+    const ServerSettings& settings_;
+    StateDb& stateDb_;
+    AudioGraph& audioGraph_;
+    ServerCoreOptions options_;
+    std::uint64_t nextGeneration_ = 1;
+    std::map<std::string, WantedClient> wantedClients_;
+    std::map<std::string, std::uint64_t> appliedSourceGenerations_;
+    std::map<std::string, std::uint64_t> appliedListenerGenerations_;
+    bool hasPendingChanges_ = false;
+};
