@@ -55,3 +55,8 @@ add_executable(dsp_test dsp_test.cpp)
 target_link_libraries(dsp_test PRIVATE interkom_core)
 target_compile_options(dsp_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME dsp COMMAND dsp_test)
+
+add_executable(routing_test routing_test.cpp)
+target_link_libraries(routing_test PRIVATE interkom_core)
+target_compile_options(routing_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME routing COMMAND routing_test)

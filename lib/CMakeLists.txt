@@ -8,6 +8,7 @@ add_library(interkom_core STATIC
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp
+    src/mix/Routing.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
     src/dsp/DspConfig.cpp
