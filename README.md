@@ -28,10 +28,14 @@ interkom-client-cli --check-config <file>
 The server is driven by the session protocol ([docs/protocol](docs/protocol/README.md)).
 It listens for TCP on `server.bindAddress`:`server.controlPort` and for RTP on one UDP
 port, `server.rtpPort`, telling clients apart by SSRC. A client opens a session with
-REGISTER, giving its `rtpPort`, `ssrc` and `link`; the server then mixes the audio it
-gets with that SSRC and sends the client its mix at the TCP peer IP and `rtpPort`, with
-a random server SSRC; a client behind a NAT that translates ports receives nothing (known
-limitation). The REGISTER response carries the client's effective config. The
+REGISTER, giving its `ssrc` and `link`; the server then mixes the audio it gets with that
+SSRC and sends the client its mix, with a random server SSRC, to where the client's RTP
+comes from (symmetric RTP, followed live when a NAT changes the port). Until the client's
+first RTP packet, audio or an empty keepalive, it gets nothing. A REGISTER with `rtpPort`
+(client.hcl `fixedRtpPort = true`) fixes the mix to the TCP peer IP and that port instead.
+RTP with a client's SSRC from any IP other than its TCP connection's is dropped and
+counted (`rejected-source` in the stats line, next to `to <ip:port>`, where the mix goes,
+or `none`). The REGISTER response carries the client's effective config. The
 session ends with BYE, with a new REGISTER of the same client id (the old SSRC is
 dropped), or after `server.sessionTimeoutS` without PING; a TCP close alone keeps it.
 Who hears whom comes from the `server.hcl` groups and the mute, deaf and volume in
@@ -41,7 +45,12 @@ logged and recorded in `state.hcl`, but is neither mixed nor sent anything.
 `interkom-client-cli` does not speak the protocol yet: it sends its mic to
 `<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
 receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
-Until it registers itself, register it by hand with `nc`.
+Until it registers itself, register it by hand with `nc`. It still sends its mic from one
+socket and listens on another, so a learned port would point at its mic socket: register
+it with `rtpPort` (fixed port, as below) until phase 12. A learned-port REGISTER leaves
+out `rtpPort` and has argc 6:
+`RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:<idA>~ssrc:1001~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef`;
+the stats line shows `to none` until the client's first RTP packet, then its source.
 
 Two clients on loopback, ids as in `config/server.hcl` (`<idA>` Anna, `<idB>` Ben), each
 `client.hcl` with `rtpPort` 6001 and 6002. On macOS the AirPlay receiver holds port 7000:

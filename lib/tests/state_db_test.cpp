@@ -366,6 +366,15 @@ void testReplacedFileAdoptsSnapshot() {
     CHECK(reloaded.getGroupState(kUuidAnna, "stage").mute);
 }
 
+void testRejectedVolumeResetsAppliedFlag() {
+    TempFile file;
+    StateDb db = loadOk(file.str());
+    CHECK(db.setVolume(kUuidAnna, "stage", 50) == std::nullopt);
+    CHECK(db.hasAppliedLastWrite());
+    CHECK(db.setVolume(kUuidAnna, "stage", 300).has_value());
+    CHECK(!db.hasAppliedLastWrite());
+}
+
 int main() {
     testMissingFileIsEmpty();
     testLoadFullExample();
@@ -387,6 +396,7 @@ int main() {
     testEmptyClientBlockIsDropped();
     testPathThroughFileIsMissing();
     testReplacedFileAdoptsSnapshot();
+    testRejectedVolumeResetsAppliedFlag();
 #ifndef _WIN32
     testUnreadableDirectoryIsError();
 #endif

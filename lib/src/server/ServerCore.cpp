@@ -66,7 +66,7 @@ void ServerCore::onSessionStarted(const control::Session& session) {
 
 void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
     wantedClients_.erase(session.clientId);
-    failedListenerGenerations_.erase(session.clientId);
+    failedClientGenerations_.erase(session.clientId);
     sendTosBySender_.erase(session.clientId);
     applyChanges();
 }
@@ -124,6 +124,53 @@ void ServerCore::retryPendingChanges() {
     }
 }
 
+void ServerCore::updateListenerEndpoints() {
+    for (const auto& [clientId, wantedClient] : wantedClients_) {
+        const control::Session& session = wantedClient.session;
+        if (!appliedListenerGenerations_.contains(clientId) || !isAppliedSourceCurrent(clientId, wantedClient.generation)) {
+            continue;
+        }
+        const auto loggedIt = loggedRejectedGenerations_.find(clientId);
+        const bool isRejectedLogged = loggedIt != loggedRejectedGenerations_.end() && loggedIt->second == wantedClient.generation;
+        if (!isRejectedLogged) {
+            if (const auto rejectedEndpoint = audioGraph_.getRejectedSourceEndpoint(clientId)) {
+                loggedRejectedGenerations_[clientId] = wantedClient.generation;
+                options_.writeLog("client " + clientId + ": RTP from " + RtpDemuxReceiver::formatEndpoint(*rejectedEndpoint) +
+                                  " rejected, expected " + session.peerAddress);
+            }
+        }
+        if (session.rtpPort) {
+            continue;
+        }
+        const std::optional<UdpEndpoint> sourceEndpoint = audioGraph_.getSourceEndpoint(clientId);
+        if (!sourceEndpoint) {
+            continue;
+        }
+        const auto knownIt = listenerEndpoints_.find(clientId);
+        if (knownIt != listenerEndpoints_.end() && RtpDemuxReceiver::isSameEndpoint(knownIt->second, *sourceEndpoint)) {
+            continue;
+        }
+        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, 0);
+        if (!peerEndpoint || !RtpDemuxReceiver::isSameAddress(*peerEndpoint, *sourceEndpoint)) {
+            continue;
+        }
+        if (audioGraph_.setListenerEndpoint(clientId, *sourceEndpoint)) {
+            listenerEndpoints_[clientId] = *sourceEndpoint;
+            options_.writeLog("client " + clientId + " rtp from " + RtpDemuxReceiver::formatEndpoint(*sourceEndpoint));
+        }
+    }
+}
+
+bool ServerCore::isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const {
+    const auto sourceIt = appliedSourceGenerations_.find(clientId);
+    return sourceIt != appliedSourceGenerations_.end() && sourceIt->second == generation;
+}
+
+std::optional<UdpEndpoint> ServerCore::getListenerEndpoint(const std::string& clientId) const {
+    const auto endpointIt = listenerEndpoints_.find(clientId);
+    return endpointIt == listenerEndpoints_.end() ? std::nullopt : std::optional<UdpEndpoint>(endpointIt->second);
+}
+
 std::vector<std::string> ServerCore::getSessionClientIds() const {
     std::vector<std::string> clientIds;
     for (const auto& [clientId, wantedClient] : wantedClients_) {
@@ -159,6 +206,7 @@ void ServerCore::applyChanges() {
         if (isOutdated(listenerIt->first, listenerIt->second)) {
             audioGraph_.removeListener(listenerIt->first);
             listenerServerSsrcs_.erase(listenerIt->first);
+            listenerEndpoints_.erase(listenerIt->first);
             listenerIt = appliedListenerGenerations_.erase(listenerIt);
         } else {
             ++listenerIt;
@@ -178,29 +226,39 @@ void ServerCore::applyChanges() {
     }
     for (const auto& [clientId, wantedClient] : wantedClients_) {
         const control::Session& session = wantedClient.session;
-        if (!appliedSourceGenerations_.contains(clientId)) {
+        const bool hasSource = isAppliedSourceCurrent(clientId, wantedClient.generation);
+        const bool hasListener = appliedListenerGenerations_.contains(clientId);
+        const auto failedIt = failedClientGenerations_.find(clientId);
+        if ((hasSource && hasListener) ||
+            (failedIt != failedClientGenerations_.end() && failedIt->second == wantedClient.generation)) {
+            continue;
+        }
+        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort.value_or(0));
+        if (!peerEndpoint) {
+            options_.writeLog("bad address " + session.peerAddress);
+            failedClientGenerations_[clientId] = wantedClient.generation;
+            continue;
+        }
+        if (!hasSource) {
             const JitterConfig jitterConfig = resolveClientConfig(settings_, clientId, getLinkText(session.link)).jitter;
-            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId))) {
+            if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, resolveClientDsp(settings_, clientId),
+                                      *peerEndpoint)) {
                 appliedSourceGenerations_[clientId] = wantedClient.generation;
             } else {
                 isComplete = false;
             }
         }
-        if (!appliedListenerGenerations_.contains(clientId)) {
-            const auto failedIt = failedListenerGenerations_.find(clientId);
-            if (failedIt != failedListenerGenerations_.end() && failedIt->second == wantedClient.generation) {
-                continue;
-            }
-            const auto endpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort);
-            if (!endpoint) {
-                options_.writeLog("bad address " + session.peerAddress + ":" + std::to_string(session.rtpPort));
-                failedListenerGenerations_[clientId] = wantedClient.generation;
-                continue;
-            }
+        if (!hasListener) {
+            // A learned port is set once the client's first packet comes in.
+            const std::optional<UdpEndpoint> listenerEndpoint =
+                session.rtpPort ? peerEndpoint : std::optional<UdpEndpoint>{};
             const std::uint32_t serverSsrc = makeUniqueServerSsrc();
-            if (audioGraph_.addListener(clientId, *endpoint, serverSsrc, settings_.dsp.output)) {
+            if (audioGraph_.addListener(clientId, listenerEndpoint, serverSsrc, settings_.dsp.output)) {
                 appliedListenerGenerations_[clientId] = wantedClient.generation;
                 listenerServerSsrcs_[clientId] = serverSsrc;
+                if (listenerEndpoint) {
+                    listenerEndpoints_[clientId] = *listenerEndpoint;
+                }
             } else {
                 isComplete = false;
             }

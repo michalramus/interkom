@@ -6,6 +6,7 @@
 #include "rtp/RtpDemuxReceiver.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 // The mix graph as the control side changes it; MixEngine is the real one.
@@ -13,11 +14,18 @@
 class AudioGraph {
   public:
     virtual ~AudioGraph() = default;
+    // Only packets from peerAddress's IP are taken; its port is ignored.
     virtual bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
-                           const InputDspConfig& inputDsp) = 0;
+                           const InputDspConfig& inputDsp, const UdpEndpoint& peerAddress) = 0;
     virtual bool removeSource(const std::string& clientId) = 0;
-    virtual bool addListener(const std::string& clientId, const UdpEndpoint& endpoint, std::uint32_t serverSsrc,
-                             const OutputDspConfig& outputDsp) = 0;
+    // A listener without endpoint gets nothing until setListenerEndpoint().
+    virtual bool addListener(const std::string& clientId, const std::optional<UdpEndpoint>& endpoint,
+                             std::uint32_t serverSsrc, const OutputDspConfig& outputDsp) = 0;
     virtual bool removeListener(const std::string& clientId) = 0;
+    virtual bool setListenerEndpoint(const std::string& clientId, const UdpEndpoint& endpoint) = 0;
     virtual bool applyRouting(const Routing& routing) = 0;
+    // Where the source's latest accepted packet came from; empty before the first one.
+    virtual std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const = 0;
+    // Where the source's latest packet from another IP came from; empty if there was none.
+    virtual std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const = 0;
 };

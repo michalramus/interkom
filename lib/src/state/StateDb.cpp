@@ -346,6 +346,7 @@ std::optional<std::string> StateDb::setDeaf(const std::string& clientId, const s
 }
 
 std::optional<std::string> StateDb::setVolume(const std::string& clientId, const std::string& groupId, int volumePercent) {
+    hasAppliedLastWrite_ = false;
     if (volumePercent < 0 || volumePercent > kMaxVolumePercent) {
         return "volume must be 0 to 200";
     }
@@ -356,6 +357,7 @@ std::optional<std::string> StateDb::setVolume(const std::string& clientId, const
 
 std::optional<std::string> StateDb::recordUnknownClient(const std::string& clientId, const std::string& link,
                                                         const std::string& type, StateTime now) {
+    hasAppliedLastWrite_ = false;
     Snapshot nextSnapshot = getSnapshot();
     UnknownClientState& state = nextSnapshot.unknownClients[toLowerAscii(clientId)];
     const std::string nowText = formatIsoUtc(now);
@@ -369,12 +371,14 @@ std::optional<std::string> StateDb::recordUnknownClient(const std::string& clien
 }
 
 std::optional<std::string> StateDb::removeUnknownClient(const std::string& clientId) {
+    hasAppliedLastWrite_ = false;
     Snapshot nextSnapshot = getSnapshot();
     nextSnapshot.unknownClients.erase(toLowerAscii(clientId));
     return commit(std::move(nextSnapshot));
 }
 
 std::optional<std::string> StateDb::cleanUp(const ServerSettings& settings) {
+    hasAppliedLastWrite_ = false;
     Snapshot nextSnapshot = getSnapshot();
     for (auto clientEntry = nextSnapshot.clients.begin(); clientEntry != nextSnapshot.clients.end();) {
         if (settings.findClient(clientEntry->first) == nullptr) {

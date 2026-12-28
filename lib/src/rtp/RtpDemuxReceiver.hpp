@@ -30,10 +30,11 @@ struct RtpDemuxConfig {
 // never allocates, locks or waits. Callbacks run on the receive thread.
 class RtpDemuxReceiver {
   public:
-    // samples are valid only for the duration of the call.
+    // samples and sourceEndpoint are valid only for the duration of the call.
     // isTalkspurtStart is the RTP marker bit: the sender was silent before this packet.
+    // frames is 0 for a keepalive, a packet without payload.
     using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                                        bool isTalkspurtStart)>;
+                                        bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint)>;
 
     // maxStreams bounds how many SSRCs can be registered at once.
     explicit RtpDemuxReceiver(std::size_t maxStreams);
@@ -69,6 +70,13 @@ class RtpDemuxReceiver {
 
     // A numeric address and port as a destination for sendTo(); IPv4 works on an IPv6 socket too.
     static std::optional<UdpEndpoint> resolveEndpoint(const std::string& address, std::uint16_t port);
+    // Whether both have the same IP, ports ignored; an IPv4-mapped IPv6 address equals its IPv4 address.
+    static bool isSameAddress(const UdpEndpoint& left, const UdpEndpoint& right);
+    // Same IP and port.
+    static bool isSameEndpoint(const UdpEndpoint& left, const UdpEndpoint& right);
+    static std::uint16_t getPort(const UdpEndpoint& endpoint);
+    // "ip:port", "[ip6]:port" for IPv6.
+    static std::string formatEndpoint(const UdpEndpoint& endpoint);
 
     // Sends one datagram from the bound port without waiting. False if not started, the send failed
     // or the send buffer was full (counted).
@@ -79,7 +87,7 @@ class RtpDemuxReceiver {
 
   private:
     void runReceiveLoop();
-    void dispatchPacket(std::span<const std::uint8_t> packet);
+    void dispatchPacket(std::span<const std::uint8_t> packet, const UdpEndpoint& sourceEndpoint);
 
     std::unique_ptr<Slot[]> slots_;
     std::size_t slotCount_;

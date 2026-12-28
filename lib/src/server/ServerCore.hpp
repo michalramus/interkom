@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,11 @@ public:
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
     bool hasPendingChanges() const { return hasPendingChanges_; }
+    // Points each learned-port listener at where its client's RTP comes from and logs rejected sources once per
+    // session; call on every control tick.
+    void updateListenerEndpoints();
+    // Where the client's mix goes, empty while the port is not learned yet.
+    std::optional<UdpEndpoint> getListenerEndpoint(const std::string& clientId) const;
     // Known clients with an active session, sorted.
     std::vector<std::string> getSessionClientIds() const;
 
@@ -50,6 +56,8 @@ private:
 
     // Moves the graph towards the wanted clients; refused changes stay pending.
     void applyChanges();
+    // True when the graph's source for the client belongs to the given session generation.
+    bool isAppliedSourceCurrent(const std::string& clientId, std::uint64_t generation) const;
     // A random server SSRC that no client or other listener uses.
     std::uint32_t makeUniqueServerSsrc();
 
@@ -61,8 +69,10 @@ private:
     std::map<std::string, WantedClient> wantedClients_;
     std::map<std::string, std::uint64_t> appliedSourceGenerations_;
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
-    std::map<std::string, std::uint64_t> failedListenerGenerations_;
+    std::map<std::string, std::uint64_t> failedClientGenerations_;
+    std::map<std::string, std::uint64_t> loggedRejectedGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
+    std::map<std::string, UdpEndpoint> listenerEndpoints_;
     std::map<std::string, RoutingSendTo> sendTosBySender_;
     bool hasPendingChanges_ = false;
 };

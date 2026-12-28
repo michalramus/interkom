@@ -47,7 +47,7 @@ again to re-register.
 |---|---|---|---|
 | `type` | enum `desktop` `hardware` `web` | yes | client kind |
 | `clientId` | uuid | yes | generated on the client's first start and saved in its config |
-| `rtpPort` | uint 1..65535 | yes | client UDP port the server sends RTP to (at the TCP peer IP) |
+| `rtpPort` | uint 1..65535 | no | fixed client UDP port the server sends the mix to, at the TCP peer IP; without it the server learns address and port from the client's RTP (see [RTP rules](README.md#where-the-server-sends-a-clients-mix)) |
 | `ssrc` | uint | yes | random 32-bit RTP SSRC, picked anew for every REGISTER |
 | `link` | enum `ethernet` `wifi` | yes | selects the jitter link profile (a client override may force another) |
 | `appVersion` | text | yes | client application version |
@@ -77,8 +77,20 @@ The server keeps the `instance` per client id in memory. A REGISTER with a
 different `instance` than the stored one (client restarted) clears the client's
 stored mute/deaf frame ids (see [Frame ids](README.md#frame-ids)).
 
+A client sends `rtpPort` only with client.hcl `fixedRtpPort = true`. Without
+it the server sends that client nothing until the client's first RTP packet
+(audio or [keepalive](README.md#keepalive)) arrives.
+
+Learned port (default), then the same client with a fixed port:
+
 ```
+RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
 RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
+```
+
+Both get the same answer:
+
+```
 RAPTOR:1:1|0~REGISTER-1-1-35~serverRtpPort:5004~versions:1~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage,foh~groups.stage.name:Stage\c left\pright~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~groups.foh.name:FOH~groups.foh.mute:1~groups.foh.deaf:0~groups.foh.volume:80~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01,7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben~clients.7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f.name:Cleo
 ```
 

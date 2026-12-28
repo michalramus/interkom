@@ -2,6 +2,7 @@
 
 #include "ThreadPriority.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <chrono>
@@ -149,6 +150,31 @@ std::optional<std::span<const std::uint8_t>> getPayload(std::span<const std::uin
     return packet.subspan(payloadStart, payloadEnd - payloadStart);
 }
 
+// An endpoint from a received address; an IPv4-mapped IPv6 address becomes plain IPv4.
+UdpEndpoint makeNormalizedEndpoint(const sockaddr_storage& address, SocketLength addressLength) {
+    UdpEndpoint endpoint;
+    const auto* ipv6Address = reinterpret_cast<const sockaddr_in6*>(&address);
+    if (address.ss_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&ipv6Address->sin6_addr)) {
+        sockaddr_in ipv4Address{};
+        ipv4Address.sin_family = AF_INET;
+        ipv4Address.sin_port = ipv6Address->sin6_port;
+        std::memcpy(&ipv4Address.sin_addr, &ipv6Address->sin6_addr.s6_addr[12], 4);
+        std::memcpy(endpoint.storage.data(), &ipv4Address, sizeof(ipv4Address));
+        endpoint.length = sizeof(ipv4Address);
+        return endpoint;
+    }
+    const auto copiedLength = std::min<std::size_t>(static_cast<std::size_t>(addressLength), endpoint.storage.size());
+    std::memcpy(endpoint.storage.data(), &address, copiedLength);
+    endpoint.length = static_cast<std::uint32_t>(copiedLength);
+    return endpoint;
+}
+
+UdpEndpoint getNormalizedEndpoint(const UdpEndpoint& endpoint) {
+    sockaddr_storage address{};
+    std::memcpy(&address, endpoint.storage.data(), std::min(endpoint.storage.size(), sizeof(address)));
+    return makeNormalizedEndpoint(address, static_cast<SocketLength>(endpoint.length));
+}
+
 } // namespace
 
 // One registered SSRC. Only the control thread writes ssrc and callback, while isActive is false.
@@ -283,6 +309,54 @@ std::optional<UdpEndpoint> RtpDemuxReceiver::resolveEndpoint(const std::string& 
     return isFitting ? std::optional<UdpEndpoint>{endpoint} : std::nullopt;
 }
 
+bool RtpDemuxReceiver::isSameAddress(const UdpEndpoint& left, const UdpEndpoint& right) {
+    const UdpEndpoint normalizedLeft = getNormalizedEndpoint(left);
+    const UdpEndpoint normalizedRight = getNormalizedEndpoint(right);
+    const auto* leftAddress = reinterpret_cast<const sockaddr*>(normalizedLeft.storage.data());
+    const auto* rightAddress = reinterpret_cast<const sockaddr*>(normalizedRight.storage.data());
+    if (leftAddress->sa_family != rightAddress->sa_family) {
+        return false;
+    }
+    if (leftAddress->sa_family == AF_INET) {
+        return std::memcmp(&reinterpret_cast<const sockaddr_in*>(leftAddress)->sin_addr,
+                           &reinterpret_cast<const sockaddr_in*>(rightAddress)->sin_addr, sizeof(in_addr)) == 0;
+    }
+    if (leftAddress->sa_family == AF_INET6) {
+        return std::memcmp(&reinterpret_cast<const sockaddr_in6*>(leftAddress)->sin6_addr,
+                           &reinterpret_cast<const sockaddr_in6*>(rightAddress)->sin6_addr, sizeof(in6_addr)) == 0;
+    }
+    return false;
+}
+
+bool RtpDemuxReceiver::isSameEndpoint(const UdpEndpoint& left, const UdpEndpoint& right) {
+    return isSameAddress(left, right) && getPort(left) == getPort(right);
+}
+
+std::uint16_t RtpDemuxReceiver::getPort(const UdpEndpoint& endpoint) {
+    const auto* address = reinterpret_cast<const sockaddr*>(endpoint.storage.data());
+    if (address->sa_family == AF_INET) {
+        return ntohs(reinterpret_cast<const sockaddr_in*>(address)->sin_port);
+    }
+    if (address->sa_family == AF_INET6) {
+        return ntohs(reinterpret_cast<const sockaddr_in6*>(address)->sin6_port);
+    }
+    return 0;
+}
+
+std::string RtpDemuxReceiver::formatEndpoint(const UdpEndpoint& endpoint) {
+    const UdpEndpoint normalizedEndpoint = getNormalizedEndpoint(endpoint);
+    const auto* address = reinterpret_cast<const sockaddr*>(normalizedEndpoint.storage.data());
+    std::array<char, NI_MAXHOST> hostText{};
+    if (normalizedEndpoint.length == 0 ||
+        ::getnameinfo(address, static_cast<SocketLength>(normalizedEndpoint.length), hostText.data(),
+                      static_cast<SocketLength>(hostText.size()), nullptr, 0, NI_NUMERICHOST) != 0) {
+        return "?";
+    }
+    const std::string portText = ":" + std::to_string(getPort(normalizedEndpoint));
+    return address->sa_family == AF_INET6 ? "[" + std::string(hostText.data()) + "]" + portText
+                                          : std::string(hostText.data()) + portText;
+}
+
 bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet) {
     std::intptr_t socketValue = socket_.load();
     if (socketValue == -1) {
@@ -317,8 +391,11 @@ void RtpDemuxReceiver::runReceiveLoop() {
         if (!isReadable(socket_)) {
             continue; // timeout: check for stop
         }
-        auto receivedBytes = ::recv(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
-                                    static_cast<int>(datagram.size()), 0);
+        sockaddr_storage sourceAddress{};
+        SocketLength sourceLength = sizeof(sourceAddress);
+        auto receivedBytes = ::recvfrom(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
+                                        static_cast<int>(datagram.size()), 0,
+                                        reinterpret_cast<sockaddr*>(&sourceAddress), &sourceLength);
         if (receivedBytes <= 0) {
 #ifdef _WIN32
             if (receivedBytes < 0 && ::WSAGetLastError() == WSAEMSGSIZE) {
@@ -331,11 +408,12 @@ void RtpDemuxReceiver::runReceiveLoop() {
             malformedCount_.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
-        dispatchPacket(std::span<const std::uint8_t>(datagram.data(), static_cast<std::size_t>(receivedBytes)));
+        dispatchPacket(std::span<const std::uint8_t>(datagram.data(), static_cast<std::size_t>(receivedBytes)),
+                       makeNormalizedEndpoint(sourceAddress, sourceLength));
     }
 }
 
-void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet) {
+void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet, const UdpEndpoint& sourceEndpoint) {
     std::optional<std::span<const std::uint8_t>> payload = getPayload(packet);
     if (!payload) {
         malformedCount_.fetch_add(1, std::memory_order_relaxed);
@@ -355,7 +433,7 @@ void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet) {
     for (std::size_t slotIndex = 0; slotIndex < slotCount_ && !isKnown; ++slotIndex) {
         Slot& slot = slots_[slotIndex];
         if (slot.isActive.load(std::memory_order_seq_cst) && slot.ssrc.load(std::memory_order_relaxed) == ssrc) {
-            slot.callback(timestamp, samples.data(), frames, isTalkspurtStart);
+            slot.callback(timestamp, samples.data(), frames, isTalkspurtStart, sourceEndpoint);
             isKnown = true;
         }
     }

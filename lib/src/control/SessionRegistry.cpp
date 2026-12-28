@@ -42,7 +42,7 @@ RegisterParseResult makeParseFailure(std::string message) {
 } // namespace
 
 RegisterParseResult parseRegisterArgs(const protocol::Frame& request) {
-    for (const char* key : {"type", "clientId", "rtpPort", "ssrc", "link", "appVersion", "instance"}) {
+    for (const char* key : {"type", "clientId", "ssrc", "link", "appVersion", "instance"}) {
         if (request.getArg(key) == nullptr) return makeParseFailure(std::string("missing ") + key);
     }
     RegisterRequest parsedRequest;
@@ -55,9 +55,11 @@ RegisterParseResult parseRegisterArgs(const protocol::Frame& request) {
     if (!isUuid(clientId) || toLowerAscii(clientId) != clientId) return makeParseFailure("bad clientId");
     parsedRequest.clientId = clientId;
 
-    std::optional<std::uint32_t> rtpPort = parseUint(*request.getArg("rtpPort"));
-    if (!rtpPort || *rtpPort == 0 || *rtpPort > 65535) return makeParseFailure("bad rtpPort");
-    parsedRequest.rtpPort = static_cast<std::uint16_t>(*rtpPort);
+    if (const std::string* rtpPortText = request.getArg("rtpPort")) {
+        std::optional<std::uint32_t> rtpPort = parseUint(*rtpPortText);
+        if (!rtpPort || *rtpPort == 0 || *rtpPort > 65535) return makeParseFailure("bad rtpPort");
+        parsedRequest.rtpPort = static_cast<std::uint16_t>(*rtpPort);
+    }
 
     std::optional<std::uint32_t> ssrc = parseUint(*request.getArg("ssrc"));
     if (!ssrc || *ssrc == 0) return makeParseFailure("bad ssrc");

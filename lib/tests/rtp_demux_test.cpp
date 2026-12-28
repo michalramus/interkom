@@ -62,12 +62,17 @@ struct StreamRecord {
     std::atomic<int> lastFrames{0};
     std::atomic<bool> isRetired{false};
     std::atomic<bool> lastIsTalkspurtStart{false};
+    std::atomic<int> lastSourcePort{0};
+    std::atomic<bool> isLastSourceLoopback{false};
 };
 
 RtpDemuxReceiver::Callback makeRecorder(StreamRecord& record) {
     return [&record](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                     bool isTalkspurtStart) {
+                     bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint) {
         CHECK(!record.isRetired.load());
+        record.lastSourcePort.store(RtpDemuxReceiver::getPort(sourceEndpoint));
+        record.isLastSourceLoopback.store(
+            RtpDemuxReceiver::isSameAddress(sourceEndpoint, *RtpDemuxReceiver::resolveEndpoint(kLoopback, 0)));
         record.lastIsTalkspurtStart.store(isTalkspurtStart);
         record.lastTimestamp.store(timestamp);
         record.firstSample.store(frames > 0 ? samples[0] : 0);
@@ -152,6 +157,36 @@ void sendDoesNotDropNormally() {
     }
     CHECK(waitUntil([&] { return record.packetCount == 20; }));
     CHECK(sender.getSendDroppedCount() == 0);
+}
+
+// An RTP packet without payload is a keepalive: delivered with zero frames and its source.
+void keepaliveIsDeliveredWithSource() {
+    RtpDemuxReceiver server(2);
+    CHECK(server.start(kLoopback, 0));
+    StreamRecord record;
+    CHECK(server.registerSsrc(55, makeRecorder(record)));
+    RtpDemuxReceiver sender(1);
+    CHECK(sender.start(kLoopback, 0));
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(55, 0, 0, {})));
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    CHECK(record.lastFrames == 0);
+    CHECK(record.lastSourcePort == sender.getLocalPort());
+    CHECK(record.isLastSourceLoopback.load());
+    CHECK(server.getMalformedCount() == 0);
+}
+
+void endpointHelpersCompareAndFormat() {
+    const UdpEndpoint ipv4Endpoint = *RtpDemuxReceiver::resolveEndpoint("127.0.0.1", 5004);
+    const UdpEndpoint mappedEndpoint = *RtpDemuxReceiver::resolveEndpoint("::ffff:127.0.0.1", 6000);
+    const UdpEndpoint otherEndpoint = *RtpDemuxReceiver::resolveEndpoint("127.0.0.2", 5004);
+    CHECK(RtpDemuxReceiver::isSameAddress(ipv4Endpoint, mappedEndpoint));
+    CHECK(!RtpDemuxReceiver::isSameAddress(ipv4Endpoint, otherEndpoint));
+    CHECK(RtpDemuxReceiver::isSameEndpoint(ipv4Endpoint, *RtpDemuxReceiver::resolveEndpoint("::ffff:127.0.0.1", 5004)));
+    CHECK(!RtpDemuxReceiver::isSameEndpoint(ipv4Endpoint, mappedEndpoint));
+    CHECK(RtpDemuxReceiver::getPort(mappedEndpoint) == 6000);
+    CHECK(RtpDemuxReceiver::formatEndpoint(ipv4Endpoint) == "127.0.0.1:5004");
+    CHECK(RtpDemuxReceiver::formatEndpoint(mappedEndpoint) == "127.0.0.1:6000");
+    CHECK(RtpDemuxReceiver::formatEndpoint(*RtpDemuxReceiver::resolveEndpoint("::1", 7)) == "[::1]:7");
 }
 
 void malformedPacketsAreDroppedAndCounted() {
@@ -315,6 +350,8 @@ void dualStackSocketServesIpv4Peers() {
     CHECK(sender.start(kLoopback, 0));
     CHECK(sender.sendTo(getEndpointOf(server), buildPacket(6, 0, 0, {1, 2, 3})));
     CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    CHECK(record.isLastSourceLoopback.load());
+    CHECK(record.lastSourcePort == sender.getLocalPort());
 }
 #endif
 
@@ -324,6 +361,8 @@ int main() {
     sendersWithDistinctSsrcsShareOnePort();
     markerBitIsPassedOn();
     sendDoesNotDropNormally();
+    keepaliveIsDeliveredWithSource();
+    endpointHelpersCompareAndFormat();
     malformedPacketsAreDroppedAndCounted();
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();

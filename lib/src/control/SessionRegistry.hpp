@@ -29,7 +29,7 @@ enum class StateKind { Mute, Deaf };
 struct RegisterRequest {
     ClientType type = ClientType::Desktop;
     std::string clientId;
-    std::uint16_t rtpPort = 0;
+    std::optional<std::uint16_t> rtpPort; // fixed mix port; empty means learned from the client's RTP
     std::uint32_t ssrc = 0;
     LinkType link = LinkType::Ethernet;
     std::string appVersion;
@@ -48,9 +48,9 @@ RegisterParseResult parseRegisterArgs(const protocol::Frame& request);
 struct Session {
     std::string clientId;
     std::optional<ConnectionId> connectionId; // empty after a TCP close without BYE
-    std::string peerAddress;                  // TCP peer IP the RTP goes to
+    std::string peerAddress;                  // TCP peer IP; the only IP the client's RTP is accepted from
     ClientType type = ClientType::Desktop;
-    std::uint16_t rtpPort = 0;
+    std::optional<std::uint16_t> rtpPort;     // fixed mix port; empty means learned from the client's RTP
     std::uint32_t ssrc = 0;
     LinkType link = LinkType::Ethernet;
     std::string appVersion;
