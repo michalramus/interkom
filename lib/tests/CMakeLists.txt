@@ -75,3 +75,8 @@ add_executable(routing_input_test routing_input_test.cpp)
 target_link_libraries(routing_input_test PRIVATE interkom_core)
 target_compile_options(routing_input_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME routing_input COMMAND routing_input_test)
+
+add_executable(session_registry_test session_registry_test.cpp)
+target_link_libraries(session_registry_test PRIVATE interkom_core)
+target_compile_options(session_registry_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME session_registry COMMAND session_registry_test)
