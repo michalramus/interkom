@@ -85,6 +85,9 @@ class Mixer final : public Input {
     // whether or not RT mixes with it yet.
     [[nodiscard]] std::uint8_t weight(const Input* input) const;
 
+    // Control thread. True when the next publish() or setWeight() finds a free pool vector.
+    [[nodiscard]] bool canPublish() const;
+
     // Control thread. True when RT has mixed with the latest published layout;
     // the mix then is exactly what weight() reports.
     [[nodiscard]] bool synced() const;

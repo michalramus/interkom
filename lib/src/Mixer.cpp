@@ -109,6 +109,11 @@ std::uint8_t Mixer::weight(const Input* input) const {
     return found == nullptr ? std::uint8_t{0} : found->weight;
 }
 
+bool Mixer::canPublish() const {
+    const std::uint64_t seen = seenVersion();
+    return std::any_of(layouts_.begin(), layouts_.end(), [seen](const Layout& layout) { return layout.version < seen; });
+}
+
 bool Mixer::synced() const {
     return seenVersion() == version();
 }

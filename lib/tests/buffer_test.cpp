@@ -278,6 +278,19 @@ void poolReusedOnlyAfterNewerSeen() {
     CHECK(b.produced == 1);
 }
 
+// canPublish() tells ahead whether the next publish finds a free pool vector.
+void canPublishTracksFreePool() {
+    Counter a{4};
+    Mixer mixer{4};
+    CHECK(mixer.canPublish());
+    CHECK(publish(mixer, {{&a, U}}));
+    CHECK(mixer.canPublish());
+    CHECK(publish(mixer, {{&a, 2}}));
+    CHECK(!mixer.canPublish());
+    pull(mixer, 0);
+    CHECK(mixer.canPublish());
+}
+
 // Changing the layout and mixing neither allocate nor free: the pool is
 // reserved up front, and publish() and setWeight() only copy into it.
 void noAllocationAfterConstruction() {
@@ -634,6 +647,7 @@ int main() {
     maxWeightMixes();
     weightAndSynced();
     poolReusedOnlyAfterNewerSeen();
+    canPublishTracksFreePool();
     noAllocationAfterConstruction();
     removedInputReleasedOnceSeen();
     invalidLayoutRefused();
