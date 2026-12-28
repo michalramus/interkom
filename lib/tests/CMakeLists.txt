@@ -110,3 +110,8 @@ add_executable(server_reload_test server_reload_test.cpp)
 target_link_libraries(server_reload_test PRIVATE interkom_core)
 target_compile_options(server_reload_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_reload COMMAND server_reload_test)
+
+add_executable(rtp_packetizer_test rtp_packetizer_test.cpp)
+target_link_libraries(rtp_packetizer_test PRIVATE interkom_core)
+target_compile_options(rtp_packetizer_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME rtp_packetizer COMMAND rtp_packetizer_test)

@@ -25,6 +25,7 @@ add_library(interkom_core STATIC
     src/rtp/RTPSender.cpp
     src/rtp/RTPReceiver.cpp
     src/rtp/RtpDemuxReceiver.cpp
+    src/rtp/RtpPacketizer.cpp
     src/protocol/Frame.cpp
     src/control/SessionRegistry.cpp
     src/control/ControlServer.cpp
