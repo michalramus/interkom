@@ -40,8 +40,8 @@ Two clients on loopback:
 
 Both print one jitter buffer stats line per `statsInterval` (see
 [Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
-stops them. Settings are runtime structs built with the defaults; only the
-jitter settings can be changed, from an [HCL config file](#hcl-config). Each main validates the config at startup (`validate()`,
+stops them. Settings are runtime structs built with the defaults; they can be changed
+from an [HCL config file](#hcl-config) (`server.hcl`, `client.hcl`). Each main validates the config at startup (`validate()`,
 prints `config: <error>` and exits on a bad value) and passes the parts to the
 components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
 stay compile-time. See [Configuration](#configuration).
@@ -267,11 +267,12 @@ error `config: <file>:<line>: <message>` and the program exits.
 
 - `interkom-server --config server.hcl ...`: the `server`, `audio`, `jitter "<link>"`
   (`ethernet`, `wifi`; any `JitterConfig` field), `client "<uuid>"` and `group "<gid>"`
-  blocks. A client may force its link and override single jitter fields. Until the
+  blocks. Client ids are lowercased on load. A client may force its link and override single jitter fields. Until the
   session protocol exists every command-line client uses the `ethernet` profile.
 - `interkom-client-cli --config client.hcl ...`: the `client` block (id, link, server,
   ports, volume, gain) and the `device` block (`DeviceConfig`). A missing `id` is
-  generated (random UUID v4) and written back, comments are kept.
+  generated (random UUID v4) and written back, comments are kept. Until the
+  protocol delivers the audio settings (phase 12) the client CLI uses the default audio settings.
 - `--check-config <file>` (either program) validates the file, prints a summary and
   exits 0, or prints the error and exits 1.
 
