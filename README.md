@@ -84,6 +84,7 @@ macOS: nothing to do (uses a QoS class).
 | `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
 | `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
 | `lib/src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
+| `docs/protocol/` | [RAPTOR control protocol](docs/protocol/README.md): framing, commands, sequences (not implemented yet) |
 | `docs/mix-tree/` | plan for a mixer/subtractor tree and for audio quality (Polish, not implemented) |
 
 Audio is mono L16 on the wire and at the devices, int32 inside (`Converters.hpp`
