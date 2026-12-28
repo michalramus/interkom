@@ -2,6 +2,7 @@
 
 #include "ThreadPriority.hpp"
 
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 
@@ -13,8 +14,9 @@ using SocketLength = int;
 #else
 #include <netdb.h>
 #include <netinet/in.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 using SocketHandle = int;
 using SocketLength = socklen_t;
@@ -24,7 +26,7 @@ namespace {
 
 constexpr std::size_t kRtpHeaderBytes{12};
 constexpr std::size_t kMaxDatagramBytes{2048};
-constexpr int kReceiveTimeoutMs{20}; // how often the receive loop checks for stop
+constexpr int kReceivePollMs{20}; // how often the receive loop checks for stop
 
 SocketHandle toHandle(std::intptr_t socketValue) { return static_cast<SocketHandle>(socketValue); }
 
@@ -49,14 +51,34 @@ bool initSockets() {
 #endif
 }
 
-bool setReceiveTimeout(std::intptr_t socketValue) {
+// Makes sends and receives return at once instead of waiting.
+bool setNonBlocking(std::intptr_t socketValue) {
 #ifdef _WIN32
-    DWORD timeoutMs = kReceiveTimeoutMs;
-    return ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs),
-                        sizeof(timeoutMs)) == 0;
+    u_long isNonBlocking = 1;
+    return ::ioctlsocket(toHandle(socketValue), FIONBIO, &isNonBlocking) == 0;
 #else
-    timeval timeout{0, kReceiveTimeoutMs * 1000};
-    return ::setsockopt(toHandle(socketValue), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
+    const int flags = ::fcntl(toHandle(socketValue), F_GETFL, 0);
+    return flags != -1 && ::fcntl(toHandle(socketValue), F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+// Waits up to kReceivePollMs for a datagram; true if one can be read.
+bool isReadable(std::intptr_t socketValue) {
+#ifdef _WIN32
+    WSAPOLLFD pollEntry{toHandle(socketValue), POLLRDNORM, 0};
+    return ::WSAPoll(&pollEntry, 1, kReceivePollMs) > 0;
+#else
+    pollfd pollEntry{toHandle(socketValue), POLLIN, 0};
+    return ::poll(&pollEntry, 1, kReceivePollMs) > 0;
+#endif
+}
+
+// True if the last socket call failed only because it would have waited.
+bool isWouldBlock() {
+#ifdef _WIN32
+    return ::WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    return errno == EWOULDBLOCK || errno == EAGAIN;
 #endif
 }
 
@@ -151,7 +173,7 @@ bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port, con
     bool isBound = newSocket != -1 && (!isIpv6 || clearIpv6Only(newSocket)) &&
                    ::bind(toHandle(newSocket), bindAddresses->ai_addr,
                           static_cast<SocketLength>(bindAddresses->ai_addrlen)) == 0 &&
-                   setReceiveTimeout(newSocket);
+                   setNonBlocking(newSocket);
     ::freeaddrinfo(bindAddresses);
     sockaddr_storage boundAddress{};
     SocketLength boundLength = sizeof(boundAddress);
@@ -271,6 +293,9 @@ bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::
     }
     auto sentBytes = ::sendto(toHandle(socketValue), reinterpret_cast<const char*>(packet.data()),
                               static_cast<int>(packet.size()), 0, destination, destinationLength);
+    if (sentBytes < 0 && isWouldBlock()) {
+        sendDroppedCount_.fetch_add(1, std::memory_order_relaxed);
+    }
     return sentBytes == static_cast<decltype(sentBytes)>(packet.size());
 }
 
@@ -279,6 +304,9 @@ void RtpDemuxReceiver::runReceiveLoop() {
     // One byte over the limit tells a datagram that fills it from one that fits.
     std::array<std::uint8_t, kMaxDatagramBytes + 1> datagram{};
     while (!isStopping_.load(std::memory_order_relaxed)) {
+        if (!isReadable(socket_)) {
+            continue; // timeout: check for stop
+        }
         auto receivedBytes = ::recv(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
                                     static_cast<int>(datagram.size()), 0);
         if (receivedBytes <= 0) {
@@ -287,7 +315,7 @@ void RtpDemuxReceiver::runReceiveLoop() {
                 malformedCount_.fetch_add(1, std::memory_order_relaxed); // Winsock fails oversized datagrams
             }
 #endif
-            continue; // timeout, or an ICMP error reported on UDP
+            continue; // nothing to read after all, or an ICMP error reported on UDP
         }
         if (static_cast<std::size_t>(receivedBytes) > kMaxDatagramBytes) {
             malformedCount_.fetch_add(1, std::memory_order_relaxed);

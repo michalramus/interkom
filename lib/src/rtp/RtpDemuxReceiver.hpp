@@ -64,10 +64,14 @@ class RtpDemuxReceiver {
     // Packets dropped because they are not valid L16 RTP.
     std::uint64_t getMalformedCount() const { return malformedCount_.load(std::memory_order_relaxed); }
 
+    // Packets not sent because the socket's send buffer was full.
+    std::uint64_t getSendDroppedCount() const { return sendDroppedCount_.load(std::memory_order_relaxed); }
+
     // A numeric address and port as a destination for sendTo(); IPv4 works on an IPv6 socket too.
     static std::optional<UdpEndpoint> resolveEndpoint(const std::string& address, std::uint16_t port);
 
-    // Sends one datagram from the bound port. False if not started or the send failed.
+    // Sends one datagram from the bound port without waiting. False if not started, the send failed
+    // or the send buffer was full (counted).
     // Any one thread may call it, but not while stop() runs.
     bool sendTo(const UdpEndpoint& endpoint, std::span<const std::uint8_t> packet);
 
@@ -90,4 +94,5 @@ class RtpDemuxReceiver {
     std::atomic<std::uint64_t> dispatchSequence_{0};
     std::atomic<std::uint64_t> unknownSsrcCount_{0};
     std::atomic<std::uint64_t> malformedCount_{0};
+    std::atomic<std::uint64_t> sendDroppedCount_{0};
 };

@@ -429,8 +429,9 @@ clients (and their NATs) see one server address and port.
 - **Socket.** `RtpDemuxConfig` sets the receive buffer (default 4 MiB, a warning if the OS grants less) and the
   receive thread's real-time priority offset. An IPv6 bind is dual-stack: IPv4 clients work, and `sendTo()`
   maps IPv4 endpoints to `::ffff:a.b.c.d`. Datagrams over 2048 bytes are dropped as malformed. `sendTo()` may be
-  called from one thread at a time, but not while `stop()` runs.
-- **Stop.** The socket has a 20 ms receive timeout so the loop notices `stop()`.
+  called from one thread at a time, but not while `stop()` runs. The socket is non-blocking: a send into a
+  full buffer is dropped and counted (`getSendDroppedCount()`), so `tick()` never waits.
+- **Stop.** The receive loop polls for 20 ms at a time, so it notices `stop()`.
 
 ## Routing
 

@@ -139,6 +139,21 @@ void markerBitIsPassedOn() {
     CHECK(!record.lastIsTalkspurtStart.load());
 }
 
+// Sending never waits; normal sends arrive and none is counted as dropped.
+void sendDoesNotDropNormally() {
+    RtpDemuxReceiver server(2);
+    CHECK(server.start(kLoopback, 0));
+    StreamRecord record;
+    CHECK(server.registerSsrc(99, makeRecorder(record)));
+    RtpDemuxReceiver sender(1);
+    CHECK(sender.start(kLoopback, 0));
+    for (std::uint16_t sequence = 0; sequence < 20; ++sequence) {
+        CHECK(sender.sendTo(getEndpointOf(server), buildPacket(99, sequence, sequence, {5})));
+    }
+    CHECK(waitUntil([&] { return record.packetCount == 20; }));
+    CHECK(sender.getSendDroppedCount() == 0);
+}
+
 void malformedPacketsAreDroppedAndCounted() {
     RtpDemuxReceiver server(2);
     CHECK(server.start(kLoopback, 0));
@@ -308,6 +323,7 @@ void dualStackSocketServesIpv4Peers() {
 int main() {
     sendersWithDistinctSsrcsShareOnePort();
     markerBitIsPassedOn();
+    sendDoesNotDropNormally();
     malformedPacketsAreDroppedAndCounted();
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();
