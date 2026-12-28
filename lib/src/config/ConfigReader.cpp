@@ -145,6 +145,16 @@ void ConfigReader::readUint(std::string_view name, std::uint32_t& target) {
     }
 }
 
+void ConfigReader::readBool(std::string_view name, bool& target) {
+    if (const hcl::Attribute* attribute = findReadableAttribute(name)) {
+        if (!attribute->value.value->isBool()) {
+            setError(attribute->line, "attribute '" + std::string(name) + "' must be true or false");
+            return;
+        }
+        target = attribute->value.value->getBool();
+    }
+}
+
 void ConfigReader::readStringList(std::string_view name, std::vector<std::string>& target) {
     const hcl::Attribute* attribute = findReadableAttribute(name);
     if (attribute == nullptr) {

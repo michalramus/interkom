@@ -3,6 +3,7 @@ add_library(interkom_core STATIC
     src/config/ConfigReader.cpp
     src/config/ServerConfigFile.cpp
     src/config/ClientConfigFile.cpp
+    src/state/StateDb.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp

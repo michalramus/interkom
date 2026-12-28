@@ -41,6 +41,7 @@ public:
 
     void readString(std::string_view name, std::string& target);
     void readUint(std::string_view name, std::uint32_t& target);
+    void readBool(std::string_view name, bool& target);
     void readStringList(std::string_view name, std::vector<std::string>& target);
     // Hands every attribute to the assigner; names it does not know stay unread.
     void readAll(const FieldAssigner& assigner);
