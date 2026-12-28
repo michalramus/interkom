@@ -1,7 +1,11 @@
 #include "check.hpp"
 #include "hcl/HclDocument.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <sstream>
 #include <string>
 
 using namespace hcl;
@@ -141,11 +145,12 @@ void reportSyntaxErrorLine() {
     CHECK(!result.isOk());
     CHECK(result.error->kind == HclError::Kind::Syntax);
     CHECK(result.error->line == 4);
-    CHECK(result.error->message.rfind("server.hcl:4:", 0) == 0);
+    CHECK(result.error->message == "server.hcl:4:7: syntax error, unexpected \"= 3\"");
 
     ParseResult unclosed = HclDocument::parse("a = 1\nblock {\n  b = 2\n", "x.hcl");
     CHECK(!unclosed.isOk());
-    CHECK(unclosed.error->message.rfind("x.hcl:", 0) == 0);
+    CHECK(unclosed.error->message == "x.hcl:4:1: syntax error, missing \"}\"");
+    std::printf("syntax errors:\n%s\n%s\n", result.error->message.c_str(), unclosed.error->message.c_str());
 }
 
 void parseEmptyText() {
@@ -286,6 +291,43 @@ void formatValuesRoundTrip() {
     CHECK(nameError && nameError->kind == HclError::Kind::InvalidValue);
 }
 
+
+std::string readFile(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    std::ostringstream content;
+    content << input.rdbuf();
+    return content.str();
+}
+
+void saveFileAtomically() {
+    std::filesystem::path testDir = std::filesystem::temp_directory_path() / "interkom_hcl_test";
+    std::filesystem::remove_all(testDir);
+    std::filesystem::create_directories(testDir);
+    std::string filePath = (testDir / "db.hcl").string();
+
+    HclDocument document = parseOk(kEditText);
+    CHECK(!document.saveFile(filePath));
+    CHECK(readFile(filePath) == kEditText);
+
+    // An existing file is replaced.
+    CHECK(!document.setAttribute({{"audio", {}}}, "rate", 8000));
+    CHECK(!document.saveFile(filePath));
+    CHECK(readFile(filePath) == document.toString());
+    CHECK(!std::filesystem::exists(filePath + ".tmp"));
+    CHECK(std::distance(std::filesystem::directory_iterator(testDir), std::filesystem::directory_iterator()) == 1);
+
+    ParseResult loaded = HclDocument::loadFile(filePath);
+    CHECK(loaded.isOk());
+    CHECK(loaded.document->toString() == document.toString());
+    CHECK(loaded.document->getSourceName() == filePath);
+
+    ParseResult missing = HclDocument::loadFile((testDir / "missing.hcl").string());
+    CHECK(!missing.isOk() && missing.error->kind == HclError::Kind::Io);
+    std::optional<HclError> badDirError = document.saveFile((testDir / "no-dir" / "x.hcl").string());
+    CHECK(badDirError && badDirError->kind == HclError::Kind::Io);
+    std::filesystem::remove_all(testDir);
+}
+
 } // namespace
 
 int main() {
@@ -303,6 +345,7 @@ int main() {
     removeAttributes();
     editsInSequenceRoundTrip();
     formatValuesRoundTrip();
+    saveFileAtomically();
     std::printf("hcl tests passed\n");
     return 0;
 }
