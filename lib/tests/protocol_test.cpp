@@ -196,8 +196,95 @@ void testUnknownAndMismatchedCommands() {
     CHECK(getError("RAPTOR:1:18|UNMUTE-2-5-0\n").code == 400);
     CHECK(getError("RAPTOR:1:18|SEND-TO-4-2-0\n").code == 400);
     CHECK(getError("RAPTOR:1:18|SEND-4-1-0\n").code == 400);
-    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-0\n").code == 501);
-    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-0\n").frameId == 19);
+}
+
+void testResponsesSkipCommandTableCheck() {
+    DecodeResult result = decode("RAPTOR:1:19|501~FOO-7-1-1~error:x\n");
+    CHECK(result.isOk());
+    CHECK(result.frame->command == "FOO" && result.frame->commandClass == 7 && result.frame->commandId == 1);
+    CHECK(decode("RAPTOR:1:19|0~MUTE-2-3-0\n").isOk());
+    CHECK(decode("RAPTOR:1:19|0~UNMUTE-2-5-0\n").isOk());
+    // Structure is still checked.
+    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-0~error:x\n").code == 400);
+    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-2~error:x\n").code == 400);
+    CHECK(getError("RAPTOR:1:19|501~foo-7-1-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-1~error:x~error:y\n").code == 400);
+}
+
+void testResponseErrorsAreNotAnswerable() {
+    CHECK(getError("RAPTOR:1:19|501~FOO-7-1-2~error:x\n").isAnswerable() == false);
+    CHECK(getError("RAPTOR:1:19|99999999999~PING-1-2-0\n").isAnswerable() == false);
+    CHECK(getError("RAPTOR:1:19|PING-1-2-1\n").isAnswerable());
+    CHECK(getError("garbage\n").isAnswerable());
+}
+
+void testErrorCarriesParsedCommand() {
+    DecodeError unknownError = getError("RAPTOR:1:22|FOO-7-1-0\n");
+    CHECK(unknownError.parsedCommand.has_value());
+    CHECK(unknownError.parsedCommand->command == "FOO");
+    CHECK(unknownError.parsedCommand->commandClass == 7 && unknownError.parsedCommand->commandId == 1);
+    CHECK(encode(makeErrorResponse(unknownError)) == "RAPTOR:1:22|501~FOO-7-1-1~error:unknown command\n");
+
+    DecodeError mismatchError = getError("RAPTOR:1:18|SEND-4-1-0\n");
+    CHECK(mismatchError.parsedCommand.has_value() && mismatchError.parsedCommand->command == "SEND");
+    CHECK(encode(makeErrorResponse(mismatchError)) == "RAPTOR:1:18|400~SEND-4-1-1~error:name does not match class and id\n");
+
+    // The name did not parse: ERROR-0-0.
+    DecodeError nameError = getError("RAPTOR:1:20|mute\n");
+    CHECK(!nameError.parsedCommand.has_value());
+    CHECK(encode(makeErrorResponse(nameError)) == "RAPTOR:1:20|400~ERROR-0-0-1~error:bad name\n");
+    CHECK(!getError("PING\n").parsedCommand.has_value());
+
+    // Args problems still report the parsed name.
+    DecodeError argError = getError("RAPTOR:1:17|MUTE-2-5-2~group:stage\n");
+    CHECK(argError.parsedCommand.has_value() && argError.parsedCommand->command == "MUTE");
+    CHECK(getError("RAPTOR:2:21|PING-1-2-0\n").parsedCommand.has_value());
+}
+
+void testCommandDirection() {
+    CHECK(findCommand(1, 1)->isAcceptedFrom(Side::Client));
+    CHECK(!findCommand(1, 1)->isAcceptedFrom(Side::Server));
+    CHECK(findCommand(2, 1)->isAcceptedFrom(Side::Server));
+    CHECK(!findCommand(2, 1)->isAcceptedFrom(Side::Client));
+    CHECK(findCommand(3, 1)->isAcceptedFrom(Side::Server));
+    CHECK(!findCommand(3, 1)->isAcceptedFrom(Side::Client));
+    CHECK(!findCommand(4, 1)->isAcceptedFrom(Side::Server));
+    CHECK(findCommand(2, 5)->isAcceptedFrom(Side::Client) && findCommand(2, 5)->isAcceptedFrom(Side::Server));
+    CHECK(findCommand(1, 3)->isAcceptedFrom(Side::Client) && findCommand(1, 3)->isAcceptedFrom(Side::Server));
+    CHECK(findCommand(4, 3)->isAcceptedFrom(Side::Client) && findCommand(4, 3)->isAcceptedFrom(Side::Server));
+    // Decode itself does not look at direction.
+    CHECK(decode("RAPTOR:1:5|SET-VOLUME-2-1-0\n").isOk());
+}
+
+void testRawSeparatorAndLfInside() {
+    CHECK(getError("RAPTOR:1:1|MUTE-2-5-1~group:a|b\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-2-0|PING-1-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|0~PING-1-2-1~x:a|b\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|MUTE-2-5-1~group:a\nb\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-2-0\n\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-2-0\nRAPTOR:1:2|PING-1-2-0\n").code == 400);
+}
+
+void testNumberGrammar() {
+    CHECK(getError("RAPTOR:1:1|PING-01-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-02-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-2-00\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-2-4294967296\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-4294967296-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|PING-1-4294967296-0\n").code == 400);
+    CHECK(getError("RAPTOR:01:1|PING-1-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|1PING-1-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|00~PING-1-2-0\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|4294967296~PING-1-2-0\n").code == 400);
+    CHECK(decode("RAPTOR:1:4294967295|PING-1-2-0\n").isOk());
+}
+
+void testResponseStructure() {
+    CHECK(getError("RAPTOR:1:1|0~PING-1-2-1\n").code == 400);
+    CHECK(getError("RAPTOR:1:1|0~PING-1-2-0~error:x\n").code == 400);
+    DecodeResult result = decode("RAPTOR:1:1|0~BYE-1-3-1~error:\n");
+    CHECK(result.isOk());
+    CHECK(result.frame->getArg("error") != nullptr && result.frame->getArg("error")->empty());
 }
 
 void testBadVersion() {
@@ -205,6 +292,15 @@ void testBadVersion() {
     CHECK(error.code == 505);
     CHECK(error.frameId == 21);
     CHECK(getError("RAPTOR:0:21|PING-1-2-0\n").code == 505);
+}
+
+void testResponseVersionIsNotChecked() {
+    DecodeResult pingResult = decode("RAPTOR:2:1|0~PING-1-2-0\n");
+    CHECK(pingResult.isOk());
+    CHECK(pingResult.frame->version == 2);
+    CHECK(decode("RAPTOR:2:21|505~PING-1-2-2~error:version 2 not supported~versions:1\n").isOk());
+    CHECK(decode("RAPTOR:7:1|0~PING-1-2-0\n").isOk());
+    CHECK(getError("RAPTOR:x:1|0~PING-1-2-0\n").code == 400);
 }
 
 void testErrorResponseIsAccepted() {
@@ -299,6 +395,14 @@ int main() {
     testUnknownAndMismatchedCommands();
     testBadVersion();
     testErrorResponseIsAccepted();
+    testResponseVersionIsNotChecked();
+    testResponseStructure();
+    testNumberGrammar();
+    testRawSeparatorAndLfInside();
+    testCommandDirection();
+    testErrorCarriesParsedCommand();
+    testResponseErrorsAreNotAnswerable();
+    testResponsesSkipCommandTableCheck();
     testFrameTooLong();
     testCommandTable();
     testMakeResponses();

@@ -1,37 +1,38 @@
 #include "protocol/Frame.hpp"
 
 #include <array>
-#include <charconv>
+#include <cassert>
+#include <unordered_set>
 
 namespace protocol {
 
 namespace {
 
 constexpr std::array<CommandInfo, 15> kCommands = {{
-    {"ERROR", 0, 0},
-    {"REGISTER", 1, 1},
-    {"PING", 1, 2},
-    {"BYE", 1, 3},
-    {"SET-VOLUME", 2, 1},
-    {"SET-GAIN", 2, 2},
-    {"MUTE", 2, 5},
-    {"UNMUTE", 2, 6},
-    {"DEAF", 2, 7},
-    {"UNDEAF", 2, 8},
-    {"CONF-CHG", 3, 1},
-    {"RELOAD", 3, 2},
-    {"SEND-TO", 4, 1},
-    {"SEND-STOP", 4, 2},
-    {"ALARM", 4, 3},
+    {"ERROR", 0, 0, Direction::Both},
+    {"REGISTER", 1, 1, Direction::ClientToServer},
+    {"PING", 1, 2, Direction::ClientToServer},
+    {"BYE", 1, 3, Direction::Both},
+    {"SET-VOLUME", 2, 1, Direction::ServerToClient},
+    {"SET-GAIN", 2, 2, Direction::ServerToClient},
+    {"MUTE", 2, 5, Direction::Both},
+    {"UNMUTE", 2, 6, Direction::Both},
+    {"DEAF", 2, 7, Direction::Both},
+    {"UNDEAF", 2, 8, Direction::Both},
+    {"CONF-CHG", 3, 1, Direction::ServerToClient},
+    {"RELOAD", 3, 2, Direction::ClientToServer},
+    {"SEND-TO", 4, 1, Direction::ClientToServer},
+    {"SEND-STOP", 4, 2, Direction::ClientToServer},
+    {"ALARM", 4, 3, Direction::Both},
 }};
-
-DecodeError makeError(std::uint32_t errorCode, std::string message, std::uint32_t frameId) {
-    return DecodeError{errorCode, std::move(message), frameId};
-}
 
 DecodeResult makeFailure(std::uint32_t errorCode, std::string message, std::uint32_t frameId = 0) {
     DecodeResult result;
-    result.error = makeError(errorCode, std::move(message), frameId);
+    DecodeError error;
+    error.code = errorCode;
+    error.message = std::move(message);
+    error.frameId = frameId;
+    result.error = std::move(error);
     return result;
 }
 
@@ -147,6 +148,11 @@ const std::string* Frame::getArg(std::string_view key) const {
     return nullptr;
 }
 
+bool CommandInfo::isAcceptedFrom(Side sender) const {
+    if (direction == Direction::Both) return true;
+    return direction == (sender == Side::Client ? Direction::ClientToServer : Direction::ServerToClient);
+}
+
 const CommandInfo* findCommand(std::uint32_t commandClass, std::uint32_t commandId) {
     for (const CommandInfo& info : kCommands) {
         if (info.commandClass == commandClass && info.commandId == commandId) return &info;
@@ -204,12 +210,14 @@ bool isValidKey(std::string_view key) {
     return true;
 }
 
+// Every arg key must pass isValidKey.
 std::string encode(const Frame& frame) {
     std::string line = "RAPTOR:" + std::to_string(frame.version) + ":" + std::to_string(frame.frameId) + "|";
     if (frame.responseCode) line += std::to_string(*frame.responseCode) + "~";
     line += frame.command + "-" + std::to_string(frame.commandClass) + "-" + std::to_string(frame.commandId) + "-" +
             std::to_string(frame.args.size());
     for (const auto& arg : frame.args) {
+        assert(isValidKey(arg.first));
         line += "~" + arg.first + ":" + escapeValue(arg.second);
     }
     line += '\n';
@@ -221,6 +229,7 @@ DecodeResult decode(std::string_view line) {
     if (!line.empty() && line.back() == '\n') line.remove_suffix(1);
     if (!isValidUtf8(line)) return makeFailure(code::kBadFrame, "invalid UTF-8");
     if (line.find('\r') != std::string_view::npos) return makeFailure(code::kBadFrame, "CR in frame");
+    if (line.find('\n') != std::string_view::npos) return makeFailure(code::kBadFrame, "LF inside frame");
 
     constexpr std::string_view kPrefixStart = "RAPTOR:";
     if (line.substr(0, kPrefixStart.size()) != kPrefixStart) return makeFailure(code::kBadFrame, "missing prefix");
@@ -228,6 +237,7 @@ DecodeResult decode(std::string_view line) {
     if (barPosition == std::string_view::npos) return makeFailure(code::kBadFrame, "missing |");
     std::string_view prefixFields = line.substr(kPrefixStart.size(), barPosition - kPrefixStart.size());
     std::string_view body = line.substr(barPosition + 1);
+    if (body.find('|') != std::string_view::npos) return makeFailure(code::kBadFrame, "extra |");
 
     std::size_t colonPosition = prefixFields.find(':');
     if (colonPosition == std::string_view::npos) return makeFailure(code::kBadFrame, "bad prefix");
@@ -235,49 +245,62 @@ DecodeResult decode(std::string_view line) {
     std::optional<std::uint32_t> frameId = parseNumber(prefixFields.substr(colonPosition + 1));
     if (!version) return makeFailure(code::kBadFrame, "bad version");
     if (!frameId) return makeFailure(code::kBadFrame, "bad frame id");
-    if (*version != kProtocolVersion) return makeFailure(code::kVersionNotSupported, "version " + std::to_string(*version) + " not supported", *frameId);
 
     Frame frame;
     frame.version = *version;
     frame.frameId = *frameId;
 
+    std::optional<ParsedCommand> parsedCommand;
+    bool isResponse = false;
+    auto fail = [&](std::uint32_t errorCode, std::string message) {
+        DecodeResult result = makeFailure(errorCode, std::move(message), *frameId);
+        result.error->parsedCommand = parsedCommand;
+        result.error->isFromResponse = isResponse;
+        return result;
+    };
+
     std::vector<std::string_view> tokens = splitText(body, '~');
     std::size_t nameIndex = 0;
-    if (tokens[0].empty()) return makeFailure(code::kBadFrame, "bad name", *frameId);
+    if (tokens[0].empty()) return fail(code::kBadFrame, "bad name");
     if (tokens[0][0] >= '0' && tokens[0][0] <= '9') {
+        isResponse = true;
         std::optional<std::uint32_t> responseCode = parseNumber(tokens[0]);
-        if (!responseCode || tokens.size() < 2) return makeFailure(code::kBadFrame, "bad response", *frameId);
+        if (!responseCode || tokens.size() < 2) return fail(code::kBadFrame, "bad response");
         frame.responseCode = responseCode;
         nameIndex = 1;
     }
 
     std::optional<ParsedName> parsedName = parseName(tokens[nameIndex]);
-    if (!parsedName) return makeFailure(code::kBadFrame, "bad name", *frameId);
+    if (parsedName) parsedCommand = ParsedCommand{parsedName->command, parsedName->commandClass, parsedName->commandId};
+    if (!isResponse && *version != kProtocolVersion) return fail(code::kVersionNotSupported, "version " + std::to_string(*version) + " not supported");
+    if (!parsedName) return fail(code::kBadFrame, "bad name");
     frame.command = parsedName->command;
     frame.commandClass = parsedName->commandClass;
     frame.commandId = parsedName->commandId;
 
+    std::unordered_set<std::string_view> seenKeys;
     for (std::size_t index = nameIndex + 1; index < tokens.size(); ++index) {
         std::string_view token = tokens[index];
         std::size_t separatorPosition = token.find(':');
         if (separatorPosition == std::string_view::npos || token.find(':', separatorPosition + 1) != std::string_view::npos) {
-            return makeFailure(code::kBadFrame, "bad arg", *frameId);
+            return fail(code::kBadFrame, "bad arg");
         }
         std::string_view key = token.substr(0, separatorPosition);
-        if (!isValidKey(key)) return makeFailure(code::kBadFrame, "bad arg name", *frameId);
-        if (frame.getArg(key) != nullptr) return makeFailure(code::kBadFrame, "duplicate arg " + std::string(key), *frameId);
+        if (!isValidKey(key)) return fail(code::kBadFrame, "bad arg name");
+        if (!seenKeys.insert(key).second) return fail(code::kBadFrame, "duplicate arg " + std::string(key));
         std::optional<std::string> value = unescapeValue(token.substr(separatorPosition + 1));
-        if (!value) return makeFailure(code::kBadFrame, "bad escape", *frameId);
+        if (!value) return fail(code::kBadFrame, "bad escape");
         frame.args.emplace_back(std::string(key), std::move(*value));
     }
     if (frame.args.size() != parsedName->argc) {
-        return makeFailure(code::kBadFrame, "argc " + std::to_string(parsedName->argc) + " but " + std::to_string(frame.args.size()) + " args", *frameId);
+        return fail(code::kBadFrame, "argc " + std::to_string(parsedName->argc) + " but " + std::to_string(frame.args.size()) + " args");
     }
 
-    const CommandInfo* knownCommand = findCommand(frame.commandClass, frame.commandId);
-    bool isErrorRequest = knownCommand != nullptr && knownCommand->commandClass == 0 && !frame.isResponse();
-    if (knownCommand == nullptr || isErrorRequest) return makeFailure(code::kUnknownCommand, "unknown command", *frameId);
-    if (knownCommand->command != frame.command) return makeFailure(code::kBadFrame, "name does not match class and id", *frameId);
+    if (!isResponse) {
+        const CommandInfo* knownCommand = findCommand(frame.commandClass, frame.commandId);
+        if (knownCommand == nullptr || knownCommand->commandClass == 0) return fail(code::kUnknownCommand, "unknown command");
+        if (knownCommand->command != frame.command) return fail(code::kBadFrame, "name does not match class and id");
+    }
 
     DecodeResult result;
     result.frame = std::move(frame);
@@ -291,6 +314,18 @@ Frame makeResponse(const Frame& request, std::uint32_t responseCode) {
     response.command = request.command;
     response.commandClass = request.commandClass;
     response.commandId = request.commandId;
+    return response;
+}
+
+Frame makeErrorResponse(const DecodeError& error) {
+    if (!error.parsedCommand) return makeErrorResponse(error.frameId, error.code, error.message);
+    Frame response;
+    response.frameId = error.frameId;
+    response.responseCode = error.code;
+    response.command = error.parsedCommand->command;
+    response.commandClass = error.parsedCommand->commandClass;
+    response.commandId = error.parsedCommand->commandId;
+    response.args.emplace_back("error", error.message);
     return response;
 }
 
