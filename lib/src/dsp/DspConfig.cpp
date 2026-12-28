@@ -30,9 +30,11 @@ std::optional<DspIssue> checkRange(const std::string& field, double value, doubl
     return DspIssue{field, "must be " + formatNumber(low) + ".." + formatNumber(high)};
 }
 
-std::optional<DspIssue> checkFrequency(const std::string& field, double frequencyHz, std::uint32_t sampleRate) {
+// A disabled stage may keep a frequency above Nyquist; it is only checked for the lower bound.
+std::optional<DspIssue> checkFrequency(const std::string& field, double frequencyHz, std::uint32_t sampleRate,
+                                       bool isEnabled) {
     const double nyquistHz = sampleRate / 2.0;
-    if (frequencyHz >= kMinFrequencyHz && frequencyHz < nyquistHz) {
+    if (frequencyHz >= kMinFrequencyHz && (!isEnabled || frequencyHz < nyquistHz)) {
         return std::nullopt;
     }
     return DspIssue{field, "must be >= " + formatNumber(kMinFrequencyHz) + " and below " + formatNumber(nyquistHz) +
@@ -40,13 +42,12 @@ std::optional<DspIssue> checkFrequency(const std::string& field, double frequenc
 }
 
 std::optional<DspIssue> findBandIssue(const std::string& prefix, const BiquadConfig& band, std::uint32_t sampleRate) {
-    if (auto issue = checkFrequency(prefix + "frequencyHz", band.frequencyHz, sampleRate)) return issue;
+    if (auto issue = checkFrequency(prefix + "frequencyHz", band.frequencyHz, sampleRate, band.enabled)) return issue;
     if (!(band.q > 0 && band.q <= 20)) return DspIssue{prefix + "q", "must be > 0 and <= 20"};
     return checkRange(prefix + "gainDb", band.gainDb, -15, 15);
 }
 
 std::optional<DspIssue> findLimiterIssue(const LimiterConfig& limiter) {
-    if (!limiter.enabled) return std::nullopt;
     if (auto issue = checkRange("limiter.ceilingDb", limiter.ceilingDb, -40, 0)) return issue;
     return checkRange("limiter.releaseMs", limiter.releaseMs, 1, 5000);
 }
@@ -73,26 +74,25 @@ bool parseBiquadType(std::string_view name, BiquadType& type) {
 }
 
 std::optional<DspIssue> findDspIssue(const InputDspConfig& config, std::uint32_t sampleRate) {
-    if (config.highpass.enabled) {
-        if (auto issue = checkFrequency("highpass.frequencyHz", config.highpass.frequencyHz, sampleRate)) return issue;
+    if (auto issue = checkFrequency("highpass.frequencyHz", config.highpass.frequencyHz, sampleRate,
+                                    config.highpass.enabled)) {
+        return issue;
     }
-    if (config.lowpass.enabled) {
-        if (auto issue = checkFrequency("lowpass.frequencyHz", config.lowpass.frequencyHz, sampleRate)) return issue;
+    if (auto issue = checkFrequency("lowpass.frequencyHz", config.lowpass.frequencyHz, sampleRate,
+                                    config.lowpass.enabled)) {
+        return issue;
     }
     for (std::size_t band = 0; band < kMaxEqBands; ++band) {
-        if (!config.eq.bands[band].enabled) continue;
         const std::string prefix = "eq.band." + std::to_string(band + 1) + ".";
         if (auto issue = findBandIssue(prefix, config.eq.bands[band], sampleRate)) return issue;
     }
     const CompressorConfig& compressor = config.compressor;
-    if (compressor.enabled) {
-        if (auto issue = checkRange("compressor.thresholdDb", compressor.thresholdDb, -60, 0)) return issue;
-        if (auto issue = checkRange("compressor.ratio", compressor.ratio, 1, 20)) return issue;
-        if (auto issue = checkRange("compressor.attackMs", compressor.attackMs, 0.1, 1000)) return issue;
-        if (auto issue = checkRange("compressor.releaseMs", compressor.releaseMs, 1, 5000)) return issue;
-        if (auto issue = checkRange("compressor.makeupDb", compressor.makeupDb, 0, 24)) return issue;
-        if (auto issue = checkRange("compressor.kneeDb", compressor.kneeDb, 0, 24)) return issue;
-    }
+    if (auto issue = checkRange("compressor.thresholdDb", compressor.thresholdDb, -60, 0)) return issue;
+    if (auto issue = checkRange("compressor.ratio", compressor.ratio, 1, 20)) return issue;
+    if (auto issue = checkRange("compressor.attackMs", compressor.attackMs, 0.1, 1000)) return issue;
+    if (auto issue = checkRange("compressor.releaseMs", compressor.releaseMs, 1, 5000)) return issue;
+    if (auto issue = checkRange("compressor.makeupDb", compressor.makeupDb, 0, 24)) return issue;
+    if (auto issue = checkRange("compressor.kneeDb", compressor.kneeDb, 0, 24)) return issue;
     return findLimiterIssue(config.limiter);
 }
 

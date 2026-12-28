@@ -446,6 +446,10 @@ void dspValidationErrorsHaveLines() {
     CHECK(validateText("dsp {\n  input {\n    highpass {\n      frequencyHz = 6000\n    }\n  }\n}\n").empty());
     CHECK(validateText("dsp {\n  input {\n    compressor {\n      enabled = true\n      ratio = 0.5\n    }\n  }\n}\n") ==
           "server.hcl:5: dsp input compressor.ratio must be 1..20");
+    CHECK(validateText("dsp {\n  input {\n    eq {\n      band \"2\" {\n        enabled = false\n        q = 0\n      }\n    }\n  }\n}\n") ==
+          "server.hcl:6: dsp input eq.band.2.q must be > 0 and <= 20");
+    CHECK(validateText("dsp {\n  input {\n    compressor {\n      ratio = 0.5\n    }\n  }\n}\n") ==
+          "server.hcl:4: dsp input compressor.ratio must be 1..20");
     CHECK(validateText("dsp {\n  input {\n    eq {\n      band \"2\" {\n        q = 0\n      }\n    }\n  }\n}\n") ==
           "server.hcl:5: dsp input eq.band.2.q must be > 0 and <= 20");
     CHECK(validateText("dsp {\n  output {\n    limiter {\n      ceilingDb = 3\n    }\n  }\n}\n") ==

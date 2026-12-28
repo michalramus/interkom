@@ -79,7 +79,7 @@ struct DspIssue {
     std::string message;
 };
 
-// The first bad value of an enabled stage, or nothing.
+// The first bad value of any stage, or nothing; Nyquist is checked for enabled stages only.
 std::optional<DspIssue> findDspIssue(const InputDspConfig& config, std::uint32_t sampleRate);
 std::optional<DspIssue> findDspIssue(const OutputDspConfig& config);
 
