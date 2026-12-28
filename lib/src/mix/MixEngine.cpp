@@ -200,13 +200,13 @@ void MixEngine::sendMix(Listener& listener, std::uint64_t tickNumber) {
     }
     writeRtpHeader(listener.packet.data(), config_.payloadType, listener.isTalkspurtStart, listener.sequence,
                    listener.timestamp, listener.serverSsrc);
-    listener.isTalkspurtStart = false;
     for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk_; ++frameIndex) {
         writeL16BigEndian(chunk[frameIndex], &listener.packet[kRtpHeaderBytes + std::size_t{2} * frameIndex]);
     }
     const std::span<const std::uint8_t> packet{listener.packet.data(),
                                                kRtpHeaderBytes + std::size_t{2} * framesPerChunk_};
     if (receiver_.sendTo(listener.endpoint, packet)) {
+        listener.isTalkspurtStart = false;
         listener.sentPacketCount.fetch_add(1, std::memory_order_relaxed);
     }
     ++listener.sequence;

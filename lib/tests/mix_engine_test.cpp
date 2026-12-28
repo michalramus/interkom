@@ -380,6 +380,34 @@ void dspOfSilentPartsCanBeUpdated() {
     }
 }
 
+// A packet that could not be sent does not use up the marker.
+void markerSurvivesAFailedSend() {
+    RtpDemuxReceiver server{8};
+    RtpDemuxReceiver listenerSocket{1};
+    CHECK(listenerSocket.start(kLoopback, 0));
+    std::atomic<int> receivedCount{0};
+    std::atomic<int> markedCount{0};
+    CHECK(listenerSocket.registerSsrc(100, [&](std::uint32_t, const std::int16_t*, std::uint16_t, bool isTalkspurtStart) {
+        markedCount.fetch_add(isTalkspurtStart ? 1 : 0);
+        receivedCount.fetch_add(1);
+    }));
+    MixEngine engine(server, MixEngineConfig{});
+    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, listenerSocket.getLocalPort());
+    CHECK(listenerEndpoint.has_value());
+    CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}));
+    CHECK(engine.addListener("L", *listenerEndpoint, 100, OutputDspConfig{}));
+    CHECK(engine.applyRouting(makeListenerRouting()));
+    for (int tickIndex = 0; tickIndex < 3; ++tickIndex) {
+        engine.tick(); // the server socket is not open yet, so these sends fail
+    }
+    CHECK(server.start(kLoopback, 0));
+    for (int tickIndex = 0; tickIndex < 3; ++tickIndex) {
+        engine.tick();
+    }
+    CHECK(waitUntil([&] { return receivedCount.load() >= 3; }));
+    CHECK(markedCount.load() == 1);
+}
+
 } // namespace
 
 int main() {
@@ -388,6 +416,7 @@ int main() {
     halfVolumeHalvesAmplitude();
     silentListenersGetNothing();
     markerFlagsTheFirstPacketAfterSilence();
+    markerSurvivesAFailedSend();
     unknownSsrcIsDropped();
     removeWhileRunning();
     dspUpdatesApply();
