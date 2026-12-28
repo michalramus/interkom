@@ -12,6 +12,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -66,6 +67,7 @@ struct FakeClient {
     std::atomic<int> lastFirstSample{0};
     std::atomic<int> lastLastSample{0};
     std::atomic<std::uint32_t> lastTimestamp{0};
+    std::atomic<std::uint32_t> lastTimestampStep{0};
     std::atomic<int> receivedFrames{0};
     std::uint16_t sentSequence = 0;
 };
@@ -90,6 +92,7 @@ class Harness {
                 [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames) {
                     client.lastFirstSample.store(samples[0]);
                     client.lastLastSample.store(samples[frames - 1]);
+                    client.lastTimestampStep.store(timestamp - client.lastTimestamp.load());
                     client.lastTimestamp.store(timestamp);
                     client.receivedFrames.store(frames);
                     client.receivedCount.fetch_add(1);
@@ -179,12 +182,71 @@ void eachListenerHearsTheOthersAtUnity() {
     CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
     CHECK(hasSteadySample(harness.getClient(2), 1000 + 2000));
     CHECK(harness.getClient(0).receivedFrames.load() == kFrames);
+    CHECK(harness.getClient(0).lastTimestampStep.load() == kFrames);
+    CHECK(harness.getEngine().getSentPacketCount("A") > 0);
+}
+
+void mutedSourceIsLeftOut() {
+    Harness harness;
+    harness.addAll();
+    CHECK(harness.getEngine().applyRouting(makeGroupRouting({{"B", GroupState{.mute = true}}})));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), 4000));
+    CHECK(hasSteadySample(harness.getClient(2), 1000));
+}
+
+void halfVolumeHalvesAmplitude() {
+    Harness harness;
+    harness.addAll();
+    CHECK(harness.getEngine().applyRouting(makeGroupRouting({{"A", GroupState{.volume = 50}}})));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), (2000 + 4000) / 2));
+    CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
+}
+
+// Deaf listeners get no packets at all, and the sources nobody hears never overflow.
+void silentListenersGetNothing() {
+    Harness harness;
+    harness.addAll();
+    const GroupState deafState{.deaf = true};
+    CHECK(harness.getEngine().applyRouting(makeGroupRouting({{"A", deafState}, {"B", deafState}, {"C", deafState}})));
+    harness.startMixThread();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // longer than an inbox of 256 chunks
+    harness.stopMixThread();
+    for (std::size_t clientIndex = 0; clientIndex < 3; ++clientIndex) {
+        FakeClient& client = harness.getClient(clientIndex);
+        CHECK(client.receivedCount.load() == 0);
+        CHECK(harness.getEngine().getSentPacketCount(client.clientId) == 0);
+        std::optional<JitterBuffer::Stats> jitterStats = harness.getEngine().getJitterStats(client.clientId);
+        CHECK(jitterStats.has_value());
+        CHECK(jitterStats->received > 256);
+        CHECK(jitterStats->dropped == 0);
+    }
+}
+
+// Packets whose SSRC is no source are counted and dropped.
+void unknownSsrcIsDropped() {
+    Harness harness;
+    harness.addAll();
+    CHECK(harness.getEngine().applyRouting(makeGroupRouting()));
+    RtpDemuxReceiver strangerSocket{1};
+    CHECK(strangerSocket.start(kLoopback, 0));
+    for (std::uint16_t sequence = 0; sequence < 5; ++sequence) {
+        CHECK(strangerSocket.sendTo(harness.getServerEndpoint(), buildPacket(0x9999, sequence, sequence * kFrames, 8000)));
+    }
+    CHECK(waitUntil([&] { return harness.getEngine().getUnknownSsrcCount() == 5; }));
+    harness.startMixThread();
+    CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
 }
 
 } // namespace
 
 int main() {
     eachListenerHearsTheOthersAtUnity();
+    mutedSourceIsLeftOut();
+    halfVolumeHalvesAmplitude();
+    silentListenersGetNothing();
+    unknownSsrcIsDropped();
     std::cout << "mix_engine: all passed\n";
     return 0;
 }
