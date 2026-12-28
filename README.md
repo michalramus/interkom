@@ -353,11 +353,13 @@ target is the start level's T.
 ## Mixer
 
 `Mixer` (`lib/src/Mixer.hpp`) is an `Input` that sums its inputs into one chunk,
-each times an integer weight: `sum(weight * x)`, accumulated in int64 and
+each times its weight over `kUnityWeight` (128 = gain 1.0): `sum(weight * x)`
+accumulated in int64, shifted right by 7 with rounding to nearest, then
 saturated (never wrapped) to int32; clipping to int16 happens on the way out.
+Headroom: 128 full-scale inputs at weight 255 peak near 2^23, far inside int32.
 Mixers nest. Mix-minus is one `Mixer` of everyone plus a `Subtractor` per
 listener that takes the listener's own input back out of the sum, exactly. The
-server publishes every client's jitter buffer with weight 1.
+server publishes every client's jitter buffer with weight `kUnityWeight`.
 
 - **Layout.** The list of `Entry {input, weight}` being mixed. An input appears
   at most once, weight is `1..kMaxWeight` (255), at most `kMaxInputs` (128)
@@ -383,6 +385,7 @@ server publishes every client's jitter buffer with weight 1.
     true without publishing if unchanged.
   - `weight(input)`: weight in the latest published layout (0 if absent),
     whether or not the real-time side mixes with it yet.
+  - `canPublish()`: the next `publish()` / `setWeight()` finds a free vector.
   - `synced()`: the real-time side has mixed with the latest published layout,
     so the mix is exactly what `weight()` says.
   - `version()` / `seenVersion()`: version of the latest published layout / of
@@ -449,5 +452,36 @@ clients (groups and per-group mute/deaf/volume) and the active SEND-TOs.
   listener's volume for that group. Weight 0 drops the source.
 - `isSilent(listener)`: empty mix, so the server sends that client no RTP.
   `needsRtpFrom(client)`: somebody hears the client.
-- The Mixer multiplies by integer weights, so 128 = unity needs the mix scaled
-  down by 128 (a right shift by 7) before use.
+- The weights go to the Mixer as they are: its `kUnityWeight` is 128.
+
+## Mix engine
+
+`MixEngine` (`lib/src/mix/MixEngine.hpp`) is the server's audio core on one
+`RtpDemuxReceiver`. Per source (client microphone): a `JitterBuffer` fed by the
+SSRC callback, then an input `DspChain`. Per listener: a `Mixer` of the source
+chains it hears, an output `DspChain` (limiter) and an RTP packetiser.
+
+- **API (control thread).** `addSource(clientId, ssrc, jitter, inputDsp)`,
+  `removeSource`, `addListener(clientId, endpoint, serverSsrc, outputDsp)`,
+  `removeListener`, `applyRouting(routing)`, `updateDsp`, `updateOutputDsp`,
+  stats (`getSentPacketCount`, `getUnknownSsrcCount`, `getJitterStats`).
+  Layouts are rebuilt from the latest routing on every add/remove/routing, and
+  only changed ones are published. A call that would publish to a mixer with no
+  free layout slot returns false and changes nothing: retry after a tick.
+- **tick() (mix thread).** Pulls every source's jitter buffer (heard or not, so
+  no inbox fills with stale audio), then each non-silent listener's chain, and
+  sends one packet per listener. It never allocates, locks or waits.
+- **Silent listeners.** An empty layout (routing `isSilent`, or none of its
+  sources added yet) sends nothing; its RTP timestamp keeps advancing, its
+  sequence does not.
+- **Freeing.** The mix thread walks an immutable snapshot (lists of sources and
+  listeners) behind one atomic pointer. A change publishes new layouts and a
+  new snapshot, then retires what was removed (and the old snapshot) tagged with
+  the tick count the mix thread has started. Two seq_cst fences (control after
+  publishing, mix thread after counting a tick) make sure every later tick sees
+  the change, so a retired item is freed, on the control thread, once that tick
+  has finished. `removeSource` unregisters the SSRC before retiring, so the
+  receive thread no longer touches the jitter buffer.
+- **Packets.** RTP version 2, no padding/extension/CSRC, marker 0, payload type
+  `MixEngineConfig::payloadType` (96), sequence from 0, timestamp in samples,
+  SSRC = the listener's `serverSsrc`, payload `framesPerChunk` L16 big-endian.
