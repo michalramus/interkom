@@ -16,7 +16,7 @@ class EndpointCell {
   public:
     // Writer thread. Skips the write when the endpoint did not change.
     void store(const UdpEndpoint& endpoint) {
-        const std::array<std::uint64_t, kWordCount> nextWords = toWords(endpoint);
+        const std::array<std::uint64_t, kWordCount> nextWords = convertToWords(endpoint);
         const std::uint32_t nextLength = std::min<std::uint32_t>(endpoint.length, kStoredBytes);
         if (writerLength_ == nextLength && writerWords_ == nextWords) {
             return;
@@ -64,7 +64,7 @@ class EndpointCell {
     static constexpr std::size_t kWordCount = 4;
     static constexpr std::uint32_t kStoredBytes = kWordCount * sizeof(std::uint64_t); // holds a sockaddr_in6
 
-    static std::array<std::uint64_t, kWordCount> toWords(const UdpEndpoint& endpoint) {
+    static std::array<std::uint64_t, kWordCount> convertToWords(const UdpEndpoint& endpoint) {
         std::array<std::uint64_t, kWordCount> words{};
         std::memcpy(words.data(), endpoint.storage.data(), std::min<std::size_t>(endpoint.length, kStoredBytes));
         return words;
