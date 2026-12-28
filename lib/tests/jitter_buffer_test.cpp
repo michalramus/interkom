@@ -258,6 +258,56 @@ void unmarkedGapBehavesAsBefore() {
     CHECK(idleStats.concealed == 200 && idleStats.targetDepthChunks == 2);
 }
 
+// A copy of the marked first packet arriving after one real loss is not a new talkspurt.
+void duplicateMarkedPacketKeepsTheLoss() {
+    Rig rig{makeTalkspurtConfig()};
+    rig.send(0, true);
+    rig.pull();
+    for (std::uint32_t k = 1; k < 18; ++k) {
+        if (k != 15) {
+            rig.send(k);
+        }
+        rig.pull();
+    }
+    CHECK(rig.jb.getStats().concealed == 1);
+    rig.send(0, true);
+    rig.send(18);
+    CHECK(rig.pull() == getChunkOf(getValue(16)));
+    CHECK(rig.jb.getStats().concealed == 1);
+}
+
+// A marked packet reordered behind its successor must not throw the successor away.
+void reorderedMarkedPacketKeepsTheSuccessor() {
+    Rig rig{makeTalkspurtConfig()};
+    for (std::uint32_t k = 0; k < 15; ++k) {
+        rig.send(k);
+        rig.pull();
+    }
+    for (std::uint32_t k = 15; k < 18; ++k) {
+        rig.pull(); // 15, 16 and 17 never arrive
+    }
+    rig.send(19);
+    rig.send(18, true);
+    rig.pull();
+    rig.pull();
+    CHECK(rig.pull() == getChunkOf(getValue(18)));
+    CHECK(rig.pull() == getChunkOf(getValue(19)));
+}
+
+// A marked packet from before the idle gap does not restore the level or the loss count.
+void staleMarkedPacketAfterIdleDoesNothing() {
+    Rig rig{makeTalkspurtConfig()};
+    playInOrder(rig, 0, 30);
+    JitterBufferTestAccess::setLevel(rig.jb, 1);
+    for (std::uint32_t k = 0; k < 250; ++k) {
+        rig.pull();
+    }
+    rig.send(5, true);
+    rig.pull();
+    const JitterBuffer::Stats stats = rig.jb.getStats();
+    CHECK(stats.concealed == 200 && stats.targetDepthChunks == 2);
+}
+
 void startupBacklogIsAnchored() {
     Rig rig{makeConfig()};
     for (std::uint32_t n = 0; n < 10; ++n) {
@@ -745,6 +795,9 @@ int main() {
     markedPacketAfterGapIsNotALoss();
     markedPacketAfterIdleKeepsTheLevel();
     unmarkedGapBehavesAsBefore();
+    //DUP
+    reorderedMarkedPacketKeepsTheSuccessor();
+    staleMarkedPacketAfterIdleDoesNothing();
     startupBacklogIsAnchored();
     depthStopsAtTheFirstHole();
     inboxFullDropsPackets();

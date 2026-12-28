@@ -156,7 +156,9 @@ class JitterBuffer final : public Input {
     void anchor();
     void accept(const Chunk& chunk);
     // A marked packet ends a pause: the silent slots before it are not lost, and the level stays.
-    void startTalkspurt();
+    void startTalkspurt(const Chunk& chunk);
+    // True if the packet is ahead of the cursor and newer than everything queued.
+    bool isFreshStart(const Chunk& chunk) const;
     void restart();
     // The cursor finished a slot. Returns false when the stream stopped (restart() has run).
     bool finish(bool isReal);

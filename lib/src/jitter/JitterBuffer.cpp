@@ -481,7 +481,18 @@ void JitterBuffer::anchor() {
     }
 }
 
-void JitterBuffer::startTalkspurt() {
+bool JitterBuffer::isFreshStart(const Chunk& chunk) const {
+    if (computeDistance(getSlotTimestamp(), chunk.timestamp) < 0) {
+        return false;
+    }
+    const auto isSameOrNewer = [&](const Chunk& queued) { return !isBefore(queued.timestamp, chunk.timestamp); };
+    return std::none_of(store_.begin(), store_.end(), isSameOrNewer);
+}
+
+void JitterBuffer::startTalkspurt(const Chunk& chunk) {
+    if (!isFreshStart(chunk)) {
+        return; // late, duplicate or reordered: handled as an unmarked packet
+    }
     // Concealed is bumped on this thread only, so the missing slots are all in it.
     if (streamStarted_ && streamPlaying_ && missingSlots_ > 0) {
         concealedCount_.fetch_sub(missingSlots_, std::memory_order_relaxed);
@@ -497,7 +508,7 @@ void JitterBuffer::startTalkspurt() {
 void JitterBuffer::accept(const Chunk& chunk) {
     receivedCount_.fetch_add(1, std::memory_order_relaxed);
     if (chunk.isTalkspurtStart) {
-        startTalkspurt();
+        startTalkspurt(chunk);
     }
     if (!streamStarted_) {
         isIdleResumable_ = false;
