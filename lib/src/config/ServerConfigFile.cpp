@@ -98,7 +98,7 @@ std::optional<std::string> readClientBlock(const std::string& sourceName, const 
                                            ServerSettings& settings) {
     if (auto error = checkLabelCount(sourceName, block, 1)) return error;
     ClientEntry client;
-    client.id = block.labels[0];
+    client.id = toLowerAscii(block.labels[0]);
     if (settings.findClient(client.id) != nullptr) {
         return formatConfigError(sourceName, block.line, "duplicate " + formatLabeled("client", client.id));
     }
@@ -116,10 +116,10 @@ std::optional<std::string> readClientBlock(const std::string& sourceName, const 
     recordLines(settings.lines, prefix, block);
     if (jitterBlock != nullptr) {
         if (auto error = checkLabelCount(sourceName, *jitterBlock, 0)) return error;
-        JitterConfig scratch;
+        JitterConfig scratchJitter;
         ConfigReader jitterReader(sourceName, jitterBlock->body, context + " jitter");
         jitterReader.readOverrides(
-            [&](std::string_view name, const hcl::Value& value) { return assignJitterField(scratch, name, value); },
+            [&](std::string_view name, const hcl::Value& value) { return assignJitterField(scratchJitter, name, value); },
             client.jitterOverrides);
         if (auto error = jitterReader.finish({})) return error;
         settings.lines[prefix + ".jitter"] = jitterBlock->line;
@@ -142,6 +142,9 @@ std::optional<std::string> readGroupBlock(const std::string& sourceName, const B
     ConfigReader reader(sourceName, block.body, formatLabeled("group", group.id));
     reader.readString("name", group.name);
     reader.readStringList("members", group.members);
+    for (std::string& member : group.members) {
+        member = toLowerAscii(member);
+    }
     recordLines(settings.lines, "group." + group.id, block);
     if (auto error = reader.finish({})) return error;
     settings.groups.push_back(std::move(group));
@@ -248,19 +251,19 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     if (server.sessionTimeoutS == 0) return fail("server.sessionTimeoutS", "sessionTimeoutS must be > 0");
     if (server.pingIntervalMs == 0) return fail("server.pingIntervalMs", "pingIntervalMs must be > 0");
 
-    ServerConfig common;
-    common.audio = settings.audio;
-    common.bindAddress = server.bindAddress;
-    common.statsInterval = std::chrono::seconds(server.statsIntervalS);
-    common.rtPriorityOffset = static_cast<int>(std::min<std::uint32_t>(server.rtPriorityOffset, 1000));
+    ServerConfig commonServerConfig;
+    commonServerConfig.audio = settings.audio;
+    commonServerConfig.bindAddress = server.bindAddress;
+    commonServerConfig.statsInterval = std::chrono::seconds(server.statsIntervalS);
+    commonServerConfig.rtPriorityOffset = static_cast<int>(std::min<std::uint32_t>(server.rtPriorityOffset, 1000));
     if (auto error = validate(settings.audio)) return fail("audio", *error);
-    if (auto error = validate(common)) return fail("server", *error);
+    if (auto error = validate(commonServerConfig)) return fail("server", *error);
 
     for (const auto& [link, profile] : settings.jitterProfiles) {
         if (!isLinkName(link)) {
             return fail("jitter." + link, "link of " + formatLabeled("jitter", link) + " must be ethernet or wifi");
         }
-        ServerConfig profileConfig = common;
+        ServerConfig profileConfig = commonServerConfig;
         profileConfig.jitter = profile;
         if (auto error = validate(profileConfig)) return fail("jitter." + link, formatLabeled("jitter", link) + ": " + *error);
     }
@@ -271,10 +274,15 @@ std::optional<std::string> validate(const ServerSettings& settings) {
         if (client.link && !isLinkName(*client.link)) {
             return fail(prefix + ".link", "link of " + formatLabeled("client", client.id) + " must be ethernet or wifi");
         }
-        ServerConfig clientConfig = common;
-        clientConfig.jitter = getEffectiveJitter(settings, client, client.link.value_or("ethernet"));
-        if (auto error = validate(clientConfig)) {
-            return fail(prefix + ".jitter", formatLabeled("client", client.id) + ": " + *error);
+        const std::vector<std::string> checkedLinks =
+            client.link ? std::vector<std::string>{*client.link} : std::vector<std::string>{"ethernet", "wifi"};
+        for (const std::string& link : checkedLinks) {
+            ServerConfig clientConfig = commonServerConfig;
+            clientConfig.jitter = getEffectiveJitter(settings, client, link);
+            if (auto error = validate(clientConfig)) {
+                return fail(prefix + ".jitter", formatLabeled("client", client.id) + " with " +
+                                                    formatLabeled("jitter", link) + ": " + *error);
+            }
         }
     }
     for (const GroupEntry& group : settings.groups) {
@@ -290,13 +298,14 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     return std::nullopt;
 }
 
-EffectiveClientConfig resolveClientConfig(const ServerSettings& settings, const std::string& clientId,
+EffectiveClientConfig resolveClientConfig(const ServerSettings& settings, const std::string& queriedClientId,
                                           const std::string& reportedLink) {
+    const std::string clientId = toLowerAscii(queriedClientId);
     EffectiveClientConfig effectiveConfig;
     effectiveConfig.audio = settings.audio;
     effectiveConfig.pingIntervalMs = settings.server.pingIntervalMs;
     const ClientEntry* client = settings.findClient(clientId);
-    const std::string link = client && client->link ? *client->link : (reportedLink.empty() ? "ethernet" : reportedLink);
+    const std::string link = client && client->link ? *client->link : (isLinkName(reportedLink) ? reportedLink : "ethernet");
     effectiveConfig.jitter = client ? getEffectiveJitter(settings, *client, link) : settings.getJitterProfile(link);
     if (client == nullptr) {
         return effectiveConfig;

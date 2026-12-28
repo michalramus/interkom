@@ -232,6 +232,38 @@ void unknownClientGetsNothing() {
     CHECK(stranger.audio.sampleRate == 24000 && stranger.pingIntervalMs == 500);
 }
 
+void overridesAreCheckedAgainstEveryProfile() {
+    const std::string text = "jitter \"wifi\" {\n  depthLevelsChunks = [4, 10]\n}\nclient \"" + std::string(kUuidAnna) +
+                             "\" {\n  jitter {\n    startLevel = 3\n  }\n}\n";
+    const std::string error = validateText(text);
+    CHECK(hasText(error, kUuidAnna) && hasText(error, "wifi"));
+    const std::string forcedEthernet = "jitter \"wifi\" {\n  depthLevelsChunks = [4, 10]\n}\nclient \"" +
+                                       std::string(kUuidAnna) +
+                                       "\" {\n  link = \"ethernet\"\n  jitter {\n    startLevel = 3\n  }\n}\n";
+    CHECK(validateText(forcedEthernet).empty());
+}
+
+void unknownReportedLinkUsesEthernetProfile() {
+    const ServerSettings settings = loadOk(kFullText);
+    for (const char* link : {"WiFi", "lte", ""}) {
+        CHECK(resolveClientConfig(settings, kUuidBen, link).jitter.storeChunks == 128);
+        CHECK(resolveClientConfig(settings, "99999999-9999-4999-8999-999999999999", link).jitter.storeChunks == 128);
+    }
+}
+
+void idsAreLowercased() {
+    const std::string upperAnna = "11111111-AAAA-4111-8111-111111111111";
+    const std::string lowerAnna = "11111111-aaaa-4111-8111-111111111111";
+    const ServerSettings settings = loadOk("client \"" + upperAnna + "\" {\n  name = \"A\"\n}\ngroup \"g\" {\n  members = [\"" +
+                                           upperAnna + "\"]\n}\n");
+    CHECK(settings.clients[0].id == lowerAnna && settings.groups[0].members[0] == lowerAnna);
+    CHECK(!validate(settings).has_value());
+    CHECK(resolveClientConfig(settings, upperAnna, "").isKnown);
+    CHECK(resolveClientConfig(settings, upperAnna, "").groups.size() == 1);
+    const std::string error = loadError("client \"" + upperAnna + "\" {}\nclient \"" + lowerAnna + "\" {}\n");
+    CHECK(hasText(error, "server.hcl:2: duplicate client"));
+}
+
 void duplicateAttributesAreRejected() {
     CHECK(loadError("server {\n  rtpPort = 1\n  rtpPort = 2\n}\n") == "server.hcl:3: duplicate attribute 'rtpPort'");
     CHECK(loadError("jitter \"wifi\" {\n  storeChunks = 1\n  storeChunks = 2\n}\n") ==
@@ -289,6 +321,9 @@ int main() {
     clientOverridesApplyOnProfile();
     resolveListsGroupsAndOtherClients();
     unknownClientGetsNothing();
+    overridesAreCheckedAgainstEveryProfile();
+    unknownReportedLinkUsesEthernetProfile();
+    idsAreLowercased();
     duplicateAttributesAreRejected();
     dbPathIsRelativeToConfigDir();
     loadFileSetsConfigDir();

@@ -11,6 +11,14 @@ inline std::string formatSettingsError(const std::string& sourceName, int line, 
     return sourceName + (line > 0 ? ":" + std::to_string(line) : "") + ": " + message;
 }
 
+// ASCII lowercase copy, the canonical form of ids.
+inline std::string toLowerAscii(std::string text) {
+    for (char& letter : text) {
+        letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+    }
+    return text;
+}
+
 // 8-4-4-4-12 hex digits.
 inline bool isUuid(const std::string& text) {
     if (text.size() != 36) {
