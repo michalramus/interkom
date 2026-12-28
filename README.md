@@ -85,7 +85,8 @@ macOS: nothing to do (uses a QoS class).
 | `lib/src/rtp/` | uvgRTP sender/receiver |
 | `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
 | `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
-| `lib/src/config/` | HCL config models: `ServerConfigFile`, `ClientConfigFile`, `resolveClientConfig()` |
+| `lib/src/config/` | HCL config models: `ServerConfigFile`, `ClientConfigFile`, `resolveClientConfig()`, `resolveClientDsp()` |
+| `lib/src/dsp/` | int32 fixed-point DSP: `Biquad`, `Eq`, `Compressor`, `Limiter`, `DspChain`, `DspNode<Stage>` |
 | `lib/src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
 | `docs/protocol/` | [RAPTOR control protocol](docs/protocol/README.md): framing, commands, sequences (not implemented yet) |
 | `docs/mix-tree/` | plan for a mixer/subtractor tree and for audio quality (Polish, not implemented) |
@@ -265,9 +266,10 @@ with a short comment: `config/server.hcl`, `config/client.hcl`. Fields left out 
 their defaults; an unknown attribute or block, a wrong type or a bad value is an
 error `config: <file>:<line>: <message>` and the program exits.
 
-- `interkom-server --config server.hcl ...`: the `server`, `audio`, `jitter "<link>"`
-  (`ethernet`, `wifi`; any `JitterConfig` field), `client "<uuid>"` and `group "<gid>"`
-  blocks. Client ids are lowercased on load. A client may force its link and override single jitter fields. Until the
+- `interkom-server --config server.hcl ...`: the `server`, `audio`, `dsp` (see [DSP](#dsp)),
+  `jitter "<link>"` (`ethernet`, `wifi`; any `JitterConfig` field), `client "<uuid>"` and `group "<gid>"`
+  blocks. Client ids are lowercased on load. A client may force its link and override single jitter
+  fields and single `dsp { input { ... } }` fields. Until the
   session protocol exists every command-line client uses the `ethernet` profile.
 - `interkom-client-cli --config client.hcl ...`: the `client` block (id, link, server,
   ports, volume, gain) and the `device` block (`DeviceConfig`). A missing `id` is
@@ -275,6 +277,34 @@ error `config: <file>:<line>: <message>` and the program exits.
   protocol delivers the audio settings (phase 12) the client CLI uses the default audio settings.
 - `--check-config <file>` (either program) validates the file, prints a summary and
   exits 0, or prints the error and exits 1.
+
+## DSP
+
+`lib/src/dsp/`, configured by the `dsp` block of `server.hcl` (not yet in the audio graph).
+`dsp.input` runs on each client's microphone: highpass → lowpass → eq (4 bands) →
+compressor → limiter; `dsp.output` is a limiter on every output mix. Disabled stages are
+skipped (bit-exact). Missing blocks are disabled, except the output limiter (-1 dB).
+A `client` block may hold `dsp { input { ... } }` with single fields that replace the
+global ones (`resolveClientDsp()`). Levels are dBFS against int16 full scale (32767).
+Validated (enabled stages only): frequency 10 Hz .. below `sampleRate / 2`, q in (0, 20],
+gain -15..15 dB, threshold -60..0, ratio 1..20, attack 0.1..1000 ms, release 1..5000 ms,
+makeup and knee 0..24 dB, ceiling -40..0.
+
+- **Biquad**: RBJ Audio EQ Cookbook (highpass, lowpass, peaking, lowShelf, highShelf;
+  highpass/lowpass in the chain are Butterworth, q = 1/sqrt(2)). Coefficients designed in
+  double on the control thread, applied as Q4.27 int32 in direct form I with an int64
+  accumulator; the rounding remainder is fed into the next sample (first-order error
+  feedback), so a highpass removes DC exactly. Samples and history saturate at ±2^27.
+- **Compressor**: feed-forward, peak envelope with one-pole attack/release (Q2.30
+  coefficients `1 - exp(-1/(t·fs))`), envelope in Q.8 samples. Gain from a table built on the
+  control thread (32 steps per octave of envelope, linear interpolation, Q8.24), soft knee as
+  in Giannoulis et al.: no libm per sample.
+- **Limiter**: instant attack, one-pole release, no lookahead; gain `ceiling / |x|` per sample
+  (integer division), output also clipped to the ceiling, so it never exceeds it.
+- **Threads**: as `Mixer`. `setConfig()` on the control thread publishes a whole parameter set
+  into a 3-slot pool (`ParameterPool`); `produce()` takes the latest with one atomic load. A
+  third publish between two ticks returns false (retry after a tick). Filter state survives
+  updates. `produce()` never allocates (checked in `dsp_test`).
 
 ## State DB
 
