@@ -26,10 +26,14 @@ this client, resolved by the server (globals, link profile, client overrides).
 | `groups.<gid>.mute` | bool | this client is muted in the group |
 | `groups.<gid>.deaf` | bool | this client is deaf in the group |
 | `groups.<gid>.volume` | percent | how loud this client hears the group |
-| `clients` | list of uuid | other known clients (targets for SEND-TO and ALARM), without this client |
+| `clients` | list of uuid | other known clients (targets for SEND-TO and ALARM), without this client; empty if unknown |
 | `clients.<uuid>.name` | text | display name of that client |
 
-The client applies all values. A change of `audio.*` or `jitter.*` MAY restart
+An unknown client (id not in the server config) gets `known:0`, an empty `name`,
+empty `groups` and empty `clients`.
+
+The client applies all values, except mute/deaf values of groups with a pending
+slot (see [Retried commands](README.md#retried-commands)). A change of `audio.*` or `jitter.*` MAY restart
 its audio streams.
 
 ## Class 1: session
@@ -48,26 +52,34 @@ again to re-register.
 | `link` | enum `ethernet` `wifi` | yes | selects the jitter link profile (a client override may force another) |
 | `appVersion` | text | yes | client application version |
 
-Response 0 args: `rtpPort` (uint, the server's single UDP RTP port) plus every
-[client config key](#client-config-keys).
+Response 0 args: `serverRtpPort` (uint, the server's single UDP RTP port),
+`versions` (list of uint, see [Versions](README.md#versions)) plus every
+[client config key](#client-config-keys). The prefix version is the server's
+highest supported one; the client MUST accept it.
 
 | Code | When |
 |---|---|
-| 409 | `ssrc` is held by another session; pick a new SSRC and register again |
+| 409 | `ssrc` is held by another session; no session is created; pick a new SSRC and register again |
+| 505 | version not supported; carries `versions`; the client retries every 60 s |
 | 422 | arg missing or invalid |
 
-An unknown client id still gets 0: `known:0`, empty `name`, empty `groups`. The
-server logs it and records it in the DB.
+An unknown client id still gets 0 (see the config keys). The server logs it and
+records it in the DB. An unknown client has no groups: its mute/deaf commands
+are answered 0 without effect on the mixes, and SEND-TO, ALARM and RELOAD from
+it get 403.
+
+A REGISTER with the client id of an existing session replaces that session and
+closes its old connection.
 
 ```
 RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0
-RAPTOR:1:1|0~REGISTER-1-1-34~rtpPort:5004~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage,foh~groups.stage.name:Stage\c left\pright~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~groups.foh.name:FOH~groups.foh.mute:1~groups.foh.deaf:0~groups.foh.volume:80~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01,7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben~clients.7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f.name:Cleo
+RAPTOR:1:1|0~REGISTER-1-1-35~serverRtpPort:5004~versions:1~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage,foh~groups.stage.name:Stage\c left\pright~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~groups.foh.name:FOH~groups.foh.mute:1~groups.foh.deaf:0~groups.foh.volume:80~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01,7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben~clients.7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f.name:Cleo
 ```
 
 Unknown client, and an SSRC conflict:
 
 ```
-RAPTOR:1:1|0~REGISTER-1-1-25~rtpPort:5004~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben
+RAPTOR:1:1|0~REGISTER-1-1-25~serverRtpPort:5004~versions:1~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:~clients:
 RAPTOR:1:1|409~REGISTER-1-1-1~error:ssrc in use
 ```
 
@@ -81,17 +93,23 @@ Keep-alive, every `ping.intervalMs`, forever.
 
 Response 0: no args. 440: reconnect and register.
 
+A connection that sends PING without a session of its own (it never registered,
+or its session ended) gets 440; a `clientId` that is not its session's gets 440
+too.
+
 ```
 RAPTOR:1:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
 RAPTOR:1:2|0~PING-1-2-0
-RAPTOR:1:2|440~PING-1-2-1~error:no session
+RAPTOR:1:2|440~PING-1-2-1~error:no session for this connection
 ```
 
 ### BYE (1-3), both, session
 
 Ends the session. The receiver answers, then the sender closes the connection.
 
-- C→S: the server drops the session at once (RTP reset).
+- C→S: the server drops the session at once (RTP reset). Without BYE the
+  session outlives the TCP connection (see
+  [Connection lifecycle](README.md#connection-lifecycle)).
 - S→C: e.g. server shutdown. The client reconnects every 1 s as usual.
 
 | Arg | Type | Required | Meaning |
@@ -154,7 +172,13 @@ Set this client's mute or deaf state, per group or in all its groups.
 |---|---|---|---|
 | `group` | gid | no | the group; absent = all groups of the client |
 
-Response 0: no args. 404: unknown group, or the client is not a member.
+Response 0: no args. 404: group not in the config, or the client is not a
+member. An unknown client always gets 0, with no effect on the mixes.
+
+The server applies a C→S command, answers it, and drops its own pending S→C
+slot that overlaps it. A client that gets an S→C command overlapping its own
+pending slot answers 0 and ignores it. See
+[Client and server commands that cross](README.md#client-and-server-commands-that-cross).
 
 ```
 RAPTOR:1:3|MUTE-2-5-1~group:stage
@@ -174,8 +198,10 @@ RAPTOR:1:8|404~UNDEAF-2-8-1~error:unknown group
 Sent to every registered client after a successful reload. Not retried: a client
 that loses the connection gets the config in its next REGISTER response.
 
-Args: every [client config key](#client-config-keys) (no `rtpPort`). The client
-replaces its whole config, including its mute/deaf state. Response 0: no args.
+Args: every [client config key](#client-config-keys) (no `serverRtpPort`, no
+`versions`). The client replaces its whole config, including its mute/deaf
+state, except groups with a pending slot (pending state wins). Response 0: no
+args.
 
 ```
 RAPTOR:1:12|CONF-CHG-3-1-28~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage~groups.stage.name:Stage~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben
@@ -185,7 +211,8 @@ RAPTOR:1:12|0~CONF-CHG-3-1-0
 ### RELOAD (3-2), C→S
 
 Reloads the server config file, as a file change does. Accepted without a
-session (for admin tools). Valid config: the server applies it, cleans clients
+session (for admin tools); a connection whose session belongs to an unknown
+client gets 403. Valid config: the server applies it, cleans clients
 removed from the config out of the DB, sends CONF-CHG to every registered
 client, then answers 0. Invalid config: the old config stays, nothing is sent,
 the error is logged and returned.
@@ -194,6 +221,7 @@ No args. Response 0: no args.
 
 | Code | When |
 |---|---|
+| 403 | the session's client is unknown |
 | 460 | the config does not load or validate; `error` is `<file>:<line>: <message>` |
 
 ```
@@ -215,16 +243,20 @@ otherwise 422.
 ### SEND-TO (4-1), C→S, session, retried
 
 Starts talking to a target. At most one SEND-TO per client is active; a new one
-replaces it. Re-registration drops it; the client sends it again if its user
-still holds it.
+replaces it. Re-registration drops it (the server forgets the talk state with
+the session); the client sends it again if its user still holds it.
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
 | `client` or `group` | | yes | the target |
 | `exclusive` | bool | yes | 1 = only the target hears me; 0 = the target and my groups (by my mute state) |
 
-Response 0: no args. 404: unknown client or group. The target does not need to
-be online.
+| Code | When |
+|---|---|
+| 403 | the sender is an unknown client |
+| 404 | client or group not in the config; the client clears its talk state and shows it |
+
+Response 0: no args. The target does not need to be online.
 
 ```
 RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1
@@ -237,7 +269,8 @@ RAPTOR:1:13|422~SEND-TO-4-1-1~error:client and group both given
 
 ### SEND-STOP (4-2), C→S, session, retried
 
-Stops the active SEND-TO. Answers 0 also when none is active.
+Stops the active SEND-TO. Answers 0 also when none is active, and also to an
+unknown client.
 
 No args. Response 0: no args.
 
@@ -249,29 +282,31 @@ RAPTOR:1:14|0~SEND-STOP-4-2-0
 ### ALARM (4-3), C→S→C, session
 
 Makes the target play an attention sound for a time. `duration:0` stops a
-playing alarm. Not retried.
+playing alarm; it is a normal ALARM. Not retried.
 
 C→S:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `client` or `group` | | yes | the target |
+| `client` or `group` | | yes | the target; may be the sender itself, a group need not include the sender |
 | `duration` | uint 0..60 | yes | seconds |
 
-The server sends ALARM S→C to every connected target client (not to the
-sender), then answers 0 without waiting for their responses.
+The server sends ALARM S→C to every connected target client (a group: every
+connected member, the sender too if it is one), then answers 0 without waiting
+for their responses.
 
 | Code | When |
 |---|---|
-| 404 | unknown client or group |
-| 480 | no target client is connected |
+| 403 | the sender is an unknown client |
+| 404 | client or group not in the config |
+| 480 | no target client is connected: a client in the config that is offline or never connected, or a group without a connected member |
 
 S→C:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
 | `from` | uuid | yes | the client that raised the alarm |
-| `group` | gid | no | present when the alarm was sent to a group |
+| `client` or `group` | | yes | exactly one: the kind of target. `client` is the receiver's own id |
 | `duration` | uint 0..60 | yes | seconds; a new alarm replaces a playing one |
 
 Response 0: no args.
@@ -279,8 +314,10 @@ Response 0: no args.
 ```
 RAPTOR:1:15|ALARM-4-3-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:5
 RAPTOR:1:15|0~ALARM-4-3-0
-RAPTOR:1:7|ALARM-4-3-2~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~duration:5
+RAPTOR:1:7|ALARM-4-3-3~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:5
 RAPTOR:1:7|0~ALARM-4-3-0
+RAPTOR:1:3|ALARM-4-3-3~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~group:foh~duration:10
+RAPTOR:1:3|0~ALARM-4-3-0
 RAPTOR:1:16|ALARM-4-3-2~group:foh~duration:10
 RAPTOR:1:16|480~ALARM-4-3-1~error:no target connected
 ```
@@ -288,17 +325,21 @@ RAPTOR:1:16|480~ALARM-4-3-1~error:no target connected
 ## Errors on any command
 
 The requests below are wrong on purpose: argc does not match, name does not
-match class and id, unknown command, unparsable name, unsupported version.
+match a known class and id, unknown class/id, unparsable name, unsupported
+version. A class/id pair that is not a command is 501, even with a known class;
+400 is only for a known pair with a wrong name or argc.
 
 ```
 RAPTOR:1:17|MUTE-2-5-2~group:stage
 RAPTOR:1:17|400~MUTE-2-5-1~error:argc 2 but 1 args
-RAPTOR:1:18|MUTE-2-9-0
-RAPTOR:1:18|400~MUTE-2-9-1~error:name does not match class and id
-RAPTOR:1:19|FOO-7-1-0
-RAPTOR:1:19|501~FOO-7-1-1~error:unknown command
+RAPTOR:1:18|UNMUTE-2-5-0
+RAPTOR:1:18|400~UNMUTE-2-5-1~error:name does not match class and id
+RAPTOR:1:19|MUTE-2-9-0
+RAPTOR:1:19|501~MUTE-2-9-1~error:unknown command
+RAPTOR:1:22|FOO-7-1-0
+RAPTOR:1:22|501~FOO-7-1-1~error:unknown command
 RAPTOR:1:20|mute
 RAPTOR:1:20|400~ERROR-0-0-1~error:bad name
 RAPTOR:2:21|PING-1-2-0
-RAPTOR:1:21|505~PING-1-2-1~error:version 1 only
+RAPTOR:1:21|505~PING-1-2-2~error:version 1 only~versions:1
 ```
