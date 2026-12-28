@@ -9,8 +9,11 @@
 // Clients come from the command line, everything else is ServerConfig (Config.hpp), built at startup.
 //
 //   interkom-server [--config <file>] <ip:recv:send>...
+//   interkom-server --check-config <file>
 //
-// --config loads the jitter settings from a file (README, Config file).
+// --config loads server.hcl (README, HCL config); until the session protocol exists
+// every command-line client uses its "ethernet" jitter profile.
+// --check-config validates the file, prints a summary and exits.
 //
 // recv is the server port receiving that client's audio, send is the client's
 // port the server sends its mix to.
@@ -18,6 +21,7 @@
 #include "Clock.hpp"
 #include "Config.hpp"
 #include "cli.hpp"
+#include "config/ServerConfigFile.hpp"
 #include "jitter/JitterBuffer.hpp"
 #include "Mixer.hpp"
 #include "Subtractor.hpp"
@@ -80,13 +84,57 @@ struct Client {
     Subtractor minus;
 };
 
+// Loads and validates server.hcl, or returns the error.
+std::optional<std::string> loadServerSettings(const std::string& path, ServerSettings& settings) {
+    ServerLoadResult loaded = ServerConfigFile::loadFile(path);
+    if (!loaded.isOk()) {
+        return loaded.error;
+    }
+    if (auto error = validate(*loaded.settings)) {
+        return error;
+    }
+    settings = std::move(*loaded.settings);
+    return std::nullopt;
+}
+
+ServerConfig makeServerConfig(const ServerSettings& settings) {
+    ServerConfig config;
+    config.audio = settings.audio;
+    config.jitter = settings.getJitterProfile("ethernet");
+    config.bindAddress = settings.server.bindAddress;
+    config.statsInterval = std::chrono::seconds(settings.server.statsIntervalS);
+    config.rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
+    return config;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     ServerConfig config;
-    if (const auto error = loadConfigFlag(argc, argv, config.jitter)) {
-        std::cerr << "config: " << *error << "\n";
-        return EXIT_FAILURE;
+    if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
+        if (checkPath->error) {
+            std::cerr << "usage: " << *checkPath->error << "\n";
+            return EXIT_FAILURE;
+        }
+        ServerSettings settings;
+        if (const auto error = loadServerSettings(checkPath->value, settings)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        std::cout << describeServerSettings(settings);
+        return EXIT_SUCCESS;
+    }
+    if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
+        if (configPath->error) {
+            std::cerr << "usage: " << *configPath->error << "\n";
+            return EXIT_FAILURE;
+        }
+        ServerSettings settings;
+        if (const auto error = loadServerSettings(configPath->value, settings)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        config = makeServerConfig(settings);
     }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
@@ -106,7 +154,8 @@ int main(int argc, char** argv) {
     if (!valid) {
         std::cerr << "usage: " << argv[0] << " [--config <file>] <ip:recv:send>...  (1 to " << unsigned{Mixer::kMaxInputs}
                   << " clients)\n"
-                  << "  --config  jitter settings file\n"
+                  << "  --config  server.hcl\n"
+                  << "  --check-config <file>  validate server.hcl and print a summary\n"
                   << "  ip    client address\n"
                   << "  recv  server port receiving this client's audio\n"
                   << "  send  client port the mix is sent to\n";

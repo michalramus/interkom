@@ -39,9 +39,9 @@
 | 2 | Protocol docs `docs/protocol/`: framing, escaping, name grammar, class/id/response-code tables, all commands, sequence diagrams; user approves before code | normal |
 | 3 | Protocol codec: encode/decode, escaping, name parse, response codes, line splitter with length limit | normal |
 | 4 | HCL: tree-sitter FetchContent, `HclDocument` read/edit/atomic write, comments kept, errors with line | complex |
-| 5 | Config models: server (globals, clients + overrides, groups, DSP, link profiles), client (UUID, saved volume/gain); `validate()`; effective client config | normal |
+| 5 | Config models: server (globals, clients + overrides, groups, link profiles), client (UUID, saved volume/gain); `validate()`; effective client config | normal |
 | 6 | State DB: mute/deaf/volume per client per group, unknown clients, cleanup, round-trip | normal |
-| 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config | complex |
+| 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config; DSP config models and server.hcl blocks added here | complex |
 | 8 | Mix manager: uvgRTP multi-SSRC spike first; DSP per input, Mixer per listener, output limiter, rebuild on change, no RTP to deaf/silent clients; who-hears-whom matrix tests | complex |
 | 9 | Server A: asio TCP, REGISTER (→ CONF + mute list), PING, BYE, resets, unknown client | complex |
 | 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO/SEND-STOP, ALARM, SET-VOLUME, SET-GAIN | normal |

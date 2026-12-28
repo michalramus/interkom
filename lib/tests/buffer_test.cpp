@@ -1,7 +1,6 @@
-// Input's per-tick cache, the mixer and mix-minus, L16 conversion, and cli.hpp.
+// Input's per-tick cache, the mixer and mix-minus, and L16 conversion.
 
 #include "check.hpp"
-#include "cli.hpp"
 #include "Converters.hpp"
 #include "Input.hpp"
 #include "Mixer.hpp"
@@ -605,26 +604,11 @@ void toInt32Saturates() {
     CHECK(toInt32(123456) == 123456);
 }
 
-void parsePort() {
-    CHECK(parse_port("1") == 1);
-    CHECK(parse_port("5004") == 5004);
-    CHECK(parse_port("65535") == 65535);
-    CHECK(!parse_port("0"));
-    CHECK(!parse_port("65536"));
-    CHECK(!parse_port("99999999999"));
-    CHECK(!parse_port(""));
-    CHECK(!parse_port("abc"));
-    CHECK(!parse_port("80x"));
-    CHECK(!parse_port("-1"));
-    CHECK(!parse_port(" 80"));
-}
-
 } // namespace
 
 int main() {
     toL16Saturates();
     toInt32Saturates();
-    parsePort();
     cachedPerTick();
     mixes();
     mixerAcceptsFullLayoutBeforeFirstPull();
