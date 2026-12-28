@@ -122,6 +122,8 @@ ServerConfig makeServerConfig(const ServerSettings& settings) {
 
 int main(int argc, char** argv) {
     ServerConfig config;
+    ServerSettings runSettings;
+    std::optional<StateDb> runStateDb;
     if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
         if (checkPath->error) {
             std::cerr << "usage: " << *checkPath->error << "\n";
@@ -145,21 +147,15 @@ int main(int argc, char** argv) {
             std::cerr << "usage: " << *configPath->error << "\n";
             return EXIT_FAILURE;
         }
-        ServerSettings settings;
-        if (const auto error = loadServerSettings(configPath->value, settings)) {
+        if (const auto error = loadServerSettings(configPath->value, runSettings)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        std::optional<StateDb> stateDb;
-        if (const auto error = loadStateDb(settings, stateDb)) {
+        if (const auto error = loadStateDb(runSettings, runStateDb)) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        if (const auto error = stateDb->cleanUp(settings)) {
-            std::cerr << "state: " << *error << "\n";
-            return EXIT_FAILURE;
-        }
-        config = makeServerConfig(settings);
+        config = makeServerConfig(runSettings);
     }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
@@ -185,6 +181,13 @@ int main(int argc, char** argv) {
                   << "  recv  server port receiving this client's audio\n"
                   << "  send  client port the mix is sent to\n";
         return EXIT_FAILURE;
+    }
+
+    if (runStateDb) {
+        if (const auto error = runStateDb->cleanUp(runSettings)) {
+            std::cerr << "state: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
     }
 
     std::signal(SIGINT, on_signal);
