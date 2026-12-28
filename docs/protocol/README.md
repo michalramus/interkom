@@ -200,7 +200,7 @@ failed.
 | 422 | Invalid argument | required arg missing, wrong type, out of range, wrong combination |
 | 440 | No session | no session for this connection: it never registered, or its session ended |
 | 460 | Config invalid | RELOAD: the config file does not load; the old config stays |
-| 480 | Target offline | ALARM: no target client is connected (including a configured client that never connected) |
+| 480 | Target offline | ALARM: the target client is not connected (including a configured client that never connected) |
 | 500 | Internal error | unexpected failure on the receiver |
 | 501 | Unknown command | class/id pair not known (also a known class with an unknown id), or not accepted in this direction |
 | 505 | Version not supported | prefix version is not 1; the response carries `versions`; the receiver closes the connection after it |
