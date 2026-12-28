@@ -17,12 +17,14 @@ struct BiquadConfig {
     double frequencyHz = 1000;
     double gainDb = 0;
     double q = 1.0;
+    bool operator==(const BiquadConfig& other) const = default;
 };
 
 // A Butterworth highpass or lowpass of the input chain.
 struct FilterConfig {
     bool enabled = false;
     double frequencyHz = 1000;
+    bool operator==(const FilterConfig& other) const = default;
 };
 
 inline constexpr std::size_t kMaxEqBands = 4;
@@ -30,6 +32,7 @@ inline constexpr std::size_t kMaxEqBands = 4;
 // Bands of the equalizer, each its own biquad.
 struct EqConfig {
     std::array<BiquadConfig, kMaxEqBands> bands{};
+    bool operator==(const EqConfig& other) const = default;
 };
 
 // Feed-forward compressor; levels in dBFS relative to int16 full scale.
@@ -41,6 +44,7 @@ struct CompressorConfig {
     double releaseMs = 100;
     double makeupDb = 0;
     double kneeDb = 0;
+    bool operator==(const CompressorConfig& other) const = default;
 };
 
 // Peak limiter with instant attack; ceiling in dBFS relative to int16 full scale.
@@ -48,6 +52,7 @@ struct LimiterConfig {
     bool enabled = false;
     double ceilingDb = -1;
     double releaseMs = 50;
+    bool operator==(const LimiterConfig& other) const = default;
 };
 
 // Processing of one client's microphone: highpass, lowpass, eq, compressor, limiter.
@@ -57,16 +62,19 @@ struct InputDspConfig {
     EqConfig eq;
     CompressorConfig compressor;
     LimiterConfig limiter;
+    bool operator==(const InputDspConfig& other) const = default;
 };
 
 // Processing of every output mix.
 struct OutputDspConfig {
     LimiterConfig limiter{true, -1, 50};
+    bool operator==(const OutputDspConfig& other) const = default;
 };
 
 struct DspConfig {
     InputDspConfig input;
     OutputDspConfig output;
+    bool operator==(const DspConfig& other) const = default;
 };
 
 // The name of a filter shape as written in the config, and back; false if unknown.

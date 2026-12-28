@@ -85,6 +85,8 @@ struct JitterConfig {
     std::uint32_t marginFromChunks = 10;
     // The queue is followed across holes of at most this many missing slots; a packet beyond a longer gap is a stray.
     std::uint32_t maxHoleChunks = 8;
+
+    bool operator==(const JitterConfig& other) const = default;
 };
 
 // Turns packets that arrive whenever into exactly one chunk per pull, on time.

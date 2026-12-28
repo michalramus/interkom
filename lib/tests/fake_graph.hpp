@@ -11,6 +11,8 @@ struct FakeGraph : AudioGraph {
     struct SourceRecord {
         std::uint32_t ssrc = 0;
         JitterConfig jitter;
+        InputDspConfig inputDsp;
+        int dspUpdateCount = 0;
         UdpEndpoint peerAddress;
         std::optional<UdpEndpoint> latestEndpoint; // set by tests, as if packets came in
         std::optional<UdpEndpoint> rejectedEndpoint; // set by tests, as if packets from another IP came in
@@ -19,6 +21,8 @@ struct FakeGraph : AudioGraph {
         std::optional<UdpEndpoint> endpoint;
         std::uint32_t serverSsrc = 0;
         int endpointChangeCount = 0;
+        OutputDspConfig outputDsp;
+        int dspUpdateCount = 0;
     };
 
     std::map<std::string, SourceRecord> sources;
@@ -32,16 +36,16 @@ struct FakeGraph : AudioGraph {
         return true;
     }
     bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
-                   const InputDspConfig&, const UdpEndpoint& peerAddress) override {
+                   const InputDspConfig& inputDsp, const UdpEndpoint& peerAddress) override {
         if (isRefused() || sources.contains(clientId)) return false;
-        sources[clientId] = {ssrc, jitterConfig, peerAddress, std::nullopt, std::nullopt};
+        sources[clientId] = {ssrc, jitterConfig, inputDsp, 0, peerAddress, std::nullopt, std::nullopt};
         return true;
     }
     bool removeSource(const std::string& clientId) override { return !isRefused() && sources.erase(clientId) == 1; }
     bool addListener(const std::string& clientId, const std::optional<UdpEndpoint>& endpoint, std::uint32_t serverSsrc,
-                     const OutputDspConfig&) override {
+                     const OutputDspConfig& outputDsp) override {
         if (isRefused() || listeners.contains(clientId)) return false;
-        listeners[clientId] = {endpoint, serverSsrc, 0};
+        listeners[clientId] = {endpoint, serverSsrc, 0, outputDsp, 0};
         return true;
     }
     bool removeListener(const std::string& clientId) override { return listeners.erase(clientId) == 1; }
@@ -58,6 +62,18 @@ struct FakeGraph : AudioGraph {
     std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const override {
         const auto sourceIt = sources.find(clientId);
         return sourceIt == sources.end() ? std::nullopt : sourceIt->second.rejectedEndpoint;
+    }
+    bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp) override {
+        if (isRefused() || !sources.contains(clientId)) return false;
+        sources[clientId].inputDsp = inputDsp;
+        ++sources[clientId].dspUpdateCount;
+        return true;
+    }
+    bool updateOutputDsp(const std::string& clientId, const OutputDspConfig& outputDsp) override {
+        if (isRefused() || !listeners.contains(clientId)) return false;
+        listeners[clientId].outputDsp = outputDsp;
+        ++listeners[clientId].dspUpdateCount;
+        return true;
     }
     bool applyRouting(const Routing& routing) override {
         if (isRefused()) return false;

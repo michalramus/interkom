@@ -67,8 +67,8 @@ class MixEngine : public AudioGraph {
     bool applyRouting(const Routing& routing) override;
 
     // Control thread. False if the client is unknown or a DSP stage had no free slot (retry after a tick).
-    bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp);
-    bool updateOutputDsp(const std::string& clientId, const OutputDspConfig& outputDsp);
+    bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp) override;
+    bool updateOutputDsp(const std::string& clientId, const OutputDspConfig& outputDsp) override;
 
     // Control thread. Frees what the mix thread no longer reads; every control call does it too.
     void releaseRetired();
