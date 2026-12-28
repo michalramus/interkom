@@ -62,8 +62,8 @@ struct ServerFixture {
     ServerProtocol protocol;
     std::thread serverThread;
 
-    ServerFixture()
-        : server(serverIo, ControlServerConfig{"127.0.0.1", 0, 300ms, 20ms}),
+    explicit ServerFixture(ControlServerConfig config = ControlServerConfig{"127.0.0.1", 0, 300ms, 20ms})
+        : server(serverIo, std::move(config)),
           registry(300s, [](const std::string& clientId) { return clientId != kUuidStranger; }),
           protocol(server, registry, hooks, 5004, [this] { return SteadyTime{} + std::chrono::seconds(clockSeconds.load()); }) {
         server.start(protocol);
@@ -402,6 +402,28 @@ void testPendingRequestFailsOnClose() {
     CHECK(!responseFuture.get().has_value());
 }
 
+void testSlowReaderIsDropped() {
+    ControlServerConfig config{"127.0.0.1", 0, 300ms, 20ms};
+    config.maxQueuedWriteBytes = 64 * 1024;
+    ServerFixture fixture(config);
+    TestClient client(fixture.server.getLocalPort()); // never reads
+    registerClient(client, kUuidAnna, 111);
+    int unansweredRequestCount = 0;
+    fixture.runOnServer([&] {
+        ConnectionId connectionId = *fixture.registry.findSession(kUuidAnna)->connectionId;
+        for (int requestIndex = 0; requestIndex < 100; ++requestIndex) {
+            protocol::Frame request;
+            request.command = "BYE";
+            request.commandClass = 1;
+            request.commandId = 3;
+            request.args = {{"clientId", kUuidAnna}, {"reason", std::string(10000, 'x')}};
+            fixture.server.sendRequest(connectionId, request, [&](std::optional<protocol::Frame>) { ++unansweredRequestCount; });
+        }
+        return true;
+    });
+    CHECK(fixture.waitForServer([&] { return fixture.server.getConnectionCount() == 0 && unansweredRequestCount > 0; }));
+}
+
 // Counts ticks and stops the server from inside the first one.
 struct StoppingHandler : ControlHandler {
     ControlServer* server = nullptr;
@@ -428,6 +450,7 @@ void testStopFromTickStopsTicking() {
 } // namespace
 
 int main() {
+    testSlowReaderIsDropped();
     testStopFromTickStopsTicking();
     testRegisterResponseFormat();
     testUnknownClientRegisters();

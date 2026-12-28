@@ -39,6 +39,7 @@ struct ControlServer::Connection {
     protocol::LineSplitter lineSplitter;
     std::array<char, 4096> readBuffer{};
     std::deque<std::string> writeQueue;
+    std::size_t queuedWriteBytes = 0;
     bool isWriting = false;
     bool isClosing = false; // close once the write queue is empty
     bool isDropped = false;
@@ -247,6 +248,11 @@ std::string ControlServer::getPeerAddress(ConnectionId connectionId) const {
 
 void ControlServer::queueWrite(const std::shared_ptr<Connection>& connection, std::string bytes) {
     if (connection->isDropped) return;
+    if (connection->queuedWriteBytes + bytes.size() > config_.maxQueuedWriteBytes) {
+        dropConnection(connection);
+        return;
+    }
+    connection->queuedWriteBytes += bytes.size();
     connection->writeQueue.push_back(std::move(bytes));
     if (!connection->isWriting) writeNext(connection);
 }
@@ -265,6 +271,7 @@ void ControlServer::writeNext(const std::shared_ptr<Connection>& connection) {
                               dropConnection(connection);
                               return;
                           }
+                          connection->queuedWriteBytes -= connection->writeQueue.front().size();
                           connection->writeQueue.pop_front();
                           writeNext(connection);
                       });

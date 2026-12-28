@@ -47,6 +47,7 @@ struct ControlServerConfig {
     std::chrono::milliseconds requestTimeout{5000};
     std::chrono::milliseconds tickInterval{1000};
     std::chrono::milliseconds acceptRetryDelay{100}; // pause after a failed accept
+    std::size_t maxQueuedWriteBytes = 1024 * 1024;   // a connection over this is dropped
 };
 
 // TCP server of the RAPTOR protocol; everything runs on the io_context's thread.
