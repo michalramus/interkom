@@ -20,7 +20,9 @@ is found.
 
 ```sh
 interkom-server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
+interkom-server --check-config <file>
 interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
+interkom-client-cli --check-config <file>
 ```
 
 All arguments except `--config` are required; anything missing or unparsable prints usage and
@@ -39,7 +41,7 @@ Two clients on loopback:
 Both print one jitter buffer stats line per `statsInterval` (see
 [Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
 stops them. Settings are runtime structs built with the defaults; only the
-jitter settings can be changed, from a [config file](#config-file). Each main validates the config at startup (`validate()`,
+jitter settings can be changed, from an [HCL config file](#hcl-config). Each main validates the config at startup (`validate()`,
 prints `config: <error>` and exits on a bad value) and passes the parts to the
 components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
 stay compile-time. See [Configuration](#configuration).
@@ -83,6 +85,7 @@ macOS: nothing to do (uses a QoS class).
 | `lib/src/rtp/` | uvgRTP sender/receiver |
 | `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
 | `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
+| `lib/src/config/` | HCL config models: `ServerConfigFile`, `ClientConfigFile`, `resolveClientConfig()` |
 | `lib/src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
 | `docs/protocol/` | [RAPTOR control protocol](docs/protocol/README.md): framing, commands, sequences (not implemented yet) |
 | `docs/mix-tree/` | plan for a mixer/subtractor tree and for audio quality (Polish, not implemented) |
@@ -224,7 +227,7 @@ the same without `device`. One `JitterConfig` per server client.
 ### JitterConfig (`lib/src/jitter/JitterBuffer.hpp`)
 
 Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
-These fields can be set from a [config file](#config-file).
+These fields can be set from an [HCL config file](#hcl-config).
 
 | Field | Default | Unit | Meaning / limit |
 |---|---|---|---|
@@ -255,24 +258,22 @@ Plus, for the client, `maxFramesPerSlice >= framesPerChunk`, and the device
 period must last exactly one chunk: `device.framesPerChunk * audio.sampleRate
 == audio.framesPerChunk * device.sampleRate` (128/48000 == 32/12000).
 
-## Config file
+## HCL config
 
-`--config <file>` before the other arguments loads the `JitterConfig` fields
-from an INI-like file; without it the defaults apply. Example with every field
-and its default: `config/jitter.conf`.
+Both programs read [HCL](https://github.com/hashicorp/hcl) files. Every field
+with a short comment: `config/server.hcl`, `config/client.hcl`. Fields left out keep
+their defaults; an unknown attribute or block, a wrong type or a bad value is an
+error `config: <file>:<line>: <message>` and the program exits.
 
-```ini
-# comment
-[jitter]
-storeChunks = 128
-depthLevelsChunks = 2, 4, 10, 40
-```
-
-- Only the `[jitter]` section exists; keys are the field names above.
-- Numbers are decimal; `depthLevelsChunks` is a comma-separated list.
-- Keys missing from the file keep their defaults.
-- An error prints `config: <file>:<line>: <message>` and exits; the loaded
-  values then go through `validate()` as usual.
+- `interkom-server --config server.hcl ...`: the `server`, `audio`, `jitter "<link>"`
+  (`ethernet`, `wifi`; any `JitterConfig` field), `client "<uuid>"` and `group "<gid>"`
+  blocks. A client may force its link and override single jitter fields. Until the
+  session protocol exists every command-line client uses the `ethernet` profile.
+- `interkom-client-cli --config client.hcl ...`: the `client` block (id, link, server,
+  ports, volume, gain) and the `device` block (`DeviceConfig`). A missing `id` is
+  generated (random UUID v4) and written back, comments are kept.
+- `--check-config <file>` (either program) validates the file, prints a summary and
+  exits 0, or prints the error and exits 1.
 
 ## Stats line
 

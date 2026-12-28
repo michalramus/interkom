@@ -8,11 +8,14 @@
 // from the command line, everything else is ClientConfig (Config.hpp), built at startup.
 //
 //   interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
+//   interkom-client-cli --check-config <file>
 //
-// --config loads the jitter settings from a file (README, Config file).
+// --config loads client.hcl (README, HCL config): the device settings, and the client id is
+// generated into the file if missing. --check-config does that, prints a summary and exits.
 
 #include "audio/Audio.hpp"
 #include "cli.hpp"
+#include "config/ClientConfigFile.hpp"
 #include "Config.hpp"
 #include "jitter/JitterBuffer.hpp"
 #include "rtp/RTPReceiver.hpp"
@@ -27,11 +30,46 @@
 #include <string>
 #include <thread>
 
+namespace {
+
+// Loads client.hcl, writes the client id if missing and validates it, or returns the error.
+std::optional<std::string> loadClientSettings(const std::string& path, ClientSettings& settings) {
+    ClientConfigFile::LoadResult loaded = ClientConfigFile::loadFile(path);
+    if (!loaded.isOk()) {
+        return loaded.error;
+    }
+    if (auto error = loaded.file->ensureClientId()) {
+        return error;
+    }
+    if (auto error = validate(loaded.file->getSettings())) {
+        return error;
+    }
+    settings = loaded.file->getSettings();
+    return std::nullopt;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     ClientConfig config;
-    if (const auto error = loadConfigFlag(argc, argv, config.jitter)) {
-        std::cerr << "config: " << *error << "\n";
-        return EXIT_FAILURE;
+    if (const auto checkPath = takeLeadingFlag(argc, argv, "--check-config")) {
+        ClientSettings settings;
+        if (const auto error = loadClientSettings(*checkPath, settings)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        std::cout << "id " << settings.id << "\nserver " << settings.serverHost << ":" << settings.serverPort
+                  << "\nlink " << settings.link << "\nvolume " << settings.volume << "\ngain " << settings.gain
+                  << "\n";
+        return EXIT_SUCCESS;
+    }
+    if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
+        ClientSettings settings;
+        if (const auto error = loadClientSettings(*configPath, settings)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        config.device = settings.device;
     }
     if (const auto error = validate(config)) {
         std::cerr << "config: " << *error << "\n";
@@ -42,7 +80,8 @@ int main(int argc, char** argv) {
     const auto sendPort = argc == 4 ? parse_port(argv[3]) : std::nullopt;
     if (!receivePort || !sendPort) {
         std::cerr << "usage: " << argv[0] << " [--config <file>] <server-ip> <receive-port> <send-port>\n"
-                  << "  --config      jitter settings file\n"
+                  << "  --config      client.hcl\n"
+                  << "  --check-config <file>  validate client.hcl and print a summary\n"
                   << "  receive-port  local port the server sends our mix to\n"
                   << "  send-port     server port our mic is sent to\n";
         return EXIT_FAILURE;
