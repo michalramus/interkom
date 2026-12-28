@@ -9,9 +9,9 @@ constexpr int kFractionBits = 27;
 constexpr std::int64_t kBiquadLimit = std::int64_t{1} << 27;
 constexpr double kPi = 3.14159265358979323846;
 
-std::int32_t toFixed(double coefficient) {
-    const double scaled = std::round(coefficient * static_cast<double>(std::int64_t{1} << kFractionBits));
-    return static_cast<std::int32_t>(std::clamp(scaled, -2147483647.0, 2147483647.0));
+std::int32_t convertToFixed(double coefficient) {
+    const double scaledCoefficient = std::round(coefficient * static_cast<double>(std::int64_t{1} << kFractionBits));
+    return static_cast<std::int32_t>(std::clamp(scaledCoefficient, -2147483647.0, 2147483647.0));
 }
 
 std::int32_t saturateSample(std::int64_t sample) {
@@ -57,7 +57,7 @@ BiquadCoefficients computeBiquadCoefficients(const BiquadConfig& config, std::ui
         a2 = (amplitude + 1) - (amplitude - 1) * cosOmega - shelfTerm;
         break;
     }
-    return {toFixed(b0 / a0), toFixed(b1 / a0), toFixed(b2 / a0), toFixed(a1 / a0), toFixed(a2 / a0)};
+    return {convertToFixed(b0 / a0), convertToFixed(b1 / a0), convertToFixed(b2 / a0), convertToFixed(a1 / a0), convertToFixed(a2 / a0)};
 }
 
 void filterBiquad(const BiquadCoefficients& coefficients, BiquadState& state, std::int32_t* samples,

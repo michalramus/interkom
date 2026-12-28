@@ -6,7 +6,7 @@ namespace {
 
 constexpr double kButterworthQ = 0.70710678118654752440;
 
-BiquadConfig toBiquadConfig(const FilterConfig& filter, BiquadType type) {
+BiquadConfig makeBiquadConfig(const FilterConfig& filter, BiquadType type) {
     return {filter.enabled, type, filter.frequencyHz, 0, kButterworthQ};
 }
 
@@ -16,8 +16,8 @@ DspChain::DspChain(Input& source, std::uint32_t sampleRate)
     : Input(source.frames()), source_(source), sampleRate_(sampleRate), chunk_(source.frames()) {}
 
 bool DspChain::setConfig(const InputDspConfig& config) {
-    bool isPublished = highpass_.setConfig(toBiquadConfig(config.highpass, BiquadType::highpass), sampleRate_);
-    isPublished = lowpass_.setConfig(toBiquadConfig(config.lowpass, BiquadType::lowpass), sampleRate_) && isPublished;
+    bool isPublished = highpass_.setConfig(makeBiquadConfig(config.highpass, BiquadType::highpass), sampleRate_);
+    isPublished = lowpass_.setConfig(makeBiquadConfig(config.lowpass, BiquadType::lowpass), sampleRate_) && isPublished;
     isPublished = eq_.setConfig(config.eq, sampleRate_) && isPublished;
     isPublished = compressor_.setConfig(config.compressor, sampleRate_) && isPublished;
     return limiter_.setConfig(config.limiter, sampleRate_) && isPublished;

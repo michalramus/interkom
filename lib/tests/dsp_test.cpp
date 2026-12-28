@@ -93,7 +93,7 @@ double getSineAmplitude(const std::vector<std::int32_t>& samples, std::size_t sa
     return std::sqrt(2 * sumOfSquares / static_cast<double>(sampleCount));
 }
 
-double toDb(double ratio) {
+double convertToDb(double ratio) {
     return 20 * std::log10(ratio);
 }
 
@@ -104,12 +104,12 @@ double getWarpedRatio(double frequencyHz, double cutoffHz) {
 
 double getHighpassDb(double frequencyHz, double cutoffHz, double q) {
     const double ratio = getWarpedRatio(frequencyHz, cutoffHz);
-    return toDb(ratio * ratio / std::sqrt(std::pow(1 - ratio * ratio, 2) + std::pow(ratio / q, 2)));
+    return convertToDb(ratio * ratio / std::sqrt(std::pow(1 - ratio * ratio, 2) + std::pow(ratio / q, 2)));
 }
 
 double getLowpassDb(double frequencyHz, double cutoffHz, double q) {
     const double ratio = getWarpedRatio(frequencyHz, cutoffHz);
-    return toDb(1 / std::sqrt(std::pow(1 - ratio * ratio, 2) + std::pow(ratio / q, 2)));
+    return convertToDb(1 / std::sqrt(std::pow(1 - ratio * ratio, 2) + std::pow(ratio / q, 2)));
 }
 
 // Gain in dB of a biquad node on a steady sine.
@@ -119,7 +119,7 @@ double measureBiquadDb(const BiquadConfig& config, double frequencyHz) {
     DspNode<Biquad> node(source, kSampleRate);
     CHECK(node.setConfig(config));
     const std::vector<std::int32_t> samples = runNode(node, 4 * kSampleRate);
-    return toDb(getSineAmplitude(samples, kSampleRate) / kAmplitude);
+    return convertToDb(getSineAmplitude(samples, kSampleRate) / kAmplitude);
 }
 
 bool isNear(double value, double expected, double tolerance) {
@@ -194,7 +194,7 @@ double measureEqDb(const EqConfig& config, double frequencyHz) {
     SignalSource source(makeSine(frequencyHz, kAmplitude));
     DspNode<Eq> node(source, kSampleRate);
     CHECK(node.setConfig(config));
-    return toDb(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate) / kAmplitude);
+    return convertToDb(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate) / kAmplitude);
 }
 
 void eqAppliesEnabledBandsOnly() {
@@ -209,22 +209,22 @@ void eqAppliesEnabledBandsOnly() {
 
 constexpr double kFullScale = 32767;
 
-double fromDbfs(double levelDb) {
+double convertFromDbfs(double levelDb) {
     return kFullScale * std::pow(10.0, levelDb / 20);
 }
 
-double toDbfs(double level) {
-    return toDb(level / kFullScale);
+double convertToDbfs(double level) {
+    return convertToDb(level / kFullScale);
 }
 
 const CompressorConfig kCompressor{true, -20, 3, 5, 100, 0, 0};
 
 // Output level in dBFS of a compressor on a steady sine.
 double measureCompressorDbfs(const CompressorConfig& config, double inputDbfs) {
-    SignalSource source(makeSine(500, fromDbfs(inputDbfs)));
+    SignalSource source(makeSine(500, convertFromDbfs(inputDbfs)));
     DspNode<Compressor> node(source, kSampleRate);
     CHECK(node.setConfig(config));
-    return toDbfs(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate));
+    return convertToDbfs(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate));
 }
 
 void compressorSteadyStateFollowsRatio() {
@@ -242,14 +242,14 @@ void compressorSteadyStateFollowsRatio() {
 
 // Output in dBFS of a compressor on a DC step at stepIndex from lowDbfs to highDbfs.
 std::vector<double> runCompressorStep(double fromDbfsLevel, double toDbfsLevel, std::size_t stepIndex) {
-    const auto fromLevel = static_cast<std::int32_t>(fromDbfs(fromDbfsLevel));
-    const auto toLevel = static_cast<std::int32_t>(fromDbfs(toDbfsLevel));
+    const auto fromLevel = static_cast<std::int32_t>(convertFromDbfs(fromDbfsLevel));
+    const auto toLevel = static_cast<std::int32_t>(convertFromDbfs(toDbfsLevel));
     SignalSource source([=](std::uint64_t index) { return index < stepIndex ? fromLevel : toLevel; });
     DspNode<Compressor> node(source, kSampleRate);
     CHECK(node.setConfig(kCompressor));
     std::vector<double> gainsDb;
     for (std::int32_t sample : runNode(node, stepIndex + kSampleRate)) {
-        gainsDb.push_back(toDbfs(sample));
+        gainsDb.push_back(convertToDbfs(sample));
     }
     return gainsDb;
 }
@@ -279,7 +279,7 @@ std::int32_t getPeak(const std::vector<std::int32_t>& samples) {
 }
 
 void limiterNeverExceedsCeiling() {
-    const auto ceiling = static_cast<std::int32_t>(fromDbfs(-1));
+    const auto ceiling = static_cast<std::int32_t>(convertFromDbfs(-1));
     const std::vector<std::function<std::int32_t(std::uint64_t)>> signals = {
         makeSine(440, kFullScale),
         makeSine(1000, 1e9),
@@ -297,8 +297,8 @@ void limiterNeverExceedsCeiling() {
 }
 
 void limiterPassesQuietSignalAndReleases() {
-    SignalSource quietSource(makeSine(440, fromDbfs(-12)));
-    SignalSource reference(makeSine(440, fromDbfs(-12)));
+    SignalSource quietSource(makeSine(440, convertFromDbfs(-12)));
+    SignalSource reference(makeSine(440, convertFromDbfs(-12)));
     DspNode<Limiter> quietNode(quietSource, kSampleRate);
     CHECK(quietNode.setConfig(LimiterConfig{true, -1, 50}));
     CHECK(runNode(quietNode, kSampleRate) == runNode(reference, kSampleRate));
@@ -338,7 +338,7 @@ void outputChainLimitsByDefault() {
     SignalSource source(makeSine(440, 4 * kFullScale));
     DspChain chain(source, kSampleRate);
     CHECK(chain.setConfig(OutputDspConfig{}));
-    CHECK(getPeak(runNode(chain, kSampleRate)) <= static_cast<std::int32_t>(fromDbfs(-1)));
+    CHECK(getPeak(runNode(chain, kSampleRate)) <= static_cast<std::int32_t>(convertFromDbfs(-1)));
 }
 
 void inputChainRunsEveryStage() {
@@ -354,7 +354,7 @@ void inputChainRunsEveryStage() {
         sum += sample;
     }
     CHECK(std::abs(sum / static_cast<std::int64_t>(kSampleRate)) < 50);
-    CHECK(getPeak(lastSecond) <= static_cast<std::int32_t>(fromDbfs(-1)));
+    CHECK(getPeak(lastSecond) <= static_cast<std::int32_t>(convertFromDbfs(-1)));
     CHECK(getPeak(lastSecond) < 25000);
 }
 
