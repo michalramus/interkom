@@ -32,8 +32,6 @@ public:
 
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
-    std::map<std::string, std::uint64_t> failedListenerGenerations_;
-    std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     bool hasPendingChanges() const { return hasPendingChanges_; }
     // Known clients with an active session, sorted.
     std::vector<std::string> getSessionClientIds() const;
@@ -58,5 +56,7 @@ private:
     std::map<std::string, WantedClient> wantedClients_;
     std::map<std::string, std::uint64_t> appliedSourceGenerations_;
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
+    std::map<std::string, std::uint64_t> failedListenerGenerations_;
+    std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     bool hasPendingChanges_ = false;
 };
