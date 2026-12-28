@@ -13,6 +13,7 @@
 // One RTP packet of mono audio, widened to int32.
 struct Chunk {
     std::uint32_t timestamp = 0;
+    bool isTalkspurtStart = false;
     std::array<std::int32_t, kMaxFrames> samples{};
 };
 
@@ -117,7 +118,9 @@ class JitterBuffer final : public Input {
     JitterBuffer(const AudioConfig& audio, const JitterConfig& config = {});
 
     // RTP receive thread. Never blocks; drops the packet when the inbox is full.
-    void add(std::uint32_t timestamp, const std::int16_t* packetSamples, std::uint16_t packetFrames);
+    // isTalkspurtStart is the RTP marker: the sender was silent before this packet.
+    void add(std::uint32_t timestamp, const std::int16_t* packetSamples, std::uint16_t packetFrames,
+             bool isTalkspurtStart = false);
 
     // Any thread.
     [[nodiscard]] Stats getStats() const;
@@ -152,6 +155,8 @@ class JitterBuffer final : public Input {
     // Places the cursor for a new stream.
     void anchor();
     void accept(const Chunk& chunk);
+    // A marked packet ends a pause: the silent slots before it are not lost, and the level stays.
+    void startTalkspurt();
     void restart();
     // The cursor finished a slot. Returns false when the stream stopped (restart() has run).
     bool finish(bool isReal);
@@ -215,6 +220,10 @@ class JitterBuffer final : public Input {
     bool streamAnchoring_ = false;   // started this drain, cursor not placed yet
     bool streamPlaying_ = false;     // a real slot has played
     std::uint32_t missingSlots_ = 0; // slots in a row without real audio
+    // Set when the stream went idle: what a marked packet that follows takes back.
+    bool isIdleResumable_ = false;
+    std::uint32_t idleLevel_ = 0;
+    std::uint32_t idleMissingSlots_ = 0;
     std::uint32_t newestTimestamp_ = 0; // newest timestamp seen while anchoring
     // True when everything of the cursor's slot before cursorOffset_ came from its own packet.
     bool slotIntact_ = true;

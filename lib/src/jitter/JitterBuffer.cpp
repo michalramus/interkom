@@ -49,7 +49,8 @@ JitterBuffer::JitterBuffer(const AudioConfig& audio, const JitterConfig& config)
     targetChunks_.store(getTargetChunks(), std::memory_order_relaxed);
 }
 
-void JitterBuffer::add(std::uint32_t timestamp, const std::int16_t* packetSamples, std::uint16_t packetFrames) {
+void JitterBuffer::add(std::uint32_t timestamp, const std::int16_t* packetSamples, std::uint16_t packetFrames,
+                       bool isTalkspurtStart) {
     const std::uint16_t writeIndex = inboxWriteIndex_.load(std::memory_order_relaxed);
     const auto nextWriteIndex = static_cast<std::uint16_t>((writeIndex + 1U) % inbox_.size());
     if (nextWriteIndex == inboxReadIndex_.load(std::memory_order_acquire)) {
@@ -58,6 +59,7 @@ void JitterBuffer::add(std::uint32_t timestamp, const std::int16_t* packetSample
     }
     Chunk& inboxChunk = inbox_[writeIndex];
     inboxChunk.timestamp = timestamp;
+    inboxChunk.isTalkspurtStart = isTalkspurtStart;
     const std::uint16_t copiedFrames = std::min(packetFrames, this->frames());
     std::copy_n(packetSamples, copiedFrames, inboxChunk.samples.begin());
     std::fill(inboxChunk.samples.begin() + copiedFrames, inboxChunk.samples.begin() + this->frames(),
@@ -270,7 +272,12 @@ bool JitterBuffer::finish(bool isReal) {
         ++lostInWindow_;
         if (++missingSlots_ >= resyncChunks_) {
             // The sender stopped, so go idle.
+            const std::uint32_t levelBeforeIdle = level_;
+            const std::uint32_t missingBeforeIdle = missingSlots_;
             restart();
+            isIdleResumable_ = true;
+            idleLevel_ = levelBeforeIdle;
+            idleMissingSlots_ = missingBeforeIdle;
             return false;
         }
     }
@@ -474,8 +481,27 @@ void JitterBuffer::anchor() {
     }
 }
 
+void JitterBuffer::startTalkspurt() {
+    // Concealed is bumped on this thread only, so the missing slots are all in it.
+    if (streamStarted_ && streamPlaying_ && missingSlots_ > 0) {
+        concealedCount_.fetch_sub(missingSlots_, std::memory_order_relaxed);
+        const std::uint32_t levelBeforePause = level_;
+        restart();
+        level_ = levelBeforePause;
+    } else if (!streamStarted_ && isIdleResumable_) {
+        concealedCount_.fetch_sub(idleMissingSlots_, std::memory_order_relaxed);
+        level_ = idleLevel_;
+    }
+}
+
 void JitterBuffer::accept(const Chunk& chunk) {
     receivedCount_.fetch_add(1, std::memory_order_relaxed);
+    if (chunk.isTalkspurtStart) {
+        startTalkspurt();
+    }
+    if (!streamStarted_) {
+        isIdleResumable_ = false;
+    }
     const std::int32_t chunkFrames = this->frames();
     // int64, because the distance can be 2^31.
     const std::int64_t resyncSamples = std::int64_t{resyncChunks_} * chunkFrames;
