@@ -102,7 +102,7 @@ void sendToIsHeardFromMutedSender() {
     CHECK(routing.isSilent("b"));
 }
 
-void sendToIsHeardByDeafTarget() {
+void sendToIsHeardByDeafTargetClient() {
     Routing routing({makeClient("a", {"stage"}), makeClient("c", {"foh"}, {{"foh", {.deaf = true}}})},
                     {{.senderId = "a", .targetClientId = "c"}});
     CHECK((routing.getMix("c") == std::vector<MixSource>{{"a", kUnity}}));
@@ -114,7 +114,7 @@ void sendToGroupReachesMembersAtTheirGroupVolume() {
                      makeClient("d", {"foh"}, {{"foh", {.deaf = true}}})},
                     {{.senderId = "a", .targetGroupId = "foh"}});
     CHECK((routing.getMix("c") == std::vector<MixSource>{{"a", 64}, {"d", 64}}));
-    CHECK((routing.getMix("d") == std::vector<MixSource>{{"a", kUnity}}));
+    CHECK(routing.isSilent("d"));
     CHECK((routing.getMix("b") == std::vector<MixSource>{{"a", kUnity}}));
 }
 
@@ -158,7 +158,7 @@ int main() {
     clientWithoutGroupsHearsNothing();
     sendToClientAddsSenderToTargetMix();
     sendToIsHeardFromMutedSender();
-    sendToIsHeardByDeafTarget();
+    sendToIsHeardByDeafTargetClient();
     sendToGroupReachesMembersAtTheirGroupVolume();
     exclusiveSendToRemovesSenderFromGroupMixes();
     senderNeverHearsItselfThroughSendTo();

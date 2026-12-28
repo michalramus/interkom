@@ -41,7 +41,8 @@ std::uint8_t getSendToWeight(const RoutingSendTo& sendTo, const RoutingClient& l
     if (sendTo.targetClientId) {
         return *sendTo.targetClientId == listener.clientId ? getWeightFromVolume(100) : 0;
     }
-    if (sendTo.targetGroupId && isMemberOf(listener, *sendTo.targetGroupId)) {
+    bool isGroupTarget = sendTo.targetGroupId && isMemberOf(listener, *sendTo.targetGroupId);
+    if (isGroupTarget && !getStateIn(listener, *sendTo.targetGroupId).deaf) {
         return getWeightFromVolume(getStateIn(listener, *sendTo.targetGroupId).volume);
     }
     return 0;
