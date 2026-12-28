@@ -19,32 +19,41 @@ is found.
 ## Running
 
 ```sh
-interkom-server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
+interkom-server --config <file> <id>=<ip>:<port>:<ssrc>...
 interkom-server --check-config <file>
-interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
+interkom-client-cli [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>
 interkom-client-cli --check-config <file>
 ```
 
-All arguments except `--config` are required; anything missing or unparsable prints usage and
-exits. On the server, each client is `ip:recv:send`: `recv` is the server port
-receiving that client's audio, `send` is the client's port the mix goes to. The
-client's `receive-port` is that same `send`, and its `send-port` that `recv`.
+Until the session protocol exists, clients are addressed on the command line. The
+server listens on one UDP port (`server.bindAddress`:`server.rtpPort` in `server.hcl`)
+and tells clients apart by SSRC. Each `<id>=<ip>:<port>:<ssrc>` is a client that must be
+in `server.hcl` (unknown ids are rejected): its mic arrives with that SSRC and its mix
+is sent to `ip:port` with a random server SSRC. Who hears whom comes from the
+`server.hcl` groups and the mute, deaf and volume in `state.hcl`; both are read at
+start, so restart the server after editing the state. The client sends its mic to
+`<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
+receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
 
-Two clients on loopback:
+Two clients on loopback, ids as in `config/server.hcl`, each `client.hcl` with
+`rtpPort` 6001 and 6002:
 
 ```sh
-./build/debug/server/interkom-server 127.0.0.1:5004:5006 127.0.0.1:5008:5010
-./build/debug/client/interkom-client-cli 127.0.0.1 5006 5004
-./build/debug/client/interkom-client-cli 127.0.0.1 5010 5008
+./build/debug/server/interkom-server --config config/server.hcl \
+    <idA>=127.0.0.1:6001:1001 <idB>=127.0.0.1:6002:1002
+./build/debug/client/interkom-client-cli --config a.hcl --server-rtp-port 5004 --ssrc 1001 127.0.0.1
+./build/debug/client/interkom-client-cli --config b.hcl --server-rtp-port 5004 --ssrc 1002 127.0.0.1
 ```
 
-Both print one jitter buffer stats line per `statsInterval` (see
-[Stats line](#stats-line)); the server prefixes it with `client N: `. ctrl-c
-stops them. Settings are runtime structs built with the defaults; they can be changed
-from an [HCL config file](#hcl-config) (`server.hcl`, `client.hcl`). Each main validates the config at startup (`validate()`,
-prints `config: <error>` and exits on a bad value) and passes the parts to the
-components. Structural limits (`kMaxFrames`, `kHistory`, `Mixer::kMaxInputs`)
-stay compile-time. See [Configuration](#configuration).
+A hears B and the other way round. Set `mute = true` for B in `state.hcl` and restart
+the server: A no longer hears B. Set `deaf = true` for A: the server sends A nothing
+(`sent 0`).
+
+The server prints one line per client per `statsIntervalS`: the jitter buffer stats
+(see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`
+(packets from no listed SSRC) and `dropped-sends` (sends the full socket buffer
+refused). The client prints its jitter buffer stats. ctrl-c stops them. Settings are
+runtime structs; see [Configuration](#configuration) and [HCL config](#hcl-config).
 
 ## PipeWire (Linux)
 
@@ -186,6 +195,7 @@ absorbs sender clock drift: at the defaults it corrects up to 1 / (2 * f) =
   jumped: the old stream is given up (store and policy reset, level back to
   `startLevel`). `resyncChunks` slots missing in a row mean the sender stopped:
   also a restart (idle).
+- A marked first packet that arrives behind its successor is rare; the gap then counts as loss.
 - Anchoring: whatever piled up before the first pull is not jitter. The cursor
   starts at `newest - T * f` and anything older is flushed, so a slow start
   costs no latency.
