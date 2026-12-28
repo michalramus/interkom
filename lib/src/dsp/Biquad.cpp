@@ -1,6 +1,7 @@
 #include "dsp/Biquad.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 
 namespace {
@@ -10,6 +11,7 @@ constexpr std::int64_t kBiquadLimit = std::int64_t{1} << 27;
 constexpr double kPi = 3.14159265358979323846;
 
 std::int32_t convertToFixed(double coefficient) {
+    assert(std::isfinite(coefficient));
     const double scaledCoefficient = std::round(coefficient * static_cast<double>(std::int64_t{1} << kFractionBits));
     return static_cast<std::int32_t>(std::clamp(scaledCoefficient, -2147483647.0, 2147483647.0));
 }
@@ -21,6 +23,10 @@ std::int32_t saturateSample(std::int64_t sample) {
 } // namespace
 
 BiquadCoefficients computeBiquadCoefficients(const BiquadConfig& config, std::uint32_t sampleRate) {
+    if (sampleRate == 0 || !std::isfinite(config.frequencyHz) || !std::isfinite(config.gainDb) ||
+        !std::isfinite(config.q) || config.q <= 0) {
+        return {};
+    }
     const double omega = 2 * kPi * config.frequencyHz / sampleRate;
     const double cosOmega = std::cos(omega);
     const double alpha = std::sin(omega) / (2 * config.q);
@@ -56,6 +62,10 @@ BiquadCoefficients computeBiquadCoefficients(const BiquadConfig& config, std::ui
         a1 = 2 * ((amplitude - 1) - (amplitude + 1) * cosOmega);
         a2 = (amplitude + 1) - (amplitude - 1) * cosOmega - shelfTerm;
         break;
+    }
+    if (!std::isfinite(b0 / a0) || !std::isfinite(b1 / a0) || !std::isfinite(b2 / a0) || !std::isfinite(a1 / a0) ||
+        !std::isfinite(a2 / a0)) {
+        return {};
     }
     BiquadCoefficients coefficients{convertToFixed(b0 / a0), convertToFixed(b1 / a0), convertToFixed(b2 / a0),
                                     convertToFixed(a1 / a0), convertToFixed(a2 / a0)};

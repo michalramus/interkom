@@ -2,6 +2,8 @@
 
 #include "dsp/Smoothing.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace {
@@ -12,9 +14,13 @@ constexpr std::int64_t kUnityGain = std::int64_t{1} << 30;
 
 bool Limiter::setConfig(const LimiterConfig& config, std::uint32_t sampleRate) {
     Parameters nextParameters;
-    nextParameters.enabled = config.enabled;
     const double ceilingLevel = 32767 * std::pow(10.0, config.ceilingDb / 20);
-    nextParameters.ceilingLevel = std::max<std::int64_t>(1, static_cast<std::int64_t>(ceilingLevel));
+    const bool isFinite = std::isfinite(ceilingLevel) && std::isfinite(config.releaseMs);
+    nextParameters.enabled = config.enabled && isFinite;
+    if (!isFinite) {
+        return parameters_.publish(nextParameters);
+    }
+    nextParameters.ceilingLevel = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::min(ceilingLevel, 2147483647.0)));
     nextParameters.releaseCoefficient = computeSmoothingCoefficient(config.releaseMs, sampleRate);
     return parameters_.publish(nextParameters);
 }

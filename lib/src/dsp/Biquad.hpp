@@ -24,7 +24,7 @@ struct BiquadState {
     std::int64_t remainder = 0;
 };
 
-// RBJ cookbook design in double, rounded to Q4.27.
+// RBJ cookbook design in double, rounded to Q4.27; a pass-through for non-finite or unusable values.
 BiquadCoefficients computeBiquadCoefficients(const BiquadConfig& config, std::uint32_t sampleRate);
 
 // Filters samples in place; samples and history are saturated to +-kBiquadLimit.

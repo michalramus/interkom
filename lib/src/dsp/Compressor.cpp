@@ -32,6 +32,11 @@ double computeGainDb(const CompressorConfig& config, double levelDb) {
     return config.makeupDb + slope * overDb;
 }
 
+bool isFiniteConfig(const CompressorConfig& config) {
+    return std::isfinite(config.thresholdDb) && std::isfinite(config.ratio) && std::isfinite(config.attackMs) &&
+           std::isfinite(config.releaseMs) && std::isfinite(config.makeupDb) && std::isfinite(config.kneeDb);
+}
+
 // Envelope level (Q.8) at which a table entry sits.
 double getTableEntryLevel(std::size_t index) {
     const int octave = kFirstOctave + static_cast<int>(index) / kStepsPerOctave;
@@ -58,12 +63,21 @@ std::int32_t lookupGain(const std::array<std::int32_t, Compressor::kGainTableSiz
 bool Compressor::setConfig(const CompressorConfig& config, std::uint32_t sampleRate) {
     Parameters nextParameters;
     nextParameters.enabled = config.enabled;
+    if (!isFiniteConfig(config)) {
+        nextParameters.enabled = false;
+        return parameters_.publish(nextParameters);
+    }
     nextParameters.attackCoefficient = computeSmoothingCoefficient(config.attackMs, sampleRate);
     nextParameters.releaseCoefficient = computeSmoothingCoefficient(config.releaseMs, sampleRate);
     for (std::size_t index = 0; index < kGainTableSize; ++index) {
         const double levelDb = 20 * std::log10(getTableEntryLevel(index) / (1 << kEnvelopeFractionBits) / kFullScale);
         const double gain = std::pow(10.0, computeGainDb(config, levelDb) / 20);
-        nextParameters.gainTable[index] = static_cast<std::int32_t>(std::llround(std::ldexp(gain, kGainFractionBits)));
+        const double scaledGain = std::ldexp(gain, kGainFractionBits);
+        if (!std::isfinite(scaledGain) || scaledGain > 2147483647.0) {
+            nextParameters.enabled = false;
+            return parameters_.publish(nextParameters);
+        }
+        nextParameters.gainTable[index] = static_cast<std::int32_t>(std::llround(scaledGain));
     }
     return parameters_.publish(nextParameters);
 }

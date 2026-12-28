@@ -307,6 +307,24 @@ void compressorSlowTimesStillConverge() {
     CHECK(std::abs(releaseOutput - 10) <= 1);
 }
 
+void nonFiniteParametersBypassTheStage() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    const BiquadCoefficients unity;
+    const BiquadCoefficients designed = computeBiquadCoefficients({true, BiquadType::peaking, nan, 6, 1}, kSampleRate);
+    CHECK(designed.b0 == unity.b0 && designed.b1 == 0 && designed.a1 == 0);
+    SignalSource referenceSource(makeSine(440, 10000));
+    const std::vector<std::int32_t> input = runNode(referenceSource, 64);
+    SignalSource compressorSource(makeSine(440, 10000));
+    DspNode<Compressor> compressorNode(compressorSource, kSampleRate);
+    CHECK(compressorNode.setConfig(CompressorConfig{true, nan, 3, 5, 100, 0, 0}));
+    CHECK(runNode(compressorNode, 64) == input);
+    SignalSource limiterSource(makeSine(440, 10000));
+    DspNode<Limiter> limiterNode(limiterSource, kSampleRate);
+    CHECK(limiterNode.setConfig(LimiterConfig{true, infinity, 50}));
+    CHECK(runNode(limiterNode, 64) == input);
+}
+
 std::int32_t getPeak(const std::vector<std::int32_t>& samples) {
     std::int64_t peak = 0;
     for (std::int32_t sample : samples) {
@@ -452,6 +470,7 @@ int main() {
     compressorSteadyStateFollowsRatio();
     compressorAttackAndReleaseTakeTheirTime();
     compressorSlowTimesStillConverge();
+    nonFiniteParametersBypassTheStage();
     eqAppliesEnabledBandsOnly();
     highpassMatchesAnalyticMagnitude();
     lowpassMatchesAnalyticMagnitude();
