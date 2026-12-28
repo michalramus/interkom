@@ -113,6 +113,8 @@ public:
 
 private:
     HclDocument() = default;
+    // The block at the end of the path, or null for the root or a missing block.
+    const Block* findBlock(const BlockPath& path) const;
     // Swaps in the edited text if it still parses.
     std::optional<HclError> applyText(std::string editedText);
 

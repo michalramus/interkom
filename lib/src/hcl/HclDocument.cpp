@@ -605,10 +605,129 @@ const Body* HclDocument::findBody(const BlockPath& path) const {
     return body;
 }
 
-std::optional<HclError> HclDocument::setAttribute(const BlockPath&, std::string_view, const Value&) { return HclError{}; }
-std::optional<HclError> HclDocument::removeAttribute(const BlockPath&, std::string_view) { return HclError{}; }
-std::optional<HclError> HclDocument::addBlock(const BlockPath&, std::string_view, const std::vector<std::string>&) { return HclError{}; }
-std::optional<HclError> HclDocument::removeBlock(const BlockPath&) { return HclError{}; }
-std::optional<HclError> HclDocument::applyText(std::string) { return HclError{}; }
+namespace {
+
+HclError makeNotFoundError(const std::string& what) { return HclError{HclError::Kind::NotFound, what + " not found", 0}; }
+
+HclError makeInvalidError(const std::string& what) { return HclError{HclError::Kind::InvalidValue, what, 0}; }
+
+// The text with `lines` appended at the end of a body, each line indented like the body.
+std::string insertLines(const std::string& text, const Block* block, const Body& body,
+                        const std::vector<std::string>& lines) {
+    std::string insertedText;
+    for (const std::string& line : lines) {
+        insertedText += body.indentation + line + "\n";
+    }
+    std::string editedText = text;
+    if (!block) {
+        if (!editedText.empty() && editedText.back() != '\n') {
+            editedText += '\n';
+        }
+        return editedText + insertedText;
+    }
+    std::size_t closeByte = block->bodyEndByte;
+    std::size_t closeLineStart = getLineStart(text, closeByte);
+    if (isBlank(text, closeLineStart, closeByte)) {
+        return editedText.insert(closeLineStart, insertedText);
+    }
+    // The closing brace shares its line, so it moves to a line of its own.
+    std::size_t blankStart = closeByte;
+    while (blankStart > 0 && (text[blankStart - 1] == ' ' || text[blankStart - 1] == '\t')) {
+        --blankStart;
+    }
+    return editedText.replace(blankStart, closeByte - blankStart, "\n" + insertedText + block->indentation);
+}
+
+// The text without the range; whole lines go when nothing else is on them, a trailing line comment too.
+std::string removeLines(const std::string& text, SourceRange range) {
+    std::size_t lineStart = getLineStart(text, range.startByte);
+    std::size_t restByte = range.endByte;
+    while (restByte < text.size() && (text[restByte] == ' ' || text[restByte] == '\t')) {
+        ++restByte;
+    }
+    if (text[restByte] == '#' || text.compare(restByte, 2, "//") == 0) {
+        restByte = std::min(text.find('\n', restByte), text.size());
+    }
+    bool isLineEnd = restByte >= text.size() || text[restByte] == '\n';
+    std::string editedText = text;
+    if (isLineEnd && isBlank(text, lineStart, range.startByte)) {
+        return editedText.erase(lineStart, std::min(restByte + 1, text.size()) - lineStart);
+    }
+    return editedText.erase(range.startByte, restByte - range.startByte);
+}
+
+} // namespace
+
+std::optional<HclError> HclDocument::setAttribute(const BlockPath& path, std::string_view name, const Value& value) {
+    if (!isIdentifier(name)) {
+        return makeInvalidError("invalid attribute name \"" + std::string(name) + "\"");
+    }
+    std::optional<std::string> valueText = formatValue(value);
+    if (!valueText) {
+        return makeInvalidError("value of \"" + std::string(name) + "\" cannot be written");
+    }
+    const Body* body = findBody(path);
+    if (!body) {
+        return makeNotFoundError("block");
+    }
+    if (const Attribute* attribute = body->findAttribute(name)) {
+        std::string editedText = text_;
+        editedText.replace(attribute->valueRange.startByte,
+                           attribute->valueRange.endByte - attribute->valueRange.startByte, *valueText);
+        return applyText(std::move(editedText));
+    }
+    const Block* block = findBlock(path);
+    return applyText(insertLines(text_, block, *body, {std::string(name) + " = " + *valueText}));
+}
+
+std::optional<HclError> HclDocument::removeAttribute(const BlockPath& path, std::string_view name) {
+    const Body* body = findBody(path);
+    const Attribute* attribute = body ? body->findAttribute(name) : nullptr;
+    if (!attribute) {
+        return makeNotFoundError("attribute \"" + std::string(name) + "\"");
+    }
+    return applyText(removeLines(text_, attribute->range));
+}
+
+std::optional<HclError> HclDocument::addBlock(const BlockPath& parentPath, std::string_view type,
+                                              const std::vector<std::string>& labels) {
+    if (!isIdentifier(type)) {
+        return makeInvalidError("invalid block type \"" + std::string(type) + "\"");
+    }
+    const Body* body = findBody(parentPath);
+    if (!body) {
+        return makeNotFoundError("block");
+    }
+    std::string headerText(type);
+    for (const std::string& label : labels) {
+        headerText += " " + quoteString(label);
+    }
+    return applyText(insertLines(text_, findBlock(parentPath), *body, {headerText + " {", "}"}));
+}
+
+std::optional<HclError> HclDocument::removeBlock(const BlockPath& path) {
+    const Block* block = path.empty() ? nullptr : findBlock(path);
+    if (!block) {
+        return makeNotFoundError("block");
+    }
+    return applyText(removeLines(text_, block->range));
+}
+
+const Block* HclDocument::findBlock(const BlockPath& path) const {
+    if (path.empty()) {
+        return nullptr;
+    }
+    const Body* parentBody = findBody(BlockPath(path.begin(), path.end() - 1));
+    return parentBody ? parentBody->findBlock(path.back().type, path.back().labels) : nullptr;
+}
+
+std::optional<HclError> HclDocument::applyText(std::string editedText) {
+    ParseResult result = parse(std::move(editedText), sourceName_);
+    if (!result.isOk()) {
+        return result.error;
+    }
+    *this = std::move(*result.document);
+    return std::nullopt;
+}
 
 } // namespace hcl
