@@ -220,9 +220,9 @@ void oversizedDatagramIsDropped() {
 
 #ifndef _WIN32
 // Replies leave from the receiving port, so a client sees one server address.
-void sendToLeavesFromTheBoundPort() {
+void checkSendToLeavesFromTheBoundPort(const char* bindAddress) {
     RtpDemuxReceiver server(1);
-    CHECK(server.start(kLoopback, 0));
+    CHECK(server.start(bindAddress, 0));
 
     int clientSocket = ::socket(AF_INET, SOCK_DGRAM, 0);
     CHECK(clientSocket >= 0);
@@ -248,6 +248,28 @@ void sendToLeavesFromTheBoundPort() {
     CHECK(ntohs(senderAddress.sin_port) == server.getLocalPort());
     ::close(clientSocket);
 }
+
+void sendToLeavesFromTheBoundPort() { checkSendToLeavesFromTheBoundPort(kLoopback); }
+
+// A dual-stack socket takes IPv4 senders and sends to IPv4 endpoints; skipped without IPv6.
+void dualStackSocketServesIpv4Peers() {
+    RtpDemuxReceiver probe(1);
+    if (!probe.start("::", 0)) {
+        std::cout << "rtp_demux: no IPv6, dual-stack test skipped\n";
+        return;
+    }
+    probe.stop();
+    checkSendToLeavesFromTheBoundPort("::");
+
+    RtpDemuxReceiver server(1);
+    CHECK(server.start("::", 0));
+    StreamRecord record;
+    CHECK(server.registerSsrc(6, makeRecorder(record)));
+    RtpDemuxReceiver sender(1);
+    CHECK(sender.start(kLoopback, 0));
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(6, 0, 0, {1, 2, 3})));
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+}
 #endif
 
 } // namespace
@@ -260,6 +282,7 @@ int main() {
     oversizedDatagramIsDropped();
 #ifndef _WIN32
     sendToLeavesFromTheBoundPort();
+    dualStackSocketServesIpv4Peers();
 #endif
     std::cout << "rtp_demux: ok\n";
     return 0;

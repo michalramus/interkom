@@ -58,6 +58,18 @@ bool setReceiveTimeout(std::intptr_t socketValue) {
 #endif
 }
 
+// Lets an IPv6 socket talk to IPv4 peers as well.
+bool clearIpv6Only(std::intptr_t socketValue) {
+#ifdef _WIN32
+    DWORD isIpv6Only = 0;
+    return ::setsockopt(toHandle(socketValue), IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&isIpv6Only),
+                        sizeof(isIpv6Only)) == 0;
+#else
+    int isIpv6Only = 0;
+    return ::setsockopt(toHandle(socketValue), IPPROTO_IPV6, IPV6_V6ONLY, &isIpv6Only, sizeof(isIpv6Only)) == 0;
+#endif
+}
+
 std::uint16_t readBigEndian16(const std::uint8_t* bytes) {
     return static_cast<std::uint16_t>((bytes[0] << 8) | bytes[1]);
 }
@@ -120,7 +132,8 @@ bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port) {
     }
     auto newSocket =
         static_cast<std::intptr_t>(::socket(bindAddresses->ai_family, bindAddresses->ai_socktype, IPPROTO_UDP));
-    bool isBound = newSocket != -1 &&
+    bool isIpv6 = bindAddresses->ai_family == AF_INET6;
+    bool isBound = newSocket != -1 && (!isIpv6 || clearIpv6Only(newSocket)) &&
                    ::bind(toHandle(newSocket), bindAddresses->ai_addr,
                           static_cast<SocketLength>(bindAddresses->ai_addrlen)) == 0 &&
                    setReceiveTimeout(newSocket);
@@ -139,6 +152,7 @@ bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port) {
                      ? ntohs(reinterpret_cast<sockaddr_in6*>(&boundAddress)->sin6_port)
                      : ntohs(reinterpret_cast<sockaddr_in*>(&boundAddress)->sin_port);
     socket_ = newSocket;
+    isIpv6Socket_ = isIpv6;
     isStopping_ = false;
     receiveThread_ = std::thread([this] { runReceiveLoop(); });
     return true;
@@ -219,10 +233,21 @@ bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::
     if (socket_ == -1) {
         return false;
     }
+    const auto* destination = reinterpret_cast<const sockaddr*>(endpoint.storage.data());
+    auto destinationLength = static_cast<SocketLength>(endpoint.length);
+    sockaddr_in6 mappedDestination{};
+    if (isIpv6Socket_ && destination->sa_family == AF_INET) {
+        const auto* ipv4Destination = reinterpret_cast<const sockaddr_in*>(destination);
+        mappedDestination.sin6_family = AF_INET6;
+        mappedDestination.sin6_port = ipv4Destination->sin_port;
+        mappedDestination.sin6_addr.s6_addr[10] = 0xFF;
+        mappedDestination.sin6_addr.s6_addr[11] = 0xFF;
+        std::memcpy(&mappedDestination.sin6_addr.s6_addr[12], &ipv4Destination->sin_addr, 4);
+        destination = reinterpret_cast<const sockaddr*>(&mappedDestination);
+        destinationLength = sizeof(mappedDestination);
+    }
     auto sentBytes = ::sendto(toHandle(socket_), reinterpret_cast<const char*>(packet.data()),
-                              static_cast<int>(packet.size()), 0,
-                              reinterpret_cast<const sockaddr*>(endpoint.storage.data()),
-                              static_cast<SocketLength>(endpoint.length));
+                              static_cast<int>(packet.size()), 0, destination, destinationLength);
     return sentBytes == static_cast<decltype(sentBytes)>(packet.size());
 }
 
