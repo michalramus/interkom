@@ -12,15 +12,15 @@ cmake --build --preset debug
 
 uvgRTP (v4.0.1, without Crypto++) is fetched and built by CMake on the first
 configure; an installed copy found by `find_package(uvgrtp)` is used instead.
-`interkom_server` needs no audio device and is always built; `interkom_client`
+`interkom-server` needs no audio device and is always built; `interkom-client-cli`
 is only built when an audio backend (CoreAudio on macOS, PulseAudio elsewhere)
 is found.
 
 ## Running
 
 ```sh
-interkom_server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
-interkom_client [--config <file>] <server-ip> <receive-port> <send-port>
+interkom-server [--config <file>] <ip:recv:send>...                       # 1 to 128 clients
+interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
 ```
 
 All arguments except `--config` are required; anything missing or unparsable prints usage and
@@ -31,9 +31,9 @@ client's `receive-port` is that same `send`, and its `send-port` that `recv`.
 Two clients on loopback:
 
 ```sh
-./build/debug/interkom_server 127.0.0.1:5004:5006 127.0.0.1:5008:5010
-./build/debug/interkom_client 127.0.0.1 5006 5004
-./build/debug/interkom_client 127.0.0.1 5010 5008
+./build/debug/server/interkom-server 127.0.0.1:5004:5006 127.0.0.1:5008:5010
+./build/debug/client/interkom-client-cli 127.0.0.1 5006 5004
+./build/debug/client/interkom-client-cli 127.0.0.1 5010 5008
 ```
 
 Both print one jitter buffer stats line per `statsInterval` (see
@@ -77,12 +77,13 @@ macOS: nothing to do (uses a QoS class).
 
 | Path | What |
 |---|---|
-| `src/jitter/` | `JitterBuffer` (heap store, grow/shrink, drift regulator), `Playout` (repeat/skip) |
-| `src/Mixer.*`, `src/Subtractor.*`, `src/Input.*` | the `Input` pull graph: mixer, mix-minus |
-| `src/rtp/` | uvgRTP sender/receiver |
-| `src/audio/` | `AudioConfig`/`DeviceConfig`, CoreAudio and PulseAudio backends |
-| `src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
-| `src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
+| `server/src/`, `client/src/` | `interkom-server`, `interkom-client-cli` entry points |
+| `lib/src/jitter/` | `JitterBuffer` (heap store, grow/shrink, drift regulator), `Playout` (repeat/skip) |
+| `lib/src/Mixer.*`, `lib/src/Subtractor.*`, `lib/src/Input.*` | the `Input` pull graph: mixer, mix-minus |
+| `lib/src/rtp/` | uvgRTP sender/receiver |
+| `lib/src/audio/`, `client/src/audio/` | `AudioConfig`/`DeviceConfig` (lib); CoreAudio and PulseAudio backends (client) |
+| `lib/src/Config.*` | `ClientConfig`, `ServerConfig`, `validate()` |
+| `lib/src/Converters.hpp` | saturating int64 -> int32 -> int16 conversions, `narrowed<>` |
 | `docs/mix-tree/` | plan for a mixer/subtractor tree and for audio quality (Polish, not implemented) |
 
 Audio is mono L16 on the wire and at the devices, int32 inside (`Converters.hpp`
@@ -186,11 +187,11 @@ absorbs sender clock drift: at the defaults it corrects up to 1 / (2 * f) =
 ## Configuration
 
 All fields have defaults (pinned by `defaultsKeepToday` in
-`tests/config_test.cpp`). Chunks are `framesPerChunk` samples (2.67 ms at the
+`lib/tests/config_test.cpp`). Chunks are `framesPerChunk` samples (2.67 ms at the
 defaults), "pulls" are chunks of wall time (2.67 ms). Limits are enforced by
 `validate()`; the first problem is returned as a string.
 
-### AudioConfig (`src/audio/AudioConfig.hpp`)
+### AudioConfig (`lib/src/audio/AudioConfig.hpp`)
 
 | Field | Default | Unit | Meaning |
 |---|---|---|---|
@@ -219,7 +220,7 @@ the same without `device`. One `JitterConfig` per server client.
 | `statsInterval` | 1 | s | period of the stats print; > 0 |
 | `rtPriorityOffset` | 10 | priority | added to the base real-time priority of the RTP and mixing threads; 0..98 |
 
-### JitterConfig (`src/jitter/JitterBuffer.hpp`)
+### JitterConfig (`lib/src/jitter/JitterBuffer.hpp`)
 
 Depths are in chunks, the deadband in samples, "pulls" are chunks of wall time.
 These fields can be set from a [config file](#config-file).
@@ -300,7 +301,7 @@ target is the start level's T.
 
 ## Mixer
 
-`Mixer` (`src/Mixer.hpp`) is an `Input` that sums its inputs into one chunk,
+`Mixer` (`lib/src/Mixer.hpp`) is an `Input` that sums its inputs into one chunk,
 each times an integer weight: `sum(weight * x)`, accumulated in int64 and
 saturated (never wrapped) to int32; clipping to int16 happens on the way out.
 Mixers nest. Mix-minus is one `Mixer` of everyone plus a `Subtractor` per
