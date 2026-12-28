@@ -83,7 +83,7 @@ bool MixEngine::addSource(const std::string& clientId, std::uint32_t ssrc, const
     source->dsp.setConfig(inputDsp); // a fresh chain always has free slots
     JitterBuffer* jitter = &source->jitter;
     if (!receiver_.registerSsrc(ssrc, [jitter](std::uint32_t timestamp, const std::int16_t* samples,
-                                               std::uint16_t frames, bool isTalkspurtStart) {
+                                               std::uint16_t frames, bool isTalkspurtStart, const UdpEndpoint&) {
             jitter->add(timestamp, samples, frames, isTalkspurtStart);
         })) {
         return false;

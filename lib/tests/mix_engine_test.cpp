@@ -92,7 +92,7 @@ class Harness {
             CHECK(client.socket.registerSsrc(
                 getServerSsrc(clientIndex),
                 [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                          bool isTalkspurtStart) {
+                          bool isTalkspurtStart, const UdpEndpoint&) {
                     if (isTalkspurtStart) {
                         client.markedCount.fetch_add(1);
                     }
@@ -387,7 +387,8 @@ void markerSurvivesAFailedSend() {
     CHECK(listenerSocket.start(kLoopback, 0));
     std::atomic<int> receivedCount{0};
     std::atomic<int> markedCount{0};
-    CHECK(listenerSocket.registerSsrc(100, [&](std::uint32_t, const std::int16_t*, std::uint16_t, bool isTalkspurtStart) {
+    CHECK(listenerSocket.registerSsrc(100, [&](std::uint32_t, const std::int16_t*, std::uint16_t, bool isTalkspurtStart,
+                                                   const UdpEndpoint&) {
         markedCount.fetch_add(isTalkspurtStart ? 1 : 0);
         receivedCount.fetch_add(1);
     }));
