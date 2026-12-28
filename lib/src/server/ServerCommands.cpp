@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "config/ConfigCommon.hpp"
+
 namespace {
 
 constexpr const char* kNoSessionMessage = "no session for this connection";
@@ -24,6 +26,19 @@ std::optional<std::uint32_t> parseBoundedNumber(const std::string& text, std::ui
     const unsigned long long value = std::stoull(text);
     if (value > maxValue) return std::nullopt;
     return static_cast<std::uint32_t>(value);
+}
+
+// Lowercase canonical uuid.
+bool isClientIdFormat(const std::string& text) {
+    return isUuid(text) && toLowerAscii(text) == text;
+}
+
+// 1 to 32 of a-z 0-9 _ -.
+bool isGroupIdFormat(const std::string& text) {
+    return !text.empty() && text.size() <= 32 && std::ranges::all_of(text, [](char character) {
+        return (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '_' ||
+               character == '-';
+    });
 }
 
 constexpr std::uint32_t kMaxAlarmSeconds = 60;
@@ -188,6 +203,9 @@ protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connect
 
     const std::vector<std::string> memberGroupIds = getMemberGroupIds(clientId);
     const std::string* groupArg = request.getArg("group");
+    if (groupArg != nullptr && !isGroupIdFormat(*groupArg)) {
+        return makeStateResponse(request, control::code::kInvalidArgument, clientId, kind, "group must be a gid");
+    }
     if (groupArg != nullptr && std::ranges::find(memberGroupIds, *groupArg) == memberGroupIds.end()) {
         return makeStateResponse(request, protocol::code::kNotFound, clientId, kind,
                                  isConfigGroup(*groupArg) ? "not a member of the group" : "unknown group");
@@ -231,6 +249,12 @@ protocol::Frame ServerCommands::handleSendTo(control::ConnectionId connectionId,
     if (exclusiveArg == nullptr || (*exclusiveArg != "0" && *exclusiveArg != "1")) {
         return makeErrorReply(request, control::code::kInvalidArgument, "exclusive must be 0 or 1");
     }
+    if (clientArg != nullptr && !isClientIdFormat(*clientArg)) {
+        return makeErrorReply(request, control::code::kInvalidArgument, "client must be a uuid");
+    }
+    if (groupArg != nullptr && !isGroupIdFormat(*groupArg)) {
+        return makeErrorReply(request, control::code::kInvalidArgument, "group must be a gid");
+    }
     if (clientArg != nullptr && settings_.findClient(*clientArg) == nullptr) {
         return makeErrorReply(request, protocol::code::kNotFound, "unknown client");
     }
@@ -265,6 +289,7 @@ protocol::Frame ServerCommands::handleAlarm(control::ConnectionId connectionId, 
     const std::optional<std::uint32_t> durationSeconds =
         durationArg != nullptr ? parseBoundedNumber(*durationArg, kMaxAlarmSeconds) : std::nullopt;
     if (!durationSeconds) return makeErrorReply(request, control::code::kInvalidArgument, "duration must be 0..60");
+    if (!isClientIdFormat(*clientArg)) return makeErrorReply(request, control::code::kInvalidArgument, "client must be a uuid");
     if (settings_.findClient(*clientArg) == nullptr) return makeErrorReply(request, protocol::code::kNotFound, "unknown client");
     const control::Session* targetSession = registry_.findSession(*clientArg);
     if (targetSession == nullptr || !targetSession->connectionId) {

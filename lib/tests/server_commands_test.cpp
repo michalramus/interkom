@@ -301,6 +301,21 @@ void testReplacedFileSaveStillSendsServerState() {
     CHECK(!fixture.logLines.empty());
 }
 
+void testMalformedIdsAre422() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    for (const std::string badClientId : {"", "not-a-uuid", "3F2B8C1E-9D4A-4E7B-8F21-6C5D0A9B7E13"}) {
+        CHECK(fixture.send(1, "RAPTOR:1:1|SEND-TO-4-1-2~client:" + badClientId + "~exclusive:0").rfind("RAPTOR:1:1|422~", 0) == 0);
+        CHECK(fixture.send(1, "RAPTOR:1:3|ALARM-4-3-2~client:" + badClientId + "~duration:5").rfind("RAPTOR:1:3|422~", 0) == 0);
+    }
+    for (const std::string& badGroupId : {std::string(), std::string("UPPER"), std::string("a.b"), std::string(33, 'a')}) {
+        CHECK(fixture.send(1, "RAPTOR:1:2|SEND-TO-4-1-2~group:" + badGroupId + "~exclusive:0").rfind("RAPTOR:1:2|422~", 0) == 0);
+        CHECK(fixture.send(1, "RAPTOR:1:4|MUTE-2-5-1~group:" + badGroupId).rfind("RAPTOR:1:4|422~", 0) == 0);
+        CHECK(fixture.send(1, "RAPTOR:1:5|UNDEAF-2-8-1~group:" + badGroupId).rfind("RAPTOR:1:5|422~", 0) == 0);
+    }
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
 void testServerStateAppliesAndSends() {
     Fixture fixture;
     fixture.registerClient(1, kAnna, 1001);
@@ -620,6 +635,7 @@ int main() {
     testDeafListenerHearsNothing();
     testReplacedFileSaveCountsAsApplied();
     testReplacedFileSaveStillSendsServerState();
+    testMalformedIdsAre422();
     testServerStateAppliesAndSends();
     testServerStateRejectsUnknownTargets();
     testServerStateWithoutSessionOnlyChangesDb();
