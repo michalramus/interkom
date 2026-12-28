@@ -20,6 +20,7 @@
   - Client pings every 1 s, forever. "No session" reply or broken TCP → reconnect + re-register.
   - Server resets a client's RTP on re-registration or after 5 min without ping.
   - MUTE/UNMUTE, DEAF/UNDEAF both ways; sender retries every 1 s until confirmed.
+  - Conflicting C→S mute/deaf commands: highest client frame-id wins (client ids monotonic per process, REGISTER `instance` detects restarts, server keeps ids in memory); S→C changes always apply.
 - **Server is master of config**:
   - Config HCL: globals (audio, jitter profiles for ethernet and wifi, DSP), clients with overrides (e.g. force wifi), groups with members.
   - DB HCL (edited live by the server): per client per group mute, deaf, volume; unknown clients.
