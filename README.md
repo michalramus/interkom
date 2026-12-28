@@ -91,6 +91,8 @@ name). Within about 2 s `nc` shows a `CONF-CHG-3-1-<n>~known:1~...` request with
 `460` with `error:` when the file is invalid; the old config stays. A client added to the file
 gets its audio at once, a removed one becomes unknown. `server` block fields (except
 `pingIntervalMs`) and `audio.*` need a restart: a change is logged as `requires restart` and ignored.
+The file watch compares size, mtime and a content hash, once per second. The RTP receiver has
+`2 * Mixer::kMaxInputs` (256) stream slots regardless of the client count, so a reload can add clients.
 
 The server prints one line per registered client per `statsIntervalS`: the jitter buffer stats
 (see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`

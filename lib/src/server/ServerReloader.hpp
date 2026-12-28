@@ -20,6 +20,7 @@ struct ServerReloaderOptions {
     std::function<void(const std::string& line)> writeLog;
 };
 
+// Settings are read and replaced only on the control thread; never keep references into them across a reload.
 // Replaces the settings in place when the config file changes or on RELOAD, applies them and sends CONF-CHG.
 // Control thread only. Server block fields and audio.* other than pingIntervalMs need a restart and keep their values.
 class ServerReloader {

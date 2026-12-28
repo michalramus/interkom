@@ -26,6 +26,7 @@
 #include "control/SessionRegistry.hpp"
 #include "server/ServerControlHandler.hpp"
 #include "server/ServerCore.hpp"
+#include "mix/Mixer.hpp"
 #include "server/ServerReloader.hpp"
 #include "ThreadPriority.hpp"
 
@@ -135,8 +136,8 @@ int main(int argc, char** argv) {
     }
 
     const int rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
-    // Only configured clients get a source; a reload may add some, so leave room.
-    RtpDemuxReceiver receiver{std::max<std::size_t>(settings.clients.size() * 2, 64)};
+    // Receiver slots follow the mixer's structural input limit, so a reload never outgrows them.
+    RtpDemuxReceiver receiver{2 * static_cast<std::size_t>(Mixer::kMaxInputs)};
     const RtpDemuxConfig receiverConfig{.rtPriorityOffset = rtPriorityOffset,
                                         .chunkPeriodNs = getChunkPeriodNs(settings.audio)};
     if (!receiver.start(settings.server.bindAddress, static_cast<std::uint16_t>(settings.server.rtpPort),
