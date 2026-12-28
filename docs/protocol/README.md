@@ -307,6 +307,9 @@ wins; the server logs each replacement.
   client's TCP control connection. A packet with the client's SSRC from any
   other IP is dropped, counted (`rejected-source` in the server stats) and
   never changes where the mix goes. The source port is free.
+- The client MUST send RTP from the same local IP as its TCP control connection
+  and to the same server IP it connected to (watch dual-stack and IPv6 privacy
+  addresses, which may pick another source IP).
 
 ### Keepalive
 
