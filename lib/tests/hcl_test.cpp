@@ -461,7 +461,7 @@ int main() {
     expandSingleLineBlockOnInsert();
     keepCrlfLineEndings();
 #ifndef _WIN32
-    // keepFilePermissionsOnSave();
+    keepFilePermissionsOnSave();
 #endif
     std::printf("hcl tests passed\n");
     return 0;

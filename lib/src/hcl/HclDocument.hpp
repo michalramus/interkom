@@ -87,13 +87,15 @@ struct ParseResult;
 
 // An HCL file kept as text plus a parsed model; edits change the text and re-parse.
 // References into getRoot() are invalidated by every edit.
+// Not thread-safe: one document per owner, and the caller serializes saves of the same path.
 class HclDocument {
 public:
     // Syntax errors read `<source>:<line>:<col>: message` for the first error in the file.
     static ParseResult parse(std::string text, std::string sourceName);
     static ParseResult loadFile(const std::string& path);
 
-    // Writes `<path>.tmp` next to the target, flushes it and renames it over the target.
+    // Writes a unique `<path>.tmp.*` file, flushes it, keeps the target's permissions and renames it over the target.
+    // An error about the directory sync means the file was already replaced.
     std::optional<HclError> saveFile(const std::string& path) const;
 
     const Body& getRoot() const { return root_; }

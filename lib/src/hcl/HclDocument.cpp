@@ -3,6 +3,8 @@
 #include <tree_sitter/api.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +24,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -34,6 +37,70 @@ namespace {
 std::string_view getNodeType(TSNode node) { return ts_node_type(node); }
 
 int getNodeLine(TSNode node) { return static_cast<int>(ts_node_start_point(node).row) + 1; }
+
+// A filesystem path from UTF-8 text on every platform.
+std::filesystem::path getPathFromUtf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
+#ifdef _WIN32
+// Creates the file, writes all text and flushes it to disk.
+bool writeFileDurably(const std::filesystem::path& filePath, const std::string& text) {
+    HANDLE fileHandle = CreateFileW(filePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (fileHandle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool isWritten = true;
+    for (std::size_t doneBytes = 0; isWritten && doneBytes < text.size();) {
+        DWORD writtenBytes = 0;
+        isWritten = WriteFile(fileHandle, text.data() + doneBytes, static_cast<DWORD>(text.size() - doneBytes),
+                              &writtenBytes, nullptr) != 0;
+        doneBytes += writtenBytes;
+    }
+    isWritten = isWritten && FlushFileBuffers(fileHandle) != 0;
+    return CloseHandle(fileHandle) != 0 && isWritten;
+}
+#else
+// Flushes the file to stable storage.
+bool syncFileDescriptor(int fileDescriptor) {
+#ifdef __APPLE__
+    // Plain fsync does not flush the drive cache on macOS.
+    if (::fcntl(fileDescriptor, F_FULLFSYNC) != -1) {
+        return true;
+    }
+#endif
+    return ::fsync(fileDescriptor) == 0;
+}
+
+// Creates the file with the given permission bits (the target's, if any), writes all text and syncs it.
+bool writeFileDurably(const std::filesystem::path& filePath, const std::string& text, std::optional<mode_t> modeBits) {
+    int fileDescriptor = ::open(filePath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fileDescriptor < 0) {
+        return false;
+    }
+    bool isWritten = true;
+    for (std::size_t doneBytes = 0; isWritten && doneBytes < text.size();) {
+        ssize_t writtenBytes = ::write(fileDescriptor, text.data() + doneBytes, text.size() - doneBytes);
+        if (writtenBytes < 0) {
+            isWritten = errno == EINTR;
+        } else {
+            doneBytes += static_cast<std::size_t>(writtenBytes);
+        }
+    }
+    isWritten = isWritten && (!modeBits || ::fchmod(fileDescriptor, *modeBits) == 0) && syncFileDescriptor(fileDescriptor);
+    return ::close(fileDescriptor) == 0 && isWritten;
+}
+
+// Flushes the directory entry of a renamed file.
+bool syncDirectory(const std::filesystem::path& directoryPath) {
+    int directoryDescriptor = ::open(directoryPath.c_str(), O_RDONLY | O_CLOEXEC);
+    if (directoryDescriptor < 0) {
+        return false;
+    }
+    bool isSynced = syncFileDescriptor(directoryDescriptor);
+    return ::close(directoryDescriptor) == 0 && isSynced;
+}
+#endif
 
 // The children that are not comments.
 std::vector<TSNode> getChildren(TSNode node) {
@@ -587,7 +654,7 @@ ParseResult HclDocument::parse(std::string text, std::string sourceName) {
 }
 
 ParseResult HclDocument::loadFile(const std::string& path) {
-    std::ifstream input(std::filesystem::path(path), std::ios::binary);
+    std::ifstream input(getPathFromUtf8(path), std::ios::binary);
     if (!input) {
         return {std::nullopt, HclError{HclError::Kind::Io, path + ": cannot open", 0}};
     }
@@ -597,37 +664,45 @@ ParseResult HclDocument::loadFile(const std::string& path) {
 }
 
 std::optional<HclError> HclDocument::saveFile(const std::string& path) const {
-    std::filesystem::path targetPath(path);
-    std::filesystem::path tmpPath(path + ".tmp");
+    static std::atomic<unsigned> tmpCounter{0};
+#ifdef _WIN32
+    unsigned long processId = GetCurrentProcessId();
+#else
+    unsigned long processId = static_cast<unsigned long>(::getpid());
+#endif
+    std::string tmpName = path + ".tmp." + std::to_string(processId) + "." + std::to_string(tmpCounter++);
+    std::filesystem::path targetPath = getPathFromUtf8(path);
+    std::filesystem::path tmpPath = getPathFromUtf8(tmpName);
     auto makeIoError = [&](const std::string& what) {
         std::error_code removeError;
         std::filesystem::remove(tmpPath, removeError);
         return HclError{HclError::Kind::Io, path + ": " + what, 0};
     };
-    {
-        std::ofstream output(tmpPath, std::ios::binary | std::ios::trunc);
-        output.write(text_.data(), static_cast<std::streamsize>(text_.size()));
-        output.flush();
-        if (!output) {
-            return makeIoError("cannot write " + tmpPath.string());
-        }
-    }
 #ifdef _WIN32
+    if (!writeFileDurably(tmpPath, text_)) {
+        return makeIoError("cannot write " + tmpName);
+    }
     // MoveFileExW replaces an existing target, std::rename would fail on it.
     if (!MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return makeIoError("cannot replace with " + tmpPath.string());
+        return makeIoError("cannot replace with " + tmpName);
     }
 #else
-    // Sync the data before the rename so a crash never leaves an empty target.
-    int tmpFd = ::open(tmpPath.c_str(), O_RDONLY);
-    if (tmpFd >= 0) {
-        ::fsync(tmpFd);
-        ::close(tmpFd);
+    struct stat targetStatus;
+    std::optional<mode_t> modeBits;
+    if (::stat(targetPath.c_str(), &targetStatus) == 0) {
+        modeBits = targetStatus.st_mode & 07777;
+    }
+    if (!writeFileDurably(tmpPath, text_, modeBits)) {
+        return makeIoError("cannot write " + tmpName);
     }
     std::error_code renameError;
     std::filesystem::rename(tmpPath, targetPath, renameError);
     if (renameError) {
-        return makeIoError("cannot replace with " + tmpPath.string() + ": " + renameError.message());
+        return makeIoError("cannot replace with " + tmpName + ": " + renameError.message());
+    }
+    std::filesystem::path directoryPath = targetPath.has_parent_path() ? targetPath.parent_path() : std::filesystem::path(".");
+    if (!syncDirectory(directoryPath)) {
+        return HclError{HclError::Kind::Io, path + ": file replaced, but syncing its directory failed", 0};
     }
 #endif
     return std::nullopt;
