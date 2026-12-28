@@ -30,7 +30,8 @@ It listens for TCP on `server.bindAddress`:`server.controlPort` and for RTP on o
 port, `server.rtpPort`, telling clients apart by SSRC. A client opens a session with
 REGISTER, giving its `rtpPort`, `ssrc` and `link`; the server then mixes the audio it
 gets with that SSRC and sends the client its mix at the TCP peer IP and `rtpPort`, with
-a random server SSRC. The REGISTER response carries the client's effective config. The
+a random server SSRC; a client behind a NAT that translates ports receives nothing (known
+limitation). The REGISTER response carries the client's effective config. The
 session ends with BYE, with a new REGISTER of the same client id (the old SSRC is
 dropped), or after `server.sessionTimeoutS` without PING; a TCP close alone keeps it.
 Who hears whom comes from the `server.hcl` groups and the mute, deaf and volume in
