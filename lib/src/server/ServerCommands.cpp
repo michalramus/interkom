@@ -17,11 +17,28 @@ const char* getStateKey(control::StateKind kind) {
     return kind == control::StateKind::Mute ? "mute" : "deaf";
 }
 
+constexpr auto kRetryInterval = std::chrono::seconds(1);
+
+// The MUTE/UNMUTE/DEAF/UNDEAF request for a state change.
+protocol::Frame makeStateRequest(control::StateKind kind, bool value, const std::optional<std::string>& groupId) {
+    protocol::Frame request;
+    request.commandClass = 2;
+    if (kind == control::StateKind::Mute) {
+        request.command = value ? "MUTE" : "UNMUTE";
+        request.commandId = value ? 5 : 6;
+    } else {
+        request.command = value ? "DEAF" : "UNDEAF";
+        request.commandId = value ? 7 : 8;
+    }
+    if (groupId) request.args.emplace_back("group", *groupId);
+    return request;
+}
+
 } // namespace
 
-ServerCommands::ServerCommands(control::ControlLink&, control::SessionRegistry& registry, const ServerSettings& settings,
+ServerCommands::ServerCommands(control::ControlLink& link, control::SessionRegistry& registry, const ServerSettings& settings,
                                StateDb& stateDb, ServerCore& core, ClockFunction clock, LogFunction writeLog)
-    : registry_(registry), settings_(settings), stateDb_(stateDb), core_(core), clock_(std::move(clock)),
+    : link_(link), registry_(registry), settings_(settings), stateDb_(stateDb), core_(core), clock_(std::move(clock)),
       writeLog_(std::move(writeLog)) {
     if (!writeLog_) writeLog_ = [](const std::string&) {};
 }
@@ -37,6 +54,89 @@ std::optional<protocol::Frame> ServerCommands::onRequest(control::ConnectionId c
         }
     }
     return std::nullopt;
+}
+
+std::uint32_t ServerCommands::requestClientState(const std::string& clientId, control::StateKind kind,
+                                                 const std::optional<std::string>& groupId, bool value) {
+    if (settings_.findClient(clientId) == nullptr) return protocol::code::kNotFound;
+    const std::vector<std::string> memberGroupIds = getMemberGroupIds(clientId);
+    if (groupId && std::ranges::find(memberGroupIds, *groupId) == memberGroupIds.end()) return protocol::code::kNotFound;
+
+    const std::optional<std::string> saveError = kind == control::StateKind::Mute
+                                                     ? stateDb_.setMute(clientId, groupId, value, memberGroupIds)
+                                                     : stateDb_.setDeaf(clientId, groupId, value, memberGroupIds);
+    core_.updateRouting();
+    if (saveError) {
+        writeLog_("state: " + *saveError);
+        return protocol::code::kInternalError;
+    }
+    if (const control::Session* session = registry_.findSession(clientId)) placeStateSlot(*session, kind, groupId, value);
+    return protocol::code::kOk;
+}
+
+void ServerCommands::onTick() {
+    const control::SteadyTime now = clock_();
+    for (auto slotIt = stateSlots_.begin(); slotIt != stateSlots_.end();) {
+        const control::Session* session = registry_.findSession(std::get<0>(slotIt->first));
+        if (session == nullptr || session->sessionNumber != slotIt->second.sessionNumber) {
+            slotIt = stateSlots_.erase(slotIt);
+            continue;
+        }
+        if (session->connectionId && now - slotIt->second.lastSentTime >= kRetryInterval) {
+            sendStateAttempt(slotIt->first, slotIt->second, *session->connectionId);
+        }
+        ++slotIt;
+    }
+}
+
+void ServerCommands::placeStateSlot(const control::Session& session, control::StateKind kind,
+                                    const std::optional<std::string>& groupId, bool value) {
+    if (groupId) {
+        splitAllGroupsSlot(session.clientId, kind);
+    } else {
+        std::erase_if(stateSlots_, [&](const auto& keyAndSlot) {
+            return std::get<0>(keyAndSlot.first) == session.clientId && std::get<1>(keyAndSlot.first) == kind;
+        });
+    }
+    const StateSlotKey slotKey{session.clientId, kind, groupId};
+    StateSlot& slot = stateSlots_[slotKey];
+    slot = StateSlot{session.sessionNumber, value, nextSlotNumber_++, clock_()};
+    if (session.connectionId) sendStateAttempt(slotKey, slot, *session.connectionId);
+}
+
+void ServerCommands::splitAllGroupsSlot(const std::string& clientId, control::StateKind kind) {
+    const auto allGroupsIt = stateSlots_.find({clientId, kind, std::nullopt});
+    if (allGroupsIt == stateSlots_.end()) return;
+    const StateSlot allGroupsSlot = allGroupsIt->second;
+    stateSlots_.erase(allGroupsIt);
+    for (const std::string& groupId : getMemberGroupIds(clientId)) {
+        StateSlot groupSlot = allGroupsSlot;
+        groupSlot.slotNumber = nextSlotNumber_++;
+        stateSlots_[{clientId, kind, groupId}] = groupSlot;
+    }
+}
+
+void ServerCommands::dropStateSlots(const std::string& clientId, control::StateKind kind,
+                                    const std::vector<std::string>& groupIds) {
+    splitAllGroupsSlot(clientId, kind);
+    for (const std::string& groupId : groupIds) stateSlots_.erase({clientId, kind, groupId});
+}
+
+void ServerCommands::sendStateAttempt(const StateSlotKey& slotKey, StateSlot& slot, control::ConnectionId connectionId) {
+    slot.lastSentTime = clock_();
+    const auto& [clientId, kind, groupId] = slotKey;
+    link_.sendRequest(connectionId, makeStateRequest(kind, slot.value, groupId),
+                      [this, lifetime = std::weak_ptr<bool>(lifetimeToken_), slotKey, slotNumber = slot.slotNumber](
+                          std::optional<protocol::Frame> response) {
+                          if (lifetime.expired() || !response) return;
+                          const auto slotIt = stateSlots_.find(slotKey);
+                          if (slotIt == stateSlots_.end() || slotIt->second.slotNumber != slotNumber) return;
+                          if (*response->responseCode != protocol::code::kOk) {
+                              writeLog_("client " + std::get<0>(slotKey) + " refused " + response->command + ": " +
+                                        std::to_string(*response->responseCode));
+                          }
+                          stateSlots_.erase(slotIt);
+                      });
 }
 
 protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connectionId, const protocol::Frame& request,
@@ -71,6 +171,7 @@ protocol::Frame ServerCommands::handleStateCommand(control::ConnectionId connect
         return makeStateResponse(request, protocol::code::kInternalError, clientId, kind, "state not saved");
     }
     for (const std::string& groupId : appliedGroupIds) registry_.setHighestFrameId(clientId, kind, groupId, request.frameId);
+    dropStateSlots(clientId, kind, appliedGroupIds);
     return makeStateResponse(request, protocol::code::kOk, clientId, kind);
 }
 

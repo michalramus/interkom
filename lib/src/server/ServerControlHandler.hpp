@@ -26,6 +26,7 @@ public:
     void onTick() override {
         protocol_.onTick();
         core_.retryPendingChanges();
+        commands_.onTick();
         if (extraTick_) extraTick_();
     }
 

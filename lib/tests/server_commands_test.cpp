@@ -8,6 +8,7 @@
 #include "server/ServerControlHandler.hpp"
 #include "server/ServerCore.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -43,7 +44,28 @@ struct FakeLink : control::ControlLink {
     };
 
     std::vector<SentRequest> sentRequests;
+    std::size_t readCount = 0;
     std::uint32_t nextFrameId = 1;
+
+    // The requests sent since the last call, as lines without LF.
+    std::vector<std::string> takeNewLines() {
+        std::vector<std::string> newLines;
+        for (; readCount < sentRequests.size(); ++readCount) {
+            std::string line = protocol::encode(sentRequests[readCount].request);
+            line.pop_back();
+            newLines.push_back(std::move(line));
+        }
+        return newLines;
+    }
+    // Answers a sent request with a code, or with nothing as a timeout does.
+    void answer(std::size_t requestIndex, std::optional<std::uint32_t> responseCode) {
+        SentRequest& sentRequest = sentRequests.at(requestIndex);
+        if (!responseCode) {
+            sentRequest.onResponse(std::nullopt);
+            return;
+        }
+        sentRequest.onResponse(protocol::makeResponse(sentRequest.request, *responseCode));
+    }
 
     void sendRequest(control::ConnectionId connectionId, protocol::Frame request, control::ResponseCallback onResponse) override {
         request.frameId = nextFrameId++;
@@ -110,6 +132,11 @@ struct Fixture {
                                                             "~ssrc:" + std::to_string(ssrc) +
                                                             "~link:ethernet~appVersion:2.0.0~instance:" + instance);
         CHECK(response.rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    }
+
+    void tickAfter(control::SteadyTime::duration elapsed) {
+        now += elapsed;
+        handler.onTick();
     }
 
     std::vector<std::string> getMixIds(const std::string& listenerId) const {
@@ -248,6 +275,143 @@ void testDeafListenerHearsNothing() {
     CHECK(fixture.getMixIds(kAnna) == std::vector<std::string>{kBen});
 }
 
+void testServerStateAppliesAndSends() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true) == 0);
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+    CHECK(fixture.getMixIds(kBen).empty());
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:1|MUTE-2-5-1~group:stage"});
+    CHECK(fixture.link.sentRequests.back().connectionId == 1);
+    CHECK(fixture.commands.requestClientState(kBen, control::StateKind::Deaf, std::nullopt, true) == 0);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|DEAF-2-7-0"});
+    CHECK(fixture.link.sentRequests.back().connectionId == 2);
+    // The server change stores no client frame id, so the client's next command applies.
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:1|UNMUTE-2-6-1~group:stage"),
+                     "RAPTOR:1:1|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:1"));
+}
+
+void testServerStateRejectsUnknownTargets() {
+    Fixture fixture;
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(fixture.commands.requestClientState(kStranger, control::StateKind::Mute, std::nullopt, true) == 404);
+    CHECK(fixture.commands.requestClientState(kBen, control::StateKind::Mute, "foh", true) == 404);
+    CHECK(fixture.commands.requestClientState(kBen, control::StateKind::Mute, "monitors", true) == 404);
+    CHECK(fixture.stateDb.getClientStates(kBen).empty());
+    fixture.isSaveFailing = true;
+    CHECK(fixture.commands.requestClientState(kBen, control::StateKind::Mute, "stage", true) == 500);
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testServerStateWithoutSessionOnlyChangesDb() {
+    Fixture fixture;
+    CHECK(fixture.commands.requestClientState(kCleo, control::StateKind::Deaf, "foh", true) == 0);
+    CHECK(fixture.stateDb.getGroupState(kCleo, "foh").deaf);
+    fixture.tickAfter(2s);
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testServerStateRetriesUntilResponse() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true);
+    CHECK(fixture.link.takeNewLines().size() == 1);
+    fixture.tickAfter(500ms);
+    CHECK(fixture.link.takeNewLines().empty());
+    fixture.tickAfter(500ms);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|MUTE-2-5-1~group:stage"});
+    fixture.link.answer(1, std::nullopt); // a timeout does not end the retries
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().size() == 1);
+    fixture.link.answer(0, 0); // a response to any attempt counts
+    fixture.tickAfter(1s);
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testServerStateErrorResponseEndsRetries() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true);
+    CHECK(fixture.link.takeNewLines().size() == 1);
+    fixture.link.answer(0, 422);
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().empty());
+    CHECK(!fixture.logLines.empty());
+}
+
+void testServerStateRetriesEndWithSession() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true);
+    fixture.commands.requestClientState(kBen, control::StateKind::Mute, "stage", true);
+    fixture.send(1, "RAPTOR:1:5|BYE-1-3-1~clientId:" + kAnna);
+    fixture.registerClient(3, kBen, 1002); // replaced
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testNewerServerCommandReplacesSlots() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, std::nullopt, false);
+    fixture.link.takeNewLines();
+    fixture.link.answer(0, 0); // the replaced slot's attempt no longer counts
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:3|UNMUTE-2-6-0"});
+    // A group command splits the all-groups slot first.
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", true);
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    std::vector<std::string> retriedLines = fixture.link.takeNewLines();
+    std::ranges::sort(retriedLines);
+    CHECK(retriedLines == (std::vector<std::string>{"RAPTOR:1:5|UNMUTE-2-6-1~group:foh", "RAPTOR:1:6|MUTE-2-5-1~group:stage"}) ||
+          retriedLines == (std::vector<std::string>{"RAPTOR:1:5|MUTE-2-5-1~group:stage", "RAPTOR:1:6|UNMUTE-2-6-1~group:foh"}));
+    // Deaf slots are apart from mute slots.
+    fixture.commands.requestClientState(kAnna, control::StateKind::Deaf, std::nullopt, true);
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().size() == 3);
+}
+
+void testCrossingClientCommandDropsServerSlot() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", false);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage"),
+                     "RAPTOR:1:3|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1"));
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines().empty());
+}
+
+void testCrossingClientCommandSplitsAllGroupsSlot() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, std::nullopt, false);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage"),
+                     "RAPTOR:1:3|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:0"));
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|UNMUTE-2-6-1~group:foh"});
+}
+
+void testSkippedClientCommandKeepsServerSlot() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.send(1, "RAPTOR:1:5|MUTE-2-5-1~group:stage");
+    fixture.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", false);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:4|MUTE-2-5-1~group:stage"),
+                     "RAPTOR:1:4|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:1"));
+    fixture.link.takeNewLines();
+    fixture.tickAfter(1s);
+    CHECK(fixture.link.takeNewLines() == std::vector<std::string>{"RAPTOR:1:2|UNMUTE-2-6-1~group:stage"});
+}
+
 } // namespace
 
 int main() {
@@ -263,6 +427,16 @@ int main() {
     testSaveFailureIs500WithState();
     testMutedSourceLeavesOtherMixes();
     testDeafListenerHearsNothing();
+    testServerStateAppliesAndSends();
+    testServerStateRejectsUnknownTargets();
+    testServerStateWithoutSessionOnlyChangesDb();
+    testServerStateRetriesUntilResponse();
+    testServerStateErrorResponseEndsRetries();
+    testServerStateRetriesEndWithSession();
+    testNewerServerCommandReplacesSlots();
+    testCrossingClientCommandDropsServerSlot();
+    testCrossingClientCommandSplitsAllGroupsSlot();
+    testSkippedClientCommandKeepsServerSlot();
     std::cout << "server_commands: all tests passed\n";
     return 0;
 }
