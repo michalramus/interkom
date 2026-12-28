@@ -11,6 +11,8 @@ add_library(interkom_core STATIC
     src/rtp/RTPSender.cpp
     src/rtp/RTPReceiver.cpp
     src/protocol/Frame.cpp
+    src/hcl/HclDocument.cpp
+    src/hcl/HclValue.cpp
 )
 target_include_directories(interkom_core PUBLIC src)
 find_package(Threads REQUIRED)
@@ -42,6 +44,34 @@ if(NOT TARGET uvgrtp::uvgrtp)
     target_compile_options(uvgrtp PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-include algorithm>)
 endif()
 target_link_libraries(interkom_core PUBLIC uvgrtp::uvgrtp)
+
+# tree-sitter runtime and the HCL grammar, built from their C sources as one small static lib.
+# Pinned: tree-sitter v0.25.10 (da6fe9be), tree-sitter-hcl v1.2.0 (fad99186), both ABI 15.
+FetchContent_Declare(tree_sitter
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
+    GIT_TAG v0.25.10
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR no-cmake
+)
+FetchContent_Declare(tree_sitter_hcl
+    GIT_REPOSITORY https://github.com/tree-sitter-grammars/tree-sitter-hcl.git
+    GIT_TAG v1.2.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR no-cmake
+)
+FetchContent_MakeAvailable(tree_sitter tree_sitter_hcl)
+add_library(interkom_tree_sitter STATIC
+    ${tree_sitter_SOURCE_DIR}/lib/src/lib.c
+    ${tree_sitter_hcl_SOURCE_DIR}/src/parser.c
+    ${tree_sitter_hcl_SOURCE_DIR}/src/scanner.c
+)
+set_target_properties(interkom_tree_sitter PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+target_include_directories(interkom_tree_sitter PRIVATE ${tree_sitter_SOURCE_DIR}/lib/src ${tree_sitter_hcl_SOURCE_DIR}/src)
+target_include_directories(interkom_tree_sitter SYSTEM PUBLIC ${tree_sitter_SOURCE_DIR}/lib/include)
+# Third-party warnings are not ours to fix.
+target_compile_options(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-w> $<$<C_COMPILER_ID:MSVC>:/W0>)
+target_compile_definitions(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+target_link_libraries(interkom_core PRIVATE interkom_tree_sitter)
 
 if(INTERKOM_BUILD_TESTS)
     add_subdirectory(tests)

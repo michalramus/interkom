@@ -28,3 +28,8 @@ add_executable(protocol_test protocol_test.cpp)
 target_link_libraries(protocol_test PRIVATE interkom_core)
 target_compile_options(protocol_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME protocol COMMAND protocol_test)
+
+add_executable(hcl_test hcl_test.cpp)
+target_link_libraries(hcl_test PRIVATE interkom_core)
+target_compile_options(hcl_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME hcl COMMAND hcl_test)
