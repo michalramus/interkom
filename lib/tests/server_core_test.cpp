@@ -265,6 +265,72 @@ void testUnknownClientIsLoggedAndRecorded() {
 
 } // namespace
 
+control::Session makeLearnedSession(const std::string& clientId, std::uint32_t ssrc) {
+    control::Session session = makeSession(clientId, ssrc);
+    session.rtpPort.reset();
+    return session;
+}
+
+void setSourceEndpoint(FakeGraph& graph, const std::string& clientId, const std::string& address, std::uint16_t port) {
+    graph.sources.at(clientId).latestEndpoint = RtpDemuxReceiver::resolveEndpoint(address, port);
+}
+
+void testLearnedSessionGetsEndpointFromRtp() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
+    CHECK(!fixture.graph.listeners.at(kAnna).endpoint.has_value());
+    CHECK(isSameEndpoint(fixture.graph.sources.at(kAnna).peerAddress, "127.0.0.1", 0));
+    fixture.core.updateListenerEndpoints();
+    CHECK(!fixture.graph.listeners.at(kAnna).endpoint.has_value());
+    CHECK(!fixture.core.getListenerEndpoint(kAnna).has_value());
+
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7000);
+    fixture.core.updateListenerEndpoints();
+    fixture.core.updateListenerEndpoints();
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7000));
+    CHECK(isSameEndpoint(*fixture.core.getListenerEndpoint(kAnna), "127.0.0.1", 7000));
+    CHECK(fixture.graph.listeners.at(kAnna).endpointChangeCount == 1);
+    CHECK(fixture.logLines.size() == 1 && fixture.logLines[0].find("127.0.0.1:7000") != std::string::npos);
+
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7001);
+    fixture.core.updateListenerEndpoints();
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7001));
+    CHECK(fixture.graph.listeners.at(kAnna).endpointChangeCount == 2);
+    CHECK(fixture.logLines.size() == 2);
+}
+
+void testLearningIgnoresOtherIp() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
+    setSourceEndpoint(fixture.graph, kAnna, "10.9.9.9", 7000);
+    fixture.core.updateListenerEndpoints();
+    CHECK(!fixture.graph.listeners.at(kAnna).endpoint.has_value());
+}
+
+void testFixedPortSkipsLearning() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeSession(kAnna, 1001, control::LinkType::Ethernet, 6001));
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7000);
+    fixture.core.updateListenerEndpoints();
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 6001));
+    CHECK(fixture.graph.listeners.at(kAnna).endpointChangeCount == 0);
+    CHECK(isSameEndpoint(*fixture.core.getListenerEndpoint(kAnna), "127.0.0.1", 6001));
+}
+
+void testReplacedSessionLearnsAgain() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7000);
+    fixture.core.updateListenerEndpoints();
+    fixture.core.onSessionEnded(makeLearnedSession(kAnna, 1001), control::SessionEndReason::Replaced);
+    CHECK(!fixture.core.getListenerEndpoint(kAnna).has_value());
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 2002));
+    CHECK(!fixture.graph.listeners.at(kAnna).endpoint.has_value());
+    setSourceEndpoint(fixture.graph, kAnna, "127.0.0.1", 7000);
+    fixture.core.updateListenerEndpoints();
+    CHECK(isSameEndpoint(*fixture.graph.listeners.at(kAnna).endpoint, "127.0.0.1", 7000));
+}
+
 int main() {
     testRegisterAddsSourceAndListener();
     testBadPeerAddressIsLoggedOnce();
@@ -278,6 +344,10 @@ int main() {
     testKnownRegisterArgsMatchSpec();
     testUnknownRegisterArgsMatchSpec();
     testUnknownClientIsLoggedAndRecorded();
+    testLearnedSessionGetsEndpointFromRtp();
+    testLearningIgnoresOtherIp();
+    testFixedPortSkipsLearning();
+    testReplacedSessionLearnsAgain();
     std::cout << "server_core: all tests passed\n";
     return 0;
 }

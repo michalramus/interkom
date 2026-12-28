@@ -124,6 +124,37 @@ void ServerCore::retryPendingChanges() {
     }
 }
 
+void ServerCore::updateListenerEndpoints() {
+    for (const auto& [clientId, wantedClient] : wantedClients_) {
+        const control::Session& session = wantedClient.session;
+        if (session.rtpPort || !appliedListenerGenerations_.contains(clientId) ||
+            !appliedSourceGenerations_.contains(clientId)) {
+            continue;
+        }
+        const std::optional<UdpEndpoint> sourceEndpoint = audioGraph_.getSourceEndpoint(clientId);
+        if (!sourceEndpoint) {
+            continue;
+        }
+        const auto knownIt = listenerEndpoints_.find(clientId);
+        if (knownIt != listenerEndpoints_.end() && RtpDemuxReceiver::isSameEndpoint(knownIt->second, *sourceEndpoint)) {
+            continue;
+        }
+        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, 0);
+        if (!peerEndpoint || !RtpDemuxReceiver::isSameAddress(*peerEndpoint, *sourceEndpoint)) {
+            continue;
+        }
+        if (audioGraph_.setListenerEndpoint(clientId, *sourceEndpoint)) {
+            listenerEndpoints_[clientId] = *sourceEndpoint;
+            options_.writeLog("client " + clientId + " rtp from " + RtpDemuxReceiver::formatEndpoint(*sourceEndpoint));
+        }
+    }
+}
+
+std::optional<UdpEndpoint> ServerCore::getListenerEndpoint(const std::string& clientId) const {
+    const auto endpointIt = listenerEndpoints_.find(clientId);
+    return endpointIt == listenerEndpoints_.end() ? std::nullopt : std::optional<UdpEndpoint>(endpointIt->second);
+}
+
 std::vector<std::string> ServerCore::getSessionClientIds() const {
     std::vector<std::string> clientIds;
     for (const auto& [clientId, wantedClient] : wantedClients_) {
@@ -159,6 +190,7 @@ void ServerCore::applyChanges() {
         if (isOutdated(listenerIt->first, listenerIt->second)) {
             audioGraph_.removeListener(listenerIt->first);
             listenerServerSsrcs_.erase(listenerIt->first);
+            listenerEndpoints_.erase(listenerIt->first);
             listenerIt = appliedListenerGenerations_.erase(listenerIt);
         } else {
             ++listenerIt;
@@ -208,6 +240,9 @@ void ServerCore::applyChanges() {
             if (audioGraph_.addListener(clientId, listenerEndpoint, serverSsrc, settings_.dsp.output)) {
                 appliedListenerGenerations_[clientId] = wantedClient.generation;
                 listenerServerSsrcs_[clientId] = serverSsrc;
+                if (listenerEndpoint) {
+                    listenerEndpoints_[clientId] = *listenerEndpoint;
+                }
             } else {
                 isComplete = false;
             }
