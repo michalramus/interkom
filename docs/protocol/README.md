@@ -49,7 +49,7 @@ The first line is a request, the second a response. After `|`, a request starts
 with a letter (the command name), a response with a digit (the code).
 
 ```
-RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
+RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
 RAPTOR:1:1|0~PING-1-2-0
 ```
 
@@ -264,8 +264,8 @@ Client:
 
 Server:
 
-- REGISTER creates a session in memory: client id, SSRC, client RTP address
-  (TCP peer IP + `rtpPort`), connection, last PING time, SEND-TO state. Nothing
+- REGISTER creates a session in memory: client id, SSRC, TCP peer IP, fixed
+  `rtpPort` if sent, connection, last PING time, SEND-TO state. Nothing
   of it is written to the DB except an unknown client id. An SSRC held by
   a session of another client id is refused with 409 before anything is created.
 - The session is bound to the client id, not to the socket. A TCP close
@@ -285,12 +285,45 @@ wins; the server logs each replacement.
 ## RTP rules
 
 - One server UDP port for all clients, sent as `serverRtpPort` in the REGISTER
-  response. The
-  server tells clients apart by SSRC.
-- A client sends RTP only while it is unmuted in at least one of its groups or
-  has an active SEND-TO.
+  response. The server tells clients apart by SSRC.
+- A client sends its audio and keepalives from one UDP socket and receives its
+  mix on the same socket.
+- A client sends RTP audio only while it is unmuted in at least one of its
+  groups or has an active SEND-TO.
 - The server sends no RTP to a client that has nothing to hear (deaf in all
-  its groups and no direct SEND-TO aimed at it). The client treats the missing packets as silence, not loss.
+  its groups and no direct SEND-TO aimed at it). The client treats the missing
+  packets as silence, not loss.
+
+### Where the server sends a client's mix
+
+- **Learned port** (default, REGISTER without `rtpPort`): symmetric RTP. The
+  server sends the mix to the source address and port of the client's latest
+  accepted RTP packet, audio or keepalive, and follows it when it changes (a
+  NAT that picks a new port). Until the first packet arrives the server sends
+  that client nothing.
+- **Fixed port** (REGISTER with `rtpPort`, client.hcl `fixedRtpPort = true`):
+  the server sends to the TCP peer IP and `rtpPort`, and never learns from RTP.
+- In both modes the server accepts a client's RTP only from the IP of that
+  client's TCP control connection. A packet with the client's SSRC from any
+  other IP is dropped, counted (`rejected-source` in the server stats) and
+  never changes where the mix goes. The source port is free.
+
+### Keepalive
+
+A keepalive is an RTP packet without payload. The client sends one right after
+its REGISTER succeeds and then every 5 s while it sends no audio (also while
+muted). It keeps the NAT mapping open and tells the server where to send.
+
+- RTP version 2, no padding, no extension, no CSRC: exactly the 12-byte header.
+- SSRC: the client's SSRC from REGISTER.
+- Payload type: the same as the client's audio (96, L16).
+- Marker: 0.
+- Sequence number: the client's audio sequence counter, incremented by one per
+  keepalive as for any packet.
+- Timestamp: the timestamp the client's next audio packet would carry.
+- The server never feeds a keepalive to the jitter buffer: it is neither audio
+  nor loss. The first audio packet after keepalives starts a talkspurt
+  (marker 1), as after any silence.
 
 ## Retried commands
 
@@ -359,4 +392,4 @@ See [sequences.md](sequences.md#crossing-mute).
 ## Open questions
 
 - Web client audio: browsers cannot send raw UDP RTP; transport for web audio is
-  not defined yet (`rtpPort` is required in REGISTER).
+  not defined yet.

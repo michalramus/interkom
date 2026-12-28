@@ -15,7 +15,10 @@
   - Frame: `RAPTOR:<ver>:<frame-id>|<NAME>-<class>-<id>-<argc>~arg:val~arg2:val2\n`.
   - Response: `RAPTOR:<ver>:<frame-id>|<code>~<NAME>-<class>-<id>-<argc>~...\n`, echoes the request frame id; codes modeled on HTTP, 0 = ok.
   - `| ~ : \n` escaped inside values.
-- **RTP**: one server UDP port, clients told apart by SSRC (uvgRTP socket multiplexing). Client picks a random SSRC at registration. The SSRC is never stored in the DB: an in-memory session object maps client id ↔ current SSRC; packets with an unknown SSRC are dropped. Muted client sends no RTP. Server sends no RTP to a deaf client or one with nothing to hear; the client's jitter buffer treats that as silence, not loss.
+- **RTP**: one server UDP port, clients told apart by SSRC (uvgRTP socket multiplexing). Client picks a random SSRC at registration. The SSRC is never stored in the DB: an in-memory session object maps client id ↔ current SSRC; packets with an unknown SSRC are dropped. Muted client sends no RTP audio. Server sends no RTP to a deaf client or one with nothing to hear; the client's jitter buffer treats that as silence, not loss.
+  - Symmetric RTP by default: the server sends a client's mix to the source address and port of its latest RTP packet (audio or keepalive), updated live. Packets with the client's SSRC are accepted only from the IP of its TCP control connection; others are dropped and counted. Until the first packet the server sends that client nothing.
+  - Keepalive: RTP header only (no payload, same SSRC and PT, marker 0), right after REGISTER and every 5 s while no audio is sent (also while muted).
+  - client.hcl `fixedRtpPort = false` (default). When true, REGISTER carries `rtpPort` and the server sends to TCP peer IP + `rtpPort` without learning.
 - **Session**:
   - Client pings every 1 s, forever. "No session" reply or broken TCP → reconnect + re-register.
   - Server resets a client's RTP on re-registration or after 5 min without ping.

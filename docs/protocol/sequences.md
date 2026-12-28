@@ -11,22 +11,54 @@ sequenceDiagram
     participant C as Client
     participant S as Server
     C->>S: TCP connect
-    C->>S: REGISTER [1] type, clientId, rtpPort, ssrc, link, appVersion, instance
+    C->>S: REGISTER [1] type, clientId, ssrc, link, appVersion, instance (rtpPort only if fixed)
     alt ssrc used by a session of another client id
         Note over S: conflict checked first, no session exists
         S-->>C: 409 [1]
         C->>S: REGISTER [2] new ssrc
     end
-    Note over S: new session in memory: clientId, ssrc, RTP address
+    Note over S: new session in memory: clientId, ssrc, TCP peer IP, fixed rtpPort if sent
     alt known client id
         S-->>C: 0 [n] serverRtpPort, versions, known=1, config, groups with mute/deaf/volume, clients
     else unknown client id
         Note over S: log, record in DB
         S-->>C: 0 [n] serverRtpPort, versions, known=0, config, groups and clients empty
     end
-    C->>S: RTP to serverRtpPort, SSRC from REGISTER (only if unmuted somewhere)
-    S->>C: RTP mix to TCP peer IP and client rtpPort (unless deaf or nothing to hear)
+    alt learned port (no rtpPort)
+        Note over S: sends this client nothing yet
+        C->>S: RTP keepalive (no payload) from client port P
+        Note over S: source IP = TCP peer IP: mix goes to source IP and P
+    end
+    C->>S: RTP audio to serverRtpPort, SSRC from REGISTER (only if unmuted somewhere)
+    loop every 5 s while no audio is sent (also while muted)
+        C->>S: RTP keepalive
+    end
+    S->>C: RTP mix to the learned address, or TCP peer IP and rtpPort if fixed (unless deaf or nothing to hear)
 ```
+
+## NAT port change
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant N as NAT
+    participant S as Server
+    participant X as Other host
+    C->>N: RTP (audio or keepalive)
+    N->>S: RTP from public IP, port P
+    S->>N: mix to public IP, P
+    N->>C: mix
+    Note over N: mapping expires or is rebuilt
+    C->>N: RTP keepalive
+    N->>S: RTP from public IP, port P2
+    Note over S: same IP as the TCP connection: log, mix now goes to P2
+    S->>N: mix to public IP, P2
+    X->>S: RTP with the client's SSRC from another IP
+    Note over S: dropped and counted (rejected-source), mix stays on P2
+```
+
+With a fixed `rtpPort` the server never follows the source port; packets from
+another IP are still dropped.
 
 ## Ping, server restart, no session
 
