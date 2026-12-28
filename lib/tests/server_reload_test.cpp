@@ -53,6 +53,7 @@ struct Fixture {
     FakeLink link;
     control::SteadyTime now = control::SteadyTime{} + 1000s;
     bool hasConfigChanged = false;
+    int seenSyncCount = 0;
     std::vector<std::string> logLines;
     control::SessionRegistry registry{300s, [this](const std::string& clientId) { return settings.findClient(clientId) != nullptr; }};
     ServerCore core;
@@ -81,6 +82,7 @@ struct Fixture {
           reloader(settings, stateDb, core, commands, registry, link,
                    ServerReloaderOptions{.loadSettings = [this] { return ServerConfigFile::parse(configText, "server.hcl"); },
                                          .hasConfigChanged = [this] { return std::exchange(hasConfigChanged, false); },
+                                         .markConfigSeen = [this] { ++seenSyncCount; },
                                          .writeLog = [this](const std::string& line) { logLines.push_back(line); }}),
           handler(protocol, core, commands, {}, &reloader) {
         stateDb.setSaveFunction([](const hcl::HclDocument&, const std::string&) { return std::optional<hcl::HclError>{}; });
@@ -294,6 +296,13 @@ void testRestartOnlyFieldIsValidatedAsWritten() {
     CHECK(fixture.settings.groups.size() == 1);
 }
 
+void testReloadRequestMarksConfigSeen() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(fixture.send(1, "RAPTOR:1:6|RELOAD-3-2-0") == "RAPTOR:1:6|0~RELOAD-3-2-0");
+    CHECK(fixture.seenSyncCount == 1);
+}
+
 void testWatcherChangeReloadsAndLogsInvalidOnce() {
     Fixture fixture;
     fixture.registerClient(1, kAnna, 1001);
@@ -327,6 +336,7 @@ int main() {
     testSendToRemovedClientIsDropped();
     testRestartOnlyFieldsKeepOldValues();
     testRestartOnlyFieldIsValidatedAsWritten();
+    testReloadRequestMarksConfigSeen();
     testWatcherChangeReloadsAndLogsInvalidOnce();
     return 0;
 }

@@ -16,6 +16,7 @@
 struct ServerReloaderOptions {
     std::function<ServerLoadResult()> loadSettings; // reads the config file
     std::function<bool()> hasConfigChanged;         // true once per file change; may be empty
+    std::function<void()> markConfigSeen;           // called after a RELOAD request so the file watch skips that file; may be empty
     std::function<void(const std::string& line)> writeLog;
 };
 

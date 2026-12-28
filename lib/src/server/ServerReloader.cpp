@@ -87,7 +87,9 @@ std::optional<protocol::Frame> ServerReloader::onRequest(control::ConnectionId c
         response.args.emplace_back("error", "unknown client");
         return response;
     }
-    if (const auto error = reload()) {
+    const std::optional<std::string> reloadError = reload();
+    if (options_.markConfigSeen) options_.markConfigSeen();
+    if (const auto& error = reloadError) {
         options_.writeLog("config: " + *error);
         protocol::Frame response = protocol::makeResponse(request, kConfigInvalid);
         response.args.emplace_back("error", *error);

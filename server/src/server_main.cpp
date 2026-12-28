@@ -181,6 +181,7 @@ int main(int argc, char** argv) {
     ServerReloader reloader{settings, *stateDb, core, commands, registry, controlServer,
                             ServerReloaderOptions{.loadSettings = [&] { return ServerConfigFile::loadFile(configPath->value); },
                                                   .hasConfigChanged = [&] { return configWatcher.hasChanged(); },
+                                                  .markConfigSeen = [&] { configWatcher.syncToFile(); },
                                                   .writeLog = writeLogLine}};
     ServerControlHandler handler{protocol, core, commands, [&] {
                                      engine.releaseRetired();
