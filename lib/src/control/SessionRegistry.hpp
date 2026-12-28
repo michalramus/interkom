@@ -1,5 +1,6 @@
 #pragma once
 
+#include "control/ControlTypes.hpp"
 #include "protocol/Frame.hpp"
 
 #include <chrono>
@@ -12,9 +13,6 @@
 #include <vector>
 
 namespace control {
-
-using ConnectionId = std::uint64_t;
-using SteadyTime = std::chrono::steady_clock::time_point;
 
 // Extra response codes used by the session layer.
 namespace code {
