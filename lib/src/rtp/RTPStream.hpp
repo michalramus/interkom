@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace uvgrtp {
@@ -13,6 +14,7 @@ class media_stream;
 struct RTPConfig {
     std::string address; // sender: destination, receiver: where to bind
     std::uint16_t port = 0;
+    std::optional<std::uint32_t> ssrc; // sender: SSRC to send with, else uvgRTP picks one
 };
 
 // One uvgRTP context, session and L16 mono stream, shared by sender and
