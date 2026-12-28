@@ -2,12 +2,44 @@
 
 #include "config/ClientConfigFile.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <random>
 
 namespace {
 
 using SteadyClock = std::chrono::steady_clock;
+
+constexpr std::uint32_t kConflict = 409;
+constexpr std::uint32_t kInvalidArgument = 422;
+constexpr std::uint32_t kNoSession = 440;
+constexpr std::uint32_t kMaxPercent = 200;
+constexpr std::uint32_t kMaxAlarmSeconds = 60;
+
+protocol::Frame makeClientRequest(std::string command, std::uint32_t commandClass, std::uint32_t commandId) {
+    protocol::Frame request;
+    request.command = std::move(command);
+    request.commandClass = commandClass;
+    request.commandId = commandId;
+    return request;
+}
+
+protocol::Frame makeErrorFrame(const protocol::Frame& request, std::uint32_t responseCode, std::string message) {
+    protocol::Frame response = protocol::makeResponse(request, responseCode);
+    response.args.emplace_back("error", std::move(message));
+    return response;
+}
+
+// A message for a non-zero response, with its error text if any.
+std::string describeRefusal(const protocol::Frame& response) {
+    const std::string* errorText = response.getArg("error");
+    return response.command + " refused: " + std::to_string(*response.responseCode) +
+           (errorText != nullptr ? " " + *errorText : std::string());
+}
+
+bool hasFrameId(const std::vector<std::uint32_t>& frameIds, std::uint32_t frameId) {
+    return std::ranges::find(frameIds, frameId) != frameIds.end();
+}
 
 } // namespace
 
@@ -129,6 +161,7 @@ void ClientSession::closeSocket() {
     socket_.close(ignoredError);
     writeQueue_.clear();
     isWriting_ = false;
+    isClosingAfterWrites_ = false;
     pendingRequests_.clear();
     isPingInFlight_ = false;
 }
@@ -186,6 +219,7 @@ void ClientSession::queueWrite(std::string bytes) {
 void ClientSession::writeNext() {
     if (writeQueue_.empty()) {
         isWriting_ = false;
+        if (isClosingAfterWrites_) breakConnection("closed by server", config_.reconnectDelay);
         return;
     }
     isWriting_ = true;
@@ -202,17 +236,31 @@ void ClientSession::writeNext() {
                       });
 }
 
-void ClientSession::sendRequest(protocol::Frame request, std::function<void(const protocol::Frame&)> onResponse) {
+std::uint32_t ClientSession::sendRequest(protocol::Frame request,
+                                         std::function<void(const protocol::Frame&)> onResponse) {
     if (lastFrameId_ == std::numeric_limits<std::uint32_t>::max()) {
         // Wrapping needs a new instance, which needs a new REGISTER; the request is dropped.
         lastFrameId_ = 0;
         instance_ = makeInstance();
         breakConnection("frame id wrapped", {});
-        return;
+        return 0;
     }
     request.frameId = ++lastFrameId_;
     pendingRequests_[request.frameId] = {std::move(onResponse), SteadyClock::now() + config_.requestTimeout};
     queueWrite(protocol::encode(request));
+    return request.frameId;
+}
+
+void ClientSession::closeAfterWrites() {
+    if (!isWriting_) {
+        breakConnection("closed by server", config_.reconnectDelay);
+        return;
+    }
+    isClosingAfterWrites_ = true;
+}
+
+void ClientSession::forgetAttempts(const std::vector<std::uint32_t>& attemptFrameIds) {
+    for (std::uint32_t attemptFrameId : attemptFrameIds) pendingRequests_.erase(attemptFrameId);
 }
 
 void ClientSession::sendResponse(protocol::Frame response) { queueWrite(protocol::encode(response)); }
@@ -259,6 +307,7 @@ void ClientSession::onTick() {
     }
     if (connectionState_ != ClientConnectionState::Registered) return;
     if (!isPingInFlight_ && now >= nextPingTime_) sendPing();
+    sendDueSlots();
 }
 
 void ClientSession::sendRegister() {
@@ -279,7 +328,7 @@ void ClientSession::sendRegister() {
 
 void ClientSession::onRegisterResponse(const protocol::Frame& response) {
     const std::uint32_t responseCode = *response.responseCode;
-    if (responseCode == 409) {
+    if (responseCode == kConflict) {
         sendRegister();
         return;
     }
@@ -308,9 +357,18 @@ void ClientSession::onRegisterResponse(const protocol::Frame& response) {
     }
     rtpTarget.ssrc = ssrc_;
     setConnectionState(ClientConnectionState::Registered);
-    applyServerConfig(parseClientConfig(response));
+    ClientEffectiveConfig registeredConfig = parseClientConfig(response);
+    for (auto& [kind, slots] : stateSlots_) {
+        std::erase_if(slots, [&](const auto& keyAndSlot) {
+            return !keyAndSlot.first.empty() && std::ranges::none_of(registeredConfig.groups, [&](const auto& group) {
+                return group.id == keyAndSlot.first;
+            });
+        });
+    }
+    applyServerConfig(std::move(registeredConfig));
     events_.onRtpTarget(rtpTarget);
     nextPingTime_ = SteadyClock::now() + std::chrono::milliseconds(serverConfig_.pingIntervalMs);
+    resumeSlotsAfterRegister();
 }
 
 void ClientSession::sendPing() {
@@ -323,21 +381,299 @@ void ClientSession::sendPing() {
     nextPingTime_ = SteadyClock::now() + std::chrono::milliseconds(serverConfig_.pingIntervalMs);
     sendRequest(std::move(pingRequest), [this](const protocol::Frame& response) {
         isPingInFlight_ = false;
-        if (*response.responseCode == 440) breakConnection("no session", {});
+        if (*response.responseCode == kNoSession) breakConnection("no session", {});
     });
 }
 
+
 void ClientSession::applyServerConfig(ClientEffectiveConfig config) {
+    for (ClientGroupState& group : config.groups) {
+        if (const auto pendingMute = getPendingValue(StateKind::Mute, group.id)) group.isMuted = *pendingMute;
+        if (const auto pendingDeaf = getPendingValue(StateKind::Deaf, group.id)) group.isDeaf = *pendingDeaf;
+    }
     serverConfig_ = std::move(config);
     events_.onConfig(serverConfig_);
 }
 
 void ClientSession::onServerRequest(const protocol::Frame& request) {
-    sendResponse(protocol::makeResponse(request, protocol::code::kUnknownCommand));
+    if (request.version != protocol::kProtocolVersion) {
+        protocol::Frame response = makeErrorFrame(request, protocol::code::kVersionNotSupported, "version 1 only");
+        response.args.emplace_back("versions", std::to_string(protocol::kProtocolVersion));
+        sendResponse(std::move(response));
+        return;
+    }
+    const protocol::CommandInfo* commandInfo = protocol::findCommand(request.commandClass, request.commandId);
+    if (commandInfo == nullptr || !commandInfo->isAcceptedFrom(protocol::Side::Server)) {
+        sendResponse(makeErrorFrame(request, protocol::code::kUnknownCommand, "unknown command"));
+        return;
+    }
+    const std::string& command = request.command;
+    std::optional<protocol::Frame> errorResponse;
+    if (command == "MUTE" || command == "UNMUTE") {
+        applyServerStateCommand(request, StateKind::Mute, command == "MUTE");
+    } else if (command == "DEAF" || command == "UNDEAF") {
+        applyServerStateCommand(request, StateKind::Deaf, command == "DEAF");
+    } else if (command == "CONF-CHG") {
+        applyServerConfig(parseClientConfig(request));
+    } else if (command == "SET-VOLUME" || command == "SET-GAIN") {
+        errorResponse = answerServerSetting(request);
+    } else if (command == "ALARM") {
+        errorResponse = answerServerAlarm(request);
+    } else if (command == "BYE") {
+        sendResponse(protocol::makeResponse(request, protocol::code::kOk));
+        closeAfterWrites();
+        return;
+    } else {
+        errorResponse = makeErrorFrame(request, protocol::code::kUnknownCommand, "unknown command");
+    }
+    sendResponse(errorResponse ? std::move(*errorResponse) : protocol::makeResponse(request, protocol::code::kOk));
 }
 
-void ClientSession::setMute(std::optional<std::string>, bool) {}
-void ClientSession::setDeaf(std::optional<std::string>, bool) {}
-void ClientSession::startSendTo(SendToTarget) {}
-void ClientSession::stopSendTo() {}
-void ClientSession::sendAlarm(std::string, std::uint32_t) {}
+void ClientSession::applyServerStateCommand(const protocol::Frame& request, StateKind kind, bool value) {
+    bool isChanged = false;
+    if (const std::string* groupId = request.getArg("group")) {
+        if (!getPendingValue(kind, *groupId)) isChanged = setLocalFlag(kind, *groupId, value);
+    } else {
+        for (const ClientGroupState& group : serverConfig_.groups) {
+            if (!getPendingValue(kind, group.id)) isChanged = setLocalFlag(kind, group.id, value) || isChanged;
+        }
+    }
+    if (isChanged) emitGroupState();
+}
+
+std::optional<protocol::Frame> ClientSession::answerServerSetting(const protocol::Frame& request) {
+    const bool isVolume = request.command == "SET-VOLUME";
+    const std::string argName = isVolume ? "volume" : "gain";
+    const std::string* valueText = request.getArg(argName);
+    const auto percent = valueText != nullptr ? parseUint(*valueText) : std::nullopt;
+    if (!percent || *percent > kMaxPercent) return makeErrorFrame(request, kInvalidArgument, argName + " must be 0..200");
+    if (configFile_ != nullptr) {
+        const auto saveError = isVolume ? configFile_->saveVolume(*percent) : configFile_->saveGain(*percent);
+        if (saveError) events_.onError("saving " + argName + ": " + *saveError);
+    }
+    if (isVolume) {
+        events_.onVolume(*percent);
+    } else {
+        events_.onGain(*percent);
+    }
+    return std::nullopt;
+}
+
+std::optional<protocol::Frame> ClientSession::answerServerAlarm(const protocol::Frame& request) {
+    const std::string* fromText = request.getArg("from");
+    const std::string* durationText = request.getArg("duration");
+    const auto durationSeconds = durationText != nullptr ? parseUint(*durationText) : std::nullopt;
+    if (fromText == nullptr || !durationSeconds || *durationSeconds > kMaxAlarmSeconds) {
+        return makeErrorFrame(request, kInvalidArgument, "from and duration 0..60 required");
+    }
+    events_.onAlarm(*fromText, *durationSeconds);
+    return std::nullopt;
+}
+
+void ClientSession::setMute(std::optional<std::string> groupId, bool isMuted) {
+    asio::post(ioContext_, [this, groupId = std::move(groupId), isMuted] {
+        setStateCommand(StateKind::Mute, groupId, isMuted);
+    });
+}
+
+void ClientSession::setDeaf(std::optional<std::string> groupId, bool isDeaf) {
+    asio::post(ioContext_, [this, groupId = std::move(groupId), isDeaf] {
+        setStateCommand(StateKind::Deaf, groupId, isDeaf);
+    });
+}
+
+void ClientSession::setStateCommand(StateKind kind, std::optional<std::string> groupId, bool value) {
+    auto& slots = stateSlots_[kind];
+    const auto now = SteadyClock::now();
+    bool isChanged = false;
+    if (!groupId) {
+        slots.clear();
+        slots[""] = std::make_unique<StateSlot>(StateSlot{value, {}, now});
+        for (const ClientGroupState& group : serverConfig_.groups) {
+            isChanged = setLocalFlag(kind, group.id, value) || isChanged;
+        }
+    } else {
+        // A pending all-groups command becomes one command per group before slot g is replaced.
+        if (const auto allGroupsIterator = slots.find(""); allGroupsIterator != slots.end()) {
+            const bool allGroupsValue = allGroupsIterator->second->value;
+            slots.erase(allGroupsIterator);
+            for (const ClientGroupState& group : serverConfig_.groups) {
+                slots[group.id] = std::make_unique<StateSlot>(StateSlot{allGroupsValue, {}, now});
+            }
+        }
+        slots[*groupId] = std::make_unique<StateSlot>(StateSlot{value, {}, now});
+        isChanged = setLocalFlag(kind, *groupId, value);
+    }
+    if (isChanged) emitGroupState();
+    sendDueSlots();
+}
+
+void ClientSession::sendDueSlots() {
+    const auto now = SteadyClock::now();
+    for (StateKind kind : {StateKind::Mute, StateKind::Deaf}) {
+        std::vector<std::string> dueSlotKeys;
+        for (const auto& [slotKey, slot] : stateSlots_[kind]) {
+            if (slot->nextAttemptTime <= now) dueSlotKeys.push_back(slotKey);
+        }
+        for (const std::string& slotKey : dueSlotKeys) {
+            if (connectionState_ != ClientConnectionState::Registered) return;
+            sendStateSlot(kind, slotKey);
+        }
+    }
+    if (sendSlot_ && sendSlot_->nextAttemptTime <= now && connectionState_ == ClientConnectionState::Registered) {
+        sendSendSlot();
+    }
+}
+
+void ClientSession::sendStateSlot(StateKind kind, const std::string& slotKey) {
+    StateSlot& slot = *stateSlots_[kind].at(slotKey);
+    protocol::Frame request;
+    if (kind == StateKind::Mute) {
+        request = slot.value ? makeClientRequest("MUTE", 2, 5) : makeClientRequest("UNMUTE", 2, 6);
+    } else {
+        request = slot.value ? makeClientRequest("DEAF", 2, 7) : makeClientRequest("UNDEAF", 2, 8);
+    }
+    if (!slotKey.empty()) request.args.emplace_back("group", slotKey);
+    slot.nextAttemptTime = SteadyClock::now() + config_.retryInterval;
+    const std::uint32_t frameId = sendRequest(std::move(request), [this, kind](const protocol::Frame& response) {
+        onStateResponse(kind, response.frameId, response);
+    });
+    if (frameId != 0) slot.attemptFrameIds.push_back(frameId);
+}
+
+void ClientSession::onStateResponse(StateKind kind, std::uint32_t frameId, const protocol::Frame& response) {
+    std::erase_if(stateSlots_[kind], [this, frameId](const auto& keyAndSlot) {
+        if (!hasFrameId(keyAndSlot.second->attemptFrameIds, frameId)) return false;
+        forgetAttempts(keyAndSlot.second->attemptFrameIds);
+        return true;
+    });
+    if (*response.responseCode != protocol::code::kOk) events_.onError(describeRefusal(response));
+    bool isChanged = false;
+    for (const GroupFlag& groupFlag : parseGroupFlags(response, kind == StateKind::Mute ? "mute" : "deaf")) {
+        if (!getPendingValue(kind, groupFlag.groupId)) {
+            isChanged = setLocalFlag(kind, groupFlag.groupId, groupFlag.isSet) || isChanged;
+        }
+    }
+    if (isChanged) emitGroupState();
+}
+
+std::optional<bool> ClientSession::getPendingValue(StateKind kind, const std::string& groupId) const {
+    const auto kindIterator = stateSlots_.find(kind);
+    if (kindIterator == stateSlots_.end()) return std::nullopt;
+    const auto& slots = kindIterator->second;
+    if (const auto slotIterator = slots.find(groupId); slotIterator != slots.end()) return slotIterator->second->value;
+    if (const auto allGroupsIterator = slots.find(""); allGroupsIterator != slots.end()) {
+        return allGroupsIterator->second->value;
+    }
+    return std::nullopt;
+}
+
+bool ClientSession::setLocalFlag(StateKind kind, const std::string& groupId, bool value) {
+    for (ClientGroupState& group : serverConfig_.groups) {
+        if (group.id != groupId) continue;
+        bool& flag = kind == StateKind::Mute ? group.isMuted : group.isDeaf;
+        if (flag == value) return false;
+        flag = value;
+        return true;
+    }
+    return false;
+}
+
+void ClientSession::emitGroupState() { events_.onGroupStateChanged(serverConfig_.groups); }
+
+void ClientSession::startSendTo(SendToTarget target) {
+    asio::post(ioContext_, [this, target = std::move(target)] {
+        heldSendTo_ = target;
+        isSendToConfirmed_ = false;
+        setSendCommand(target);
+    });
+}
+
+void ClientSession::stopSendTo() {
+    asio::post(ioContext_, [this] {
+        heldSendTo_.reset();
+        isSendToConfirmed_ = false;
+        setSendCommand(std::nullopt);
+    });
+}
+
+void ClientSession::setSendCommand(std::optional<SendToTarget> target) {
+    sendErrorCode_.reset();
+    sendSlot_ = std::make_unique<SendSlot>(SendSlot{std::move(target), {}, SteadyClock::now()});
+    emitSendStatus();
+    sendDueSlots();
+}
+
+void ClientSession::sendSendSlot() {
+    SendSlot& slot = *sendSlot_;
+    protocol::Frame request = slot.target ? makeClientRequest("SEND-TO", 4, 1) : makeClientRequest("SEND-STOP", 4, 2);
+    if (slot.target) {
+        if (slot.target->clientId) request.args.emplace_back("client", *slot.target->clientId);
+        if (slot.target->groupId) request.args.emplace_back("group", *slot.target->groupId);
+        request.args.emplace_back("exclusive", slot.target->isExclusive ? "1" : "0");
+    }
+    slot.nextAttemptTime = SteadyClock::now() + config_.retryInterval;
+    const std::uint32_t frameId = sendRequest(std::move(request), [this](const protocol::Frame& response) {
+        onSendResponse(response.frameId, response);
+    });
+    if (frameId != 0) slot.attemptFrameIds.push_back(frameId);
+}
+
+void ClientSession::onSendResponse(std::uint32_t frameId, const protocol::Frame& response) {
+    if (!sendSlot_ || !hasFrameId(sendSlot_->attemptFrameIds, frameId)) return;
+    const bool wasSendTo = sendSlot_->target.has_value();
+    forgetAttempts(sendSlot_->attemptFrameIds);
+    sendSlot_.reset();
+    const std::uint32_t responseCode = *response.responseCode;
+    if (responseCode == protocol::code::kOk) {
+        isSendToConfirmed_ = wasSendTo;
+    } else {
+        events_.onError(describeRefusal(response));
+        if (wasSendTo) {
+            heldSendTo_.reset();
+            isSendToConfirmed_ = false;
+            sendErrorCode_ = responseCode;
+        }
+    }
+    emitSendStatus();
+}
+
+void ClientSession::resumeSlotsAfterRegister() {
+    const auto now = SteadyClock::now();
+    for (auto& [kind, slots] : stateSlots_) {
+        for (auto& [slotKey, slot] : slots) {
+            slot->attemptFrameIds.clear();
+            slot->nextAttemptTime = now;
+        }
+    }
+    if (sendSlot_) {
+        sendSlot_->attemptFrameIds.clear();
+        sendSlot_->nextAttemptTime = now;
+    } else if (heldSendTo_) {
+        // The server forgot the talk state with the old session.
+        isSendToConfirmed_ = false;
+        sendSlot_ = std::make_unique<SendSlot>(SendSlot{heldSendTo_, {}, now});
+        emitSendStatus();
+    }
+    sendDueSlots();
+}
+
+void ClientSession::emitSendStatus() { events_.onSendToState({heldSendTo_, sendSlot_ != nullptr, sendErrorCode_}); }
+
+void ClientSession::sendAlarm(std::string targetClientId, std::uint32_t durationSeconds) {
+    asio::post(ioContext_, [this, targetClientId = std::move(targetClientId), durationSeconds] {
+        sendAlarmNow(targetClientId, durationSeconds);
+    });
+}
+
+void ClientSession::sendAlarmNow(const std::string& targetClientId, std::uint32_t durationSeconds) {
+    if (connectionState_ != ClientConnectionState::Registered) {
+        events_.onError("ALARM not sent: not connected");
+        return;
+    }
+    protocol::Frame request = makeClientRequest("ALARM", 4, 3);
+    request.args = {{"client", targetClientId}, {"duration", std::to_string(durationSeconds)}};
+    sendRequest(std::move(request), [this](const protocol::Frame& response) {
+        if (*response.responseCode != protocol::code::kOk) events_.onError(describeRefusal(response));
+    });
+}

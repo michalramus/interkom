@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -276,6 +277,123 @@ void testVersionRejectedRetriesSlowly() {
     CHECK(!events.errors.empty());
 }
 
+// A registered session against a server that can hold back its mute/deaf answers.
+struct SessionFixture {
+    asio::io_context ioContext;
+    FakeRaptorServer server{ioContext};
+    RecordingEvents events;
+    bool isStateSilent = false;
+    std::unique_ptr<ClientSession> session;
+
+    SessionFixture() {
+        server.answer = [this](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+            const bool isStateCommand = request.commandClass == 2 || request.commandClass == 4;
+            if (isStateCommand && isStateSilent) return std::nullopt;
+            return server.answerDefault(request);
+        };
+        session = std::make_unique<ClientSession>(ioContext, makeSessionConfig(server), events);
+        session->start();
+        CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    }
+};
+
+void testMuteRetriesUntilAnswered() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("MUTE").size() >= 3; }));
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    fixture.isStateSilent = false;
+    fixture.server.muteByGroup["foh"] = false; // changed at the server meanwhile
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.events.getGroup("foh").isMuted; }));
+    const std::size_t muteCount = fixture.server.getRequests("MUTE").size();
+    runFor(fixture.ioContext, 150ms);
+    CHECK(fixture.server.getRequests("MUTE").size() == muteCount);
+    CHECK(fixture.events.isRegistered());
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    for (const auto& muteRequest : fixture.server.getRequests("MUTE")) CHECK(*muteRequest.getArg("group") == "stage");
+    CHECK(fixture.server.muteByGroup["stage"]);
+    CHECK(isStrictlyIncreasing(getRequestFrameIds(fixture.server)));
+}
+
+void testPendingMuteWinsOverConfChg() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("MUTE").size() >= 1; }));
+    fixture.server.muteByGroup = {{"stage", false}, {"foh", false}};
+    const std::uint32_t confFrameId = fixture.server.sendRequest(makeRequest("CONF-CHG", 3, 1, fixture.server.getConfigArgs()));
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.server.receivedResponses.empty(); }));
+    CHECK(fixture.server.receivedResponses[0].frameId == confFrameId);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 0);
+    CHECK(fixture.events.configs.size() == 2);
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    CHECK(!fixture.events.getGroup("foh").isMuted);
+    fixture.isStateSilent = false;
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.muteByGroup["stage"]; }));
+    runFor(fixture.ioContext, 30ms);
+    CHECK(fixture.events.getGroup("stage").isMuted);
+}
+
+void testServerUnmuteSkipsPendingGroup() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("MUTE").size() >= 1; }));
+    const std::uint32_t unmuteFrameId = fixture.server.sendRequest(makeRequest("UNMUTE", 2, 6));
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.server.receivedResponses.empty(); }));
+    CHECK(fixture.server.receivedResponses[0].frameId == unmuteFrameId);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 0);
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    CHECK(!fixture.events.getGroup("foh").isMuted);
+}
+
+void testServerDeafAppliesWithoutPendingSlot() {
+    SessionFixture fixture;
+    fixture.server.sendRequest(makeRequest("DEAF", 2, 7, {{"group", "foh"}}));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getGroup("foh").isDeaf; }));
+    CHECK(!fixture.events.getGroup("stage").isDeaf);
+}
+
+void testAllGroupsSlotSplitsOnGroupCommand() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setDeaf(std::nullopt, true);
+    fixture.session->setDeaf("foh", false);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("UNDEAF").size() >= 2; }));
+    CHECK(fixture.events.getGroup("stage").isDeaf);
+    CHECK(!fixture.events.getGroup("foh").isDeaf);
+    fixture.isStateSilent = false;
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.deafByGroup["stage"]; }));
+    runFor(fixture.ioContext, 100ms);
+    CHECK(fixture.server.deafByGroup["stage"]);
+    CHECK(!fixture.server.deafByGroup["foh"]);
+    CHECK(fixture.events.getGroup("stage").isDeaf);
+    CHECK(!fixture.events.getGroup("foh").isDeaf);
+}
+
+void testPendingSlotsSurviveReregister() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    fixture.session->setDeaf("foh", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("DEAF").size() >= 1; }));
+    fixture.server.stop();
+    fixture.server.groupIds = {"stage"};
+    fixture.server.restart();
+    const std::size_t requestCountBefore = fixture.server.receivedRequests.size();
+    fixture.isStateSilent = false;
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 2; }));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.muteByGroup["stage"]; }));
+    runFor(fixture.ioContext, 100ms);
+    std::size_t deafAfterCount = 0;
+    for (std::size_t index = requestCountBefore; index < fixture.server.receivedRequests.size(); ++index) {
+        deafAfterCount += fixture.server.receivedRequests[index].command == "DEAF" ? 1 : 0;
+    }
+    CHECK(deafAfterCount == 0);
+    CHECK(fixture.events.getGroup("stage").isMuted);
+}
+
 } // namespace
 
 int main() {
@@ -287,6 +405,12 @@ int main() {
     testNoSessionReregisters();
     testUnansweredPingBreaksConnection();
     testVersionRejectedRetriesSlowly();
+    testMuteRetriesUntilAnswered();
+    testPendingMuteWinsOverConfChg();
+    testServerUnmuteSkipsPendingGroup();
+    testServerDeafAppliesWithoutPendingSlot();
+    testAllGroupsSlotSplitsOnGroupCommand();
+    testPendingSlotsSurviveReregister();
     std::cout << "client_session_test ok\n";
     return 0;
 }

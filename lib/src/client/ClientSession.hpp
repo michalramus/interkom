@@ -130,8 +130,13 @@ private:
     void handleLine(const std::string& line);
     void queueWrite(std::string bytes);
     void writeNext();
-    void sendRequest(protocol::Frame request, std::function<void(const protocol::Frame&)> onResponse);
+    // Sends with the next frame id and returns it; 0 if the request was dropped.
+    std::uint32_t sendRequest(protocol::Frame request, std::function<void(const protocol::Frame&)> onResponse);
     void sendResponse(protocol::Frame response);
+    // Stops waiting for the other attempts of a resolved slot; their late responses are ignored.
+    void forgetAttempts(const std::vector<std::uint32_t>& attemptFrameIds);
+    // Closes the connection once the queued writes are sent, then reconnects.
+    void closeAfterWrites();
     void scheduleTick();
     void onTick();
 
@@ -140,7 +145,10 @@ private:
     void onRegisterResponse(const protocol::Frame& response);
     void sendPing();
     void onServerRequest(const protocol::Frame& request);
-    std::uint32_t applyServerStateCommand(const protocol::Frame& request, StateKind kind, bool value);
+    void applyServerStateCommand(const protocol::Frame& request, StateKind kind, bool value);
+    std::optional<protocol::Frame> answerServerSetting(const protocol::Frame& request);
+    std::optional<protocol::Frame> answerServerAlarm(const protocol::Frame& request);
+    // Takes a config from the server; groups with a pending slot keep the client's value.
     void applyServerConfig(ClientEffectiveConfig config);
 
     // Retried commands.
@@ -148,15 +156,17 @@ private:
     void sendDueSlots();
     void sendStateSlot(StateKind kind, const std::string& slotKey);
     void onStateResponse(StateKind kind, std::uint32_t frameId, const protocol::Frame& response);
-    bool isGroupCovered(StateKind kind, const std::string& groupId) const;
-    void setLocalFlag(StateKind kind, const std::string& groupId, bool value);
-    bool getLocalFlag(StateKind kind, const ClientGroupState& group) const;
+    // The value of the pending slot covering the group, if any.
+    std::optional<bool> getPendingValue(StateKind kind, const std::string& groupId) const;
+    // True if the flag changed.
+    bool setLocalFlag(StateKind kind, const std::string& groupId, bool value);
     void setSendCommand(std::optional<SendToTarget> target);
     void sendSendSlot();
     void onSendResponse(std::uint32_t frameId, const protocol::Frame& response);
+    void resumeSlotsAfterRegister();
     void emitSendStatus();
     void emitGroupState();
-    void makeDueAllSlots();
+    void sendAlarmNow(const std::string& targetClientId, std::uint32_t durationSeconds);
 
     std::uint32_t makeRandomNumber();
     std::string makeInstance();
@@ -178,6 +188,7 @@ private:
     protocol::LineSplitter lineSplitter_;
     std::deque<std::string> writeQueue_;
     bool isWriting_ = false;
+    bool isClosingAfterWrites_ = false;
 
     std::string instance_;
     std::uint32_t lastFrameId_ = 0;
