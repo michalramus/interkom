@@ -4,11 +4,8 @@
 #include <atomic>
 #include <cstdint>
 
-// Hands whole parameter sets from the control thread to the RT thread.
-// Same scheme as Mixer's layouts: three slots, an atomic pointer to the latest
-// published one and the version RT last took; RT never allocates, locks or waits.
-// A slot is rewritten only once RT has taken a newer version, so control can
-// publish twice between two ticks; a third publish fails until the next tick.
+// Hands whole parameter sets from the control thread to the RT thread without locks.
+// A third publish between two RT ticks fails until RT takes the latest one.
 template <class Parameters>
 class ParameterPool {
   public:

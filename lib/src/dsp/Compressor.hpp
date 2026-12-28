@@ -7,9 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Feed-forward compressor with a peak envelope (one-pole attack and release).
-// The gain comes from a table indexed by the envelope, 32 steps per octave with
-// linear interpolation, built on the control thread: no libm in process().
+// Feed-forward compressor with a peak envelope and a gain table built on the control thread.
 class Compressor {
   public:
     static constexpr std::size_t kGainTableSize = 25 * 32 + 1;

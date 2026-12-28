@@ -285,8 +285,11 @@ error `config: <file>:<line>: <message>` and the program exits.
 compressor → limiter; `dsp.output` is a limiter on every output mix. Disabled stages are
 skipped (bit-exact). Missing blocks are disabled, except the output limiter (-1 dB).
 A `client` block may hold `dsp { input { ... } }` with single fields that replace the
-global ones (`resolveClientDsp()`). Levels are dBFS against int16 full scale (32767).
-Validated (enabled stages only): frequency 10 Hz .. below `sampleRate / 2`, q in (0, 20],
+global ones (`resolveClientDsp()`). For `eq` bands: a client `band "N"` that sets only fields
+keeps the global `enabled` of that band; `enabled = false` disables it, `enabled = true`
+enables it; a band the global block does not define is added enabled. In the global block a
+`band` without `enabled` is enabled. Levels are dBFS against int16 full scale (32767).
+Validated for every stage, enabled or not (the frequency upper bound only when enabled): frequency 10 Hz .. below `sampleRate / 2`, q in (0, 20],
 gain -15..15 dB, threshold -60..0, ratio 1..20, attack 0.1..1000 ms, release 1..5000 ms,
 makeup and knee 0..24 dB, ceiling -40..0.
 
@@ -301,10 +304,12 @@ makeup and knee 0..24 dB, ceiling -40..0.
   in Giannoulis et al.: no libm per sample.
 - **Limiter**: instant attack, one-pole release, no lookahead; gain `ceiling / |x|` per sample
   (integer division), output also clipped to the ceiling, so it never exceeds it.
-- **Threads**: as `Mixer`. `setConfig()` on the control thread publishes a whole parameter set
-  into a 3-slot pool (`ParameterPool`); `produce()` takes the latest with one atomic load. A
-  third publish between two ticks returns false (retry after a tick). Filter state survives
-  updates. `produce()` never allocates (checked in `dsp_test`).
+- **Threads**: same scheme as the `Mixer` layouts. `setConfig()` on the control thread
+  publishes a whole parameter set into a 3-slot pool (`ParameterPool`: an atomic pointer to the
+  latest slot plus the version RT last took); `produce()` takes the latest with one atomic load.
+  A slot is rewritten only once RT has taken a newer version, so control can publish twice
+  between two ticks and a third publish returns false (retry after a tick). Filter state
+  survives updates. `produce()` never allocates (checked in `dsp_test`).
 
 ## State DB
 

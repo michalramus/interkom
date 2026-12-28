@@ -9,11 +9,8 @@
 #include <cstdint>
 #include <vector>
 
-// Highpass, lowpass, eq, compressor and limiter over the chunks of a source;
-// each stage is skipped when disabled, so an all-disabled chain is bit-exact.
-// An output chain is the same with only the limiter enabled.
-// Threads as Mixer: setConfig() on the control thread, produce() on RT; filter
-// state is kept across updates.
+// Highpass, lowpass, eq, compressor and limiter over the chunks of a source.
+// An all-disabled chain is bit-exact.
 class DspChain final : public Input {
   public:
     DspChain(Input& source, std::uint32_t sampleRate);
