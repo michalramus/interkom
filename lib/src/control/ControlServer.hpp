@@ -90,6 +90,7 @@ private:
     asio::ip::tcp::acceptor acceptor_;
     asio::steady_timer tickTimer_;
     ControlHandler* handler_ = nullptr;
+    bool isStopped_ = false;
     ConnectionId nextConnectionId_ = 1;
     std::map<ConnectionId, std::shared_ptr<Connection>> connections_;
 };

@@ -402,9 +402,33 @@ void testPendingRequestFailsOnClose() {
     CHECK(!responseFuture.get().has_value());
 }
 
+// Counts ticks and stops the server from inside the first one.
+struct StoppingHandler : ControlHandler {
+    ControlServer* server = nullptr;
+    int tickCount = 0;
+
+    std::optional<protocol::Frame> onRequest(ConnectionId, const protocol::Frame&) override { return std::nullopt; }
+    void onDisconnected(ConnectionId) override {}
+    void onTick() override {
+        ++tickCount;
+        server->stop();
+    }
+};
+
+void testStopFromTickStopsTicking() {
+    asio::io_context io;
+    ControlServer server(io, ControlServerConfig{"127.0.0.1", 0, 300ms, 10ms});
+    StoppingHandler handler;
+    handler.server = &server;
+    server.start(handler);
+    io.run_for(200ms);
+    CHECK(handler.tickCount == 1);
+}
+
 } // namespace
 
 int main() {
+    testStopFromTickStopsTicking();
     testRegisterResponseFormat();
     testUnknownClientRegisters();
     testRegisterErrors();

@@ -55,6 +55,7 @@ ControlServer::~ControlServer() {
 
 void ControlServer::start(ControlHandler& handler) {
     handler_ = &handler;
+    isStopped_ = false;
     asio::ip::tcp::endpoint endpoint(asio::ip::make_address(config_.bindAddress), config_.controlPort);
     acceptor_.open(endpoint.protocol());
     acceptor_.set_option(asio::ip::tcp::acceptor::reuse_address(true));
@@ -65,6 +66,7 @@ void ControlServer::start(ControlHandler& handler) {
 }
 
 void ControlServer::stop() {
+    isStopped_ = true;
     asio::error_code ignoredError;
     acceptor_.close(ignoredError);
     tickTimer_.cancel();
@@ -77,7 +79,7 @@ std::uint16_t ControlServer::getLocalPort() const {
 
 void ControlServer::acceptNext() {
     acceptor_.async_accept([this](asio::error_code acceptError, asio::ip::tcp::socket socket) {
-        if (acceptError == asio::error::operation_aborted || !acceptor_.is_open()) return;
+        if (isStopped_ || acceptError == asio::error::operation_aborted || !acceptor_.is_open()) return;
         if (!acceptError) {
             auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket));
             asio::error_code addressError;
@@ -91,9 +93,10 @@ void ControlServer::acceptNext() {
 }
 
 void ControlServer::scheduleTick() {
+    if (isStopped_) return;
     tickTimer_.expires_after(config_.tickInterval);
     tickTimer_.async_wait([this](asio::error_code waitError) {
-        if (waitError) return;
+        if (isStopped_ || waitError) return;
         if (handler_ != nullptr) handler_->onTick();
         scheduleTick();
     });
