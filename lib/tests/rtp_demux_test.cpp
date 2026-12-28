@@ -201,6 +201,23 @@ void ssrcsComeAndGoWhilePacketsFlow() {
     server.stop();
 }
 
+// A datagram over the size limit is dropped as malformed, even when its header is valid.
+void oversizedDatagramIsDropped() {
+    RtpDemuxReceiver server(1);
+    CHECK(server.start(kLoopback, 0));
+    StreamRecord record;
+    CHECK(server.registerSsrc(5, makeRecorder(record)));
+    RtpDemuxReceiver sender(1);
+    CHECK(sender.start(kLoopback, 0));
+
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(5, 0, 0, std::vector<std::int16_t>(1494, 7))));
+    CHECK(waitUntil([&] { return server.getMalformedCount() == 1; }));
+    CHECK(record.packetCount == 0);
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(5, 1, 0, std::vector<std::int16_t>(32, 7))));
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    CHECK(server.getMalformedCount() == 1);
+}
+
 #ifndef _WIN32
 // Replies leave from the receiving port, so a client sees one server address.
 void sendToLeavesFromTheBoundPort() {
@@ -240,6 +257,7 @@ int main() {
     malformedPacketsAreDroppedAndCounted();
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();
+    oversizedDatagramIsDropped();
 #ifndef _WIN32
     sendToLeavesFromTheBoundPort();
 #endif

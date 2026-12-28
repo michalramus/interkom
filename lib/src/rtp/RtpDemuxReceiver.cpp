@@ -227,12 +227,17 @@ bool RtpDemuxReceiver::sendTo(const UdpEndpoint& endpoint, std::span<const std::
 }
 
 void RtpDemuxReceiver::runReceiveLoop() {
-    std::array<std::uint8_t, kMaxDatagramBytes> datagram{};
+    // One byte over the limit tells a datagram that fills it from one that fits.
+    std::array<std::uint8_t, kMaxDatagramBytes + 1> datagram{};
     while (!isStopping_.load(std::memory_order_relaxed)) {
         auto receivedBytes = ::recv(toHandle(socket_), reinterpret_cast<char*>(datagram.data()),
                                     static_cast<int>(datagram.size()), 0);
         if (receivedBytes <= 0) {
             continue; // timeout, or an ICMP error reported on UDP
+        }
+        if (static_cast<std::size_t>(receivedBytes) > kMaxDatagramBytes) {
+            malformedCount_.fetch_add(1, std::memory_order_relaxed);
+            continue;
         }
         dispatchPacket(std::span<const std::uint8_t>(datagram.data(), static_cast<std::size_t>(receivedBytes)));
     }
