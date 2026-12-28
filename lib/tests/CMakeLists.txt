@@ -110,3 +110,8 @@ add_executable(server_reload_test server_reload_test.cpp)
 target_link_libraries(server_reload_test PRIVATE interkom_core)
 target_compile_options(server_reload_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_reload COMMAND server_reload_test)
+
+add_executable(client_session_test client_session_test.cpp)
+target_link_libraries(client_session_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(client_session_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME client_session COMMAND client_session_test)
