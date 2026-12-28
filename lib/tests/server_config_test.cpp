@@ -461,6 +461,35 @@ void dspValidationErrorsHaveLines() {
                                           "\" dsp input limiter.releaseMs must be 1..5000");
 }
 
+void clientBandOverrideKeepsGlobalEnabled() {
+    const std::string anna = "client \"" + std::string(kUuidAnna) + "\" {\n  dsp {\n    input {\n      eq {\n";
+    const std::string globalText =
+        "dsp {\n  input {\n    eq {\n      band \"1\" {\n        enabled = false\n      }\n"
+        "      band \"2\" {\n        gainDb = 1\n      }\n    }\n  }\n}\n";
+    const ServerSettings keeps = loadOk(globalText + anna +
+                                        "        band \"1\" {\n          gainDb = 6\n        }\n"
+                                        "        band \"2\" {\n          gainDb = 6\n        }\n"
+                                        "        band \"3\" {\n          gainDb = 6\n        }\n      }\n    }\n  }\n}\n");
+    const InputDspConfig keptBands = resolveClientDsp(keeps, kUuidAnna);
+    CHECK(!keptBands.eq.bands[0].enabled && keptBands.eq.bands[0].gainDb == 6);
+    CHECK(keptBands.eq.bands[1].enabled);
+    CHECK(keptBands.eq.bands[2].enabled);
+    const ServerSettings changes = loadOk(globalText + anna +
+                                          "        band \"1\" {\n          enabled = true\n        }\n"
+                                          "        band \"2\" {\n          enabled = false\n        }\n      }\n    }\n  }\n}\n");
+    const InputDspConfig changedBands = resolveClientDsp(changes, kUuidAnna);
+    CHECK(changedBands.eq.bands[0].enabled && !changedBands.eq.bands[1].enabled);
+}
+
+void clientDspErrorNamesGlobalSource() {
+    const std::string text = "dsp {\n  input {\n    highpass {\n      frequencyHz = 7000\n    }\n  }\n}\nclient \"" +
+                             std::string(kUuidAnna) +
+                             "\" {\n  dsp {\n    input {\n      highpass {\n        enabled = true\n      }\n    }\n  }\n}\n";
+    CHECK(validateText(text) == "server.hcl:4: client \"" + std::string(kUuidAnna) +
+                                    "\" dsp input highpass.frequencyHz (from global dsp, line 4) must be >= 10 and "
+                                    "below 6000 Hz (sampleRate / 2)");
+}
+
 void describeShowsEffectiveDsp() {
     const std::string description = describeServerSettings(loadOk(kDspText));
     CHECK(hasText(description, "dsp input hp 100 Hz, eq 1 band, comp -24 dB 4:1, lim -2 dB; output lim -0.5 dB"));
@@ -477,6 +506,8 @@ int main() {
     clientDspOverridesSingleFields();
     dspShapeErrorsHaveLines();
     dspValidationErrorsHaveLines();
+    clientBandOverrideKeepsGlobalEnabled();
+    clientDspErrorNamesGlobalSource();
     describeShowsEffectiveDsp();
     missingBlocksKeepDefaults();
     syntaxErrorKeepsLine();

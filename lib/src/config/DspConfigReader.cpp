@@ -110,7 +110,7 @@ std::optional<std::string> readStageFields(const std::string& sourceName, const 
 }
 
 std::optional<std::string> readEqBlock(const std::string& sourceName, const Block& block, const std::string& context,
-                                       std::vector<ConfigOverride>& fields) {
+                                       std::vector<ConfigOverride>& fields, bool isGlobal) {
     ConfigReader reader(sourceName, block.body, context);
     std::set<std::string, std::less<>> seenLabels;
     for (const Block* band : block.body.getBlocks()) {
@@ -127,7 +127,7 @@ std::optional<std::string> readEqBlock(const std::string& sourceName, const Bloc
             return formatConfigError(sourceName, band->line, "duplicate band \"" + label + "\"");
         }
         const std::string prefix = "eq.band." + label + ".";
-        if (band->body.findAttribute("enabled") == nullptr) {
+        if (isGlobal && band->body.findAttribute("enabled") == nullptr) {
             fields.push_back({prefix + "enabled", hcl::Value(true), band->line});
         }
         const std::string bandContext = context + " band \"" + label + "\"";
@@ -139,7 +139,7 @@ std::optional<std::string> readEqBlock(const std::string& sourceName, const Bloc
 // Reads an `input` or `output` block: one block per stage.
 std::optional<std::string> readStagesBlock(const std::string& sourceName, const Block& block,
                                            const std::string& context, bool isOutput,
-                                           std::vector<ConfigOverride>& fields) {
+                                           std::vector<ConfigOverride>& fields, bool isGlobal) {
     if (auto error = checkNoLabel(sourceName, block)) return error;
     ConfigReader reader(sourceName, block.body, context);
     std::set<std::string, std::less<>> seenStages;
@@ -154,7 +154,7 @@ std::optional<std::string> readStagesBlock(const std::string& sourceName, const 
         if (auto error = checkNoLabel(sourceName, *stage)) return error;
         const std::string stageContext = context + " " + stage->type;
         auto error = stage->type == "eq"
-                         ? readEqBlock(sourceName, *stage, stageContext, fields)
+                         ? readEqBlock(sourceName, *stage, stageContext, fields, isGlobal)
                          : readStageFields(sourceName, stage->body, stageContext, stage->type + ".", isOutput, fields);
         if (error) return error;
     }
@@ -189,19 +189,19 @@ FieldAssign assignOutputDspField(OutputDspConfig& config, std::string_view path,
 }
 
 std::optional<std::string> readDspBlock(const std::string& sourceName, const hcl::Block& block,
-                                        const std::string& context, bool isOutputAllowed, DspBlockFields& fields) {
+                                        const std::string& context, bool isGlobal, DspBlockFields& fields) {
     if (auto error = checkNoLabel(sourceName, block)) return error;
     ConfigReader reader(sourceName, block.body, context);
     std::set<std::string, std::less<>> seenSides;
     for (const Block* side : block.body.getBlocks()) {
         const bool isOutput = side->type == "output";
-        if (side->type != "input" && !(isOutput && isOutputAllowed)) continue;
+        if (side->type != "input" && !(isOutput && isGlobal)) continue;
         if (!seenSides.insert(side->type).second) {
             return formatConfigError(sourceName, side->line, "duplicate block '" + side->type + "' in " + context);
         }
         auto error = readStagesBlock(sourceName, *side, context + " " + side->type, isOutput,
-                                     isOutput ? fields.output : fields.input);
+                                     isOutput ? fields.output : fields.input, isGlobal);
         if (error) return error;
     }
-    return isOutputAllowed ? reader.finish({"input", "output"}) : reader.finish({"input"});
+    return isGlobal ? reader.finish({"input", "output"}) : reader.finish({"input"});
 }

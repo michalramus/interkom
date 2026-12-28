@@ -213,15 +213,23 @@ JitterConfig getEffectiveJitter(const ServerSettings& settings, const ClientEntr
     return effectiveJitter;
 }
 
-// The line of a client's override of the field, else of the global field.
-int findDspFieldLine(const ServerSettings& settings, const ClientEntry& client, const std::string& field) {
+// Where a DSP field value comes from: the line, and whether it is in the global dsp block.
+struct DspFieldSource {
     int line = 0;
+    bool isGlobal = false;
+};
+
+// The client's override of the field, else the global field.
+DspFieldSource findDspFieldSource(const ServerSettings& settings, const ClientEntry& client, const std::string& field) {
+    DspFieldSource source;
     for (const ConfigOverride& override : client.dspInputOverrides) {
-        if (override.name == field) line = override.line;
+        if (override.name == field) source.line = override.line;
     }
     const auto globalLine = settings.lines.find("dsp.input." + field);
-    if (line == 0 && globalLine != settings.lines.end()) line = globalLine->second;
-    return line;
+    if (source.line == 0 && globalLine != settings.lines.end()) {
+        source = {globalLine->second, true};
+    }
+    return source;
 }
 
 } // namespace
@@ -331,9 +339,11 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     }
     for (const ClientEntry& client : settings.clients) {
         if (auto issue = findDspIssue(resolveClientDsp(settings, client.id), settings.audio.sampleRate)) {
-            return formatSettingsError(settings.sourceName, findDspFieldLine(settings, client, issue->field),
-                                       formatLabeled("client", client.id) + " dsp input " + issue->field + " " +
-                                           issue->message);
+            const DspFieldSource source = findDspFieldSource(settings, client, issue->field);
+            const std::string origin = source.isGlobal ? " (from global dsp, line " + std::to_string(source.line) + ")" : "";
+            return formatSettingsError(settings.sourceName, source.line,
+                                       formatLabeled("client", client.id) + " dsp input " + issue->field + origin +
+                                           " " + issue->message);
         }
     }
     for (const GroupEntry& group : settings.groups) {
@@ -381,6 +391,19 @@ InputDspConfig resolveClientDsp(const ServerSettings& settings, const std::strin
     if (const ClientEntry* client = settings.findClient(toLowerAscii(clientId))) {
         for (const ConfigOverride& override : client->dspInputOverrides) {
             assignInputDspField(effectiveDsp, override.name, override.value);
+        }
+        // A band the global block never defines starts enabled, as a new band block does there.
+        for (std::size_t band = 0; band < kMaxEqBands; ++band) {
+            const std::string bandPrefix = "eq.band." + std::to_string(band + 1) + ".";
+            const bool isBandOverridden = std::any_of(
+                client->dspInputOverrides.begin(), client->dspInputOverrides.end(),
+                [&](const ConfigOverride& override) { return override.name.starts_with(bandPrefix); });
+            const bool isEnabledSet = std::any_of(
+                client->dspInputOverrides.begin(), client->dspInputOverrides.end(),
+                [&](const ConfigOverride& override) { return override.name == bandPrefix + "enabled"; });
+            if (isBandOverridden && !isEnabledSet && !settings.lines.contains("dsp.input." + bandPrefix + "enabled")) {
+                effectiveDsp.eq.bands[band].enabled = true;
+            }
         }
     }
     return effectiveDsp;

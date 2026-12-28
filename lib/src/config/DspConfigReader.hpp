@@ -20,6 +20,7 @@ struct DspBlockFields {
 };
 
 // Reads a `dsp` block strictly; context names it in errors (`dsp`, `client "<id>" dsp`).
-// A `band` block without `enabled` adds `enabled = true` at its own line.
+// The global block (isGlobal) may hold `output`, and a `band` block in it without `enabled` adds
+// `enabled = true` at its own line.
 std::optional<std::string> readDspBlock(const std::string& sourceName, const hcl::Block& block,
-                                        const std::string& context, bool isOutputAllowed, DspBlockFields& fields);
+                                        const std::string& context, bool isGlobal, DspBlockFields& fields);
