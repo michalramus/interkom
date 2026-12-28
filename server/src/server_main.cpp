@@ -8,7 +8,7 @@
 // steady_clock deadlines and pulls every client's mix-minus once per tick.
 // Clients come from the command line, everything else is ServerConfig (Config.hpp), built at startup.
 //
-//   interkom_server [--config <file>] <ip:recv:send>...
+//   interkom-server [--config <file>] <ip:recv:send>...
 //
 // --config loads the jitter settings from a file (README, Config file).
 //

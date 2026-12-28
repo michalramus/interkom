@@ -7,7 +7,7 @@
 // chunk out of the jitter buffer, so playout runs on the device's own clock. Addresses come
 // from the command line, everything else is ClientConfig (Config.hpp), built at startup.
 //
-//   interkom_client [--config <file>] <server-ip> <receive-port> <send-port>
+//   interkom-client-cli [--config <file>] <server-ip> <receive-port> <send-port>
 //
 // --config loads the jitter settings from a file (README, Config file).
 
