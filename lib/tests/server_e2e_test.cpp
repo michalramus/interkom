@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -83,9 +84,9 @@ struct Server {
     std::unique_ptr<ServerControlHandler> handler;
     std::thread controlThread;
 
-    Server() {
+    explicit Server(const std::string& rtpBindAddress = "127.0.0.1") {
         stateDb.setSaveFunction([](const hcl::HclDocument&, const std::string&) { return std::optional<hcl::HclError>{}; });
-        CHECK(receiver.start("127.0.0.1", 0));
+        CHECK(receiver.start(rtpBindAddress, 0));
         engine = std::make_unique<MixEngine>(receiver, MixEngineConfig{.audio = settings.audio});
         mixThread = std::thread([this] {
             const auto startTime = std::chrono::steady_clock::now();
@@ -102,6 +103,15 @@ struct Server {
         handler = std::make_unique<ServerControlHandler>(*protocol, *core, *commands, [this] { engine->releaseRetired(); });
         controlServer.start(*handler);
         controlThread = std::thread([this] { controlIo.run(); });
+    }
+
+    // Runs the query on the control thread and returns its result.
+    template <typename Query>
+    auto runOnControl(Query query) {
+        std::promise<decltype(query())> resultPromise;
+        auto resultFuture = resultPromise.get_future();
+        asio::post(controlIo, [&] { resultPromise.set_value(query()); });
+        return resultFuture.get();
     }
 
     ~Server() {
@@ -145,10 +155,20 @@ struct Client {
         return response;
     }
 
-    std::string registerSession() {
-        return sendRequest("RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:" + clientId +
-                           "~rtpPort:" + std::to_string(rtpSocket.local_endpoint().port()) +
-                           "~ssrc:" + std::to_string(ssrc) + "~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef\n");
+    // Without a fixed port the server learns it from the client's RTP.
+    std::string registerSession(bool hasFixedPort = true) {
+        const std::string portArg = hasFixedPort ? "~rtpPort:" + std::to_string(rtpSocket.local_endpoint().port()) : "";
+        return sendRequest("RAPTOR:1:1|REGISTER-1-1-" + std::string(hasFixedPort ? "7" : "6") + "~type:desktop~clientId:" +
+                           clientId + portArg + "~ssrc:" + std::to_string(ssrc) +
+                           "~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef\n");
+    }
+
+    // An RTP packet without payload from the given socket.
+    void sendKeepalive(asio::ip::udp::socket& socket) {
+        std::vector<std::uint8_t> packet = buildPacket(ssrc, sentSequence++, 0, 0);
+        packet.resize(12);
+        asio::error_code sendError;
+        socket.send_to(asio::buffer(packet), serverRtpEndpoint, 0, sendError);
     }
 
     void sendAudio() {
@@ -159,12 +179,13 @@ struct Client {
     }
 
     // First samples of the packets that arrived since the last call.
-    std::vector<int> takeReceivedSamples() {
+    std::vector<int> takeReceivedSamples() { return takeReceivedSamples(rtpSocket); }
+    static std::vector<int> takeReceivedSamples(asio::ip::udp::socket& socket) {
         std::vector<int> receivedSamples;
         std::array<std::uint8_t, 2048> packet{};
         for (;;) {
             asio::error_code receiveError;
-            const std::size_t length = rtpSocket.receive(asio::buffer(packet), 0, receiveError);
+            const std::size_t length = socket.receive(asio::buffer(packet), 0, receiveError);
             if (receiveError) break;
             if (length >= 14) receivedSamples.push_back(static_cast<std::int16_t>((packet[12] << 8) | packet[13]));
         }
@@ -183,6 +204,19 @@ void exchangeAudio(Client& anna, Client& ben, std::chrono::milliseconds duration
         for (int sample : ben.takeReceivedSamples()) benSamples.push_back(sample);
         std::this_thread::sleep_until(startTime + tick * kTickPeriod);
     }
+}
+
+// Calls onTick once per tick period for the duration.
+void runTicks(std::chrono::milliseconds duration, const std::function<void()>& onTick) {
+    const auto startTime = std::chrono::steady_clock::now();
+    for (std::int64_t tick = 1; std::chrono::steady_clock::now() - startTime < duration; ++tick) {
+        onTick();
+        std::this_thread::sleep_until(startTime + tick * kTickPeriod);
+    }
+}
+
+void appendSamples(std::vector<int>& samples, const std::vector<int>& nextSamples) {
+    samples.insert(samples.end(), nextSamples.begin(), nextSamples.end());
 }
 
 bool hasSample(const std::vector<int>& samples, int expectedSample) {
@@ -232,11 +266,90 @@ void testMuteOverTcpSilencesClient() {
     CHECK(hasSample(annaSamples, 2000));
 }
 
+void testLearnedPortFollowsClient() {
+    Server server;
+    Client anna{kAnna, 1001, 1000, server};
+    Client ben{kBen, 1002, 2000, server};
+    CHECK(anna.registerSession(false).rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    CHECK(ben.registerSession().rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    std::vector<int> annaSamples;
+    runTicks(300ms, [&] {
+        ben.sendAudio();
+        appendSamples(annaSamples, anna.takeReceivedSamples());
+    });
+    CHECK(annaSamples.empty());
+
+    anna.sendKeepalive(anna.rtpSocket);
+    runTicks(1000ms, [&] {
+        ben.sendAudio();
+        appendSamples(annaSamples, anna.takeReceivedSamples());
+    });
+    CHECK(hasSample(annaSamples, 2000));
+
+    asio::ip::udp::socket movedSocket{anna.clientIo, asio::ip::udp::endpoint{asio::ip::make_address("127.0.0.1"), 0}};
+    movedSocket.non_blocking(true);
+    anna.sendKeepalive(movedSocket);
+    runTicks(200ms, [&] { ben.sendAudio(); }); // packets already in flight
+    anna.takeReceivedSamples();
+    Client::takeReceivedSamples(movedSocket);
+    annaSamples.clear();
+    std::vector<int> movedSamples;
+    runTicks(500ms, [&] {
+        ben.sendAudio();
+        appendSamples(annaSamples, anna.takeReceivedSamples());
+        appendSamples(movedSamples, Client::takeReceivedSamples(movedSocket));
+    });
+    CHECK(annaSamples.empty());
+    CHECK(hasSample(movedSamples, 2000));
+}
+
+// Packets with a client's SSRC from another IP are dropped and counted; skipped without a second local IP.
+void testOtherIpIsRejected() {
+    RtpDemuxReceiver probe{1};
+    const bool hasIpv6 = probe.start("::", 0);
+    probe.stop();
+    const std::string strangerAddress = hasIpv6 ? "::1" : "127.0.0.2";
+    asio::io_context strangerIo;
+    asio::ip::udp::socket strangerSocket{strangerIo};
+    asio::error_code bindError;
+    strangerSocket.open(hasIpv6 ? asio::ip::udp::v6() : asio::ip::udp::v4());
+    strangerSocket.bind({asio::ip::make_address(strangerAddress), 0}, bindError);
+    if (bindError) {
+        std::cout << "server_e2e: no second local IP, rejected-source test skipped\n";
+        return;
+    }
+    Server server{hasIpv6 ? "::" : "127.0.0.1"};
+    Client anna{kAnna, 1001, 1000, server};
+    Client ben{kBen, 1002, 2000, server};
+    CHECK(anna.registerSession(false).rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    CHECK(ben.registerSession().rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    anna.sendKeepalive(anna.rtpSocket);
+
+    const asio::ip::udp::endpoint serverEndpoint{asio::ip::make_address(strangerAddress), server.receiver.getLocalPort()};
+    std::vector<int> benSamples;
+    std::uint16_t strangerSequence = 0;
+    runTicks(500ms, [&] {
+        const auto packet = buildPacket(anna.ssrc, strangerSequence, std::uint32_t{strangerSequence} * kFrames, 3000);
+        ++strangerSequence;
+        asio::error_code sendError;
+        strangerSocket.send_to(asio::buffer(packet), serverEndpoint, 0, sendError);
+        ben.sendAudio();
+        appendSamples(benSamples, ben.takeReceivedSamples());
+    });
+    CHECK(!hasSample(benSamples, 3000));
+    const std::uint64_t rejectedCount = server.runOnControl([&] { return server.engine->getRejectedPacketCount(kAnna); });
+    CHECK(rejectedCount > 0 && rejectedCount <= strangerSequence);
+    const std::optional<UdpEndpoint> annaEndpoint = server.runOnControl([&] { return server.core->getListenerEndpoint(kAnna); });
+    CHECK(annaEndpoint.has_value() && RtpDemuxReceiver::getPort(*annaEndpoint) == anna.rtpSocket.local_endpoint().port());
+}
+
 } // namespace
 
 int main() {
     testClientsHearEachOtherUntilBye();
     testMuteOverTcpSilencesClient();
+    testLearnedPortFollowsClient();
+    testOtherIpIsRejected();
     std::cout << "server_e2e: all tests passed\n";
     return 0;
 }
