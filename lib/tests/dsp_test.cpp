@@ -2,6 +2,7 @@
 
 #include "check.hpp"
 #include "dsp/Biquad.hpp"
+#include "dsp/Compressor.hpp"
 #include "dsp/DspNode.hpp"
 #include "dsp/Eq.hpp"
 
@@ -181,9 +182,74 @@ void eqAppliesEnabledBandsOnly() {
     CHECK(isNear(measureEqDb(EqConfig{}, 1000), 0, 0.01));
 }
 
+constexpr double kFullScale = 32767;
+
+double fromDbfs(double levelDb) {
+    return kFullScale * std::pow(10.0, levelDb / 20);
+}
+
+double toDbfs(double level) {
+    return toDb(level / kFullScale);
+}
+
+const CompressorConfig kCompressor{true, -20, 3, 5, 100, 0, 0};
+
+// Output level in dBFS of a compressor on a steady sine.
+double measureCompressorDbfs(const CompressorConfig& config, double inputDbfs) {
+    SignalSource source(makeSine(500, fromDbfs(inputDbfs)));
+    DspNode<Compressor> node(source, kSampleRate);
+    CHECK(node.setConfig(config));
+    return toDbfs(getSineAmplitude(runNode(node, 2 * kSampleRate), kSampleRate));
+}
+
+void compressorSteadyStateFollowsRatio() {
+    CHECK(isNear(measureCompressorDbfs(kCompressor, -6), -20 + 14.0 / 3, 1));
+    CHECK(isNear(measureCompressorDbfs({true, -30, 4, 5, 100, 0, 0}, -10), -30 + 20.0 / 4, 1));
+    CHECK(isNear(measureCompressorDbfs(kCompressor, -30), -30, 0.1));
+    CompressorConfig withMakeup = kCompressor;
+    withMakeup.makeupDb = 6;
+    CHECK(isNear(measureCompressorDbfs(withMakeup, -30), -24, 0.1));
+    CompressorConfig withKnee = kCompressor;
+    withKnee.kneeDb = 10;
+    CHECK(isNear(measureCompressorDbfs(withKnee, -6), -20 + 14.0 / 3, 1));
+    CHECK(isNear(measureCompressorDbfs(withKnee, -20), -20 - 2.0 / 3 * 25 / 20, 0.5));
+}
+
+// Output in dBFS of a compressor on a DC step at stepIndex from lowDbfs to highDbfs.
+std::vector<double> runCompressorStep(double fromDbfsLevel, double toDbfsLevel, std::size_t stepIndex) {
+    const auto fromLevel = static_cast<std::int32_t>(fromDbfs(fromDbfsLevel));
+    const auto toLevel = static_cast<std::int32_t>(fromDbfs(toDbfsLevel));
+    SignalSource source([=](std::uint64_t index) { return index < stepIndex ? fromLevel : toLevel; });
+    DspNode<Compressor> node(source, kSampleRate);
+    CHECK(node.setConfig(kCompressor));
+    std::vector<double> gainsDb;
+    for (std::int32_t sample : runNode(node, stepIndex + kSampleRate)) {
+        gainsDb.push_back(toDbfs(sample));
+    }
+    return gainsDb;
+}
+
+std::size_t getSampleAfterMs(std::size_t stepIndex, double milliseconds) {
+    return stepIndex + static_cast<std::size_t>(milliseconds * kSampleRate / 1000);
+}
+
+void compressorAttackAndReleaseTakeTheirTime() {
+    const std::size_t stepIndex = kSampleRate;
+    const double compressedDbfs = -20 + 14.0 / 3;
+    const std::vector<double> attackDbfs = runCompressorStep(-40, -6, stepIndex);
+    CHECK(attackDbfs[getSampleAfterMs(stepIndex, 0.5)] > compressedDbfs + 3);
+    CHECK(isNear(attackDbfs[getSampleAfterMs(stepIndex, 20)], compressedDbfs, 1));
+    CHECK(isNear(attackDbfs[getSampleAfterMs(stepIndex, 300)], compressedDbfs, 0.3));
+    const std::vector<double> releaseDbfs = runCompressorStep(-6, -30, stepIndex);
+    CHECK(releaseDbfs[getSampleAfterMs(stepIndex, 100)] < -31);
+    CHECK(isNear(releaseDbfs[getSampleAfterMs(stepIndex, 400)], -30, 0.1));
+}
+
 } // namespace
 
 int main() {
+    compressorSteadyStateFollowsRatio();
+    compressorAttackAndReleaseTakeTheirTime();
     eqAppliesEnabledBandsOnly();
     highpassMatchesAnalyticMagnitude();
     lowpassMatchesAnalyticMagnitude();
