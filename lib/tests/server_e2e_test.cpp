@@ -79,6 +79,7 @@ struct Server {
     control::SessionRegistry registry{300s, [this](const std::string& clientId) { return settings.findClient(clientId) != nullptr; }};
     std::unique_ptr<ServerCore> core;
     std::unique_ptr<control::ServerProtocol> protocol;
+    std::unique_ptr<ServerCommands> commands;
     std::unique_ptr<ServerControlHandler> handler;
     std::thread controlThread;
 
@@ -95,7 +96,9 @@ struct Server {
         core = std::make_unique<ServerCore>(settings, stateDb, *engine, ServerCoreOptions{.writeLog = [](const std::string&) {}});
         protocol = std::make_unique<control::ServerProtocol>(controlServer, registry, *core, receiver.getLocalPort(),
                                                              [] { return std::chrono::steady_clock::now(); });
-        handler = std::make_unique<ServerControlHandler>(*protocol, *core, [this] { engine->releaseRetired(); });
+        commands = std::make_unique<ServerCommands>(controlServer, registry, settings, stateDb, *core,
+                                                    [] { return std::chrono::steady_clock::now(); });
+        handler = std::make_unique<ServerControlHandler>(*protocol, *core, *commands, [this] { engine->releaseRetired(); });
         controlServer.start(*handler);
         controlThread = std::thread([this] { controlIo.run(); });
     }

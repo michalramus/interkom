@@ -30,6 +30,8 @@ public:
     control::FrameArgs buildRegisterResponseArgs(const control::Session& session) override;
     void onUnknownClient(const control::Session& session) override;
 
+    // Recomputes the routing after a state change.
+    void updateRouting() { applyChanges(); }
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
     bool hasPendingChanges() const { return hasPendingChanges_; }

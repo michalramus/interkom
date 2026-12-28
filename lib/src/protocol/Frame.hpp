@@ -17,7 +17,11 @@ constexpr std::uint32_t kProtocolVersion = 1;
 namespace code {
 constexpr std::uint32_t kOk = 0;
 constexpr std::uint32_t kBadFrame = 400;
+constexpr std::uint32_t kForbidden = 403;
+constexpr std::uint32_t kNotFound = 404;
 constexpr std::uint32_t kFrameTooLong = 413;
+constexpr std::uint32_t kTargetOffline = 480;
+constexpr std::uint32_t kInternalError = 500;
 constexpr std::uint32_t kUnknownCommand = 501;
 constexpr std::uint32_t kVersionNotSupported = 505;
 } // namespace code

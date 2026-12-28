@@ -1,0 +1,268 @@
+// ServerCommands: mute/deaf ordered by client frame id, server-sent state, SEND-TO, ALARM, volume and gain.
+
+#include "check.hpp"
+#include "control/ServerProtocol.hpp"
+#include "control/SessionRegistry.hpp"
+#include "fake_graph.hpp"
+#include "server/ServerCommands.hpp"
+#include "server/ServerControlHandler.hpp"
+#include "server/ServerCore.hpp"
+
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace std::chrono_literals;
+
+namespace {
+
+const std::string kAnna = "3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13";
+const std::string kBen = "a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01";
+const std::string kCleo = "7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f";
+const std::string kStranger = "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b";
+
+// Anna is in stage and foh, Ben in stage, Cleo in foh.
+const std::string kServerText = "client \"" + kAnna + "\" { name = \"Anna\" }\n" +
+                                "client \"" + kBen + "\" { name = \"Ben\" }\n" +
+                                "client \"" + kCleo + "\" { name = \"Cleo\" }\n" +
+                                "group \"stage\" {\n  name = \"Stage\"\n  members = [\"" + kAnna + "\", \"" + kBen +
+                                "\"]\n}\n" +
+                                "group \"foh\" {\n  name = \"FOH\"\n  members = [\"" + kAnna + "\", \"" + kCleo +
+                                "\"]\n}\n";
+
+// Anna starts muted in foh.
+const std::string kStateText = "client \"" + kAnna + "\" {\n  group \"foh\" {\n    mute = true\n  }\n}\n";
+
+// Records the requests the server sends; their callbacks are answered by the test.
+struct FakeLink : control::ControlLink {
+    struct SentRequest {
+        control::ConnectionId connectionId = 0;
+        protocol::Frame request;
+        control::ResponseCallback onResponse;
+    };
+
+    std::vector<SentRequest> sentRequests;
+    std::uint32_t nextFrameId = 1;
+
+    void sendRequest(control::ConnectionId connectionId, protocol::Frame request, control::ResponseCallback onResponse) override {
+        request.frameId = nextFrameId++;
+        sentRequests.push_back({connectionId, std::move(request), std::move(onResponse)});
+    }
+    void closeConnection(control::ConnectionId) override {}
+    std::string getPeerAddress(control::ConnectionId) const override { return "127.0.0.1"; }
+};
+
+ServerSettings loadSettings() {
+    ServerLoadResult loaded = ServerConfigFile::parse(kServerText, "server.hcl");
+    CHECK(loaded.isOk());
+    return *loaded.settings;
+}
+
+StateDb loadState() {
+    StateLoadResult loaded = StateDb::parse(kStateText, "state.hcl");
+    CHECK(loaded.isOk());
+    return std::move(*loaded.db);
+}
+
+// The server's control side with fake I/O; the state DB saves nowhere.
+struct Fixture {
+    ServerSettings settings = loadSettings();
+    StateDb stateDb = loadState();
+    FakeGraph graph;
+    FakeLink link;
+    control::SteadyTime now = control::SteadyTime{} + 1000s;
+    bool isSaveFailing = false;
+    std::vector<std::string> logLines;
+    std::uint32_t nextRandomNumber = 1;
+    control::SessionRegistry registry{300s, [this](const std::string& clientId) { return settings.findClient(clientId) != nullptr; }};
+    ServerCore core{settings, stateDb, graph,
+                    ServerCoreOptions{.makeRandomNumber = [this] { return nextRandomNumber++; },
+                                      .writeLog = [this](const std::string& line) { logLines.push_back(line); }}};
+    control::ServerProtocol protocol{link, registry, core, 5004, [this] { return now; }};
+    ServerCommands commands{link, registry, settings, stateDb, core, [this] { return now; },
+                            [this](const std::string& line) { logLines.push_back(line); }};
+    ServerControlHandler handler{protocol, core, commands};
+
+    Fixture() {
+        stateDb.setSaveFunction([this](const hcl::HclDocument&, const std::string&) -> std::optional<hcl::HclError> {
+            if (isSaveFailing) return hcl::HclError{hcl::HclError::Kind::Io, "disk full", 0, false};
+            return std::nullopt;
+        });
+    }
+
+    // Sends one request line on the connection and returns the response line without LF.
+    std::string send(control::ConnectionId connectionId, const std::string& line) {
+        protocol::DecodeResult decoded = protocol::decode(line);
+        if (!decoded.isOk()) std::cerr << "bad test line: " << line << "\n";
+        CHECK(decoded.isOk());
+        std::optional<protocol::Frame> response = handler.onRequest(connectionId, *decoded.frame);
+        CHECK(response.has_value());
+        std::string responseLine = protocol::encode(*response);
+        responseLine.pop_back();
+        return responseLine;
+    }
+
+    void registerClient(control::ConnectionId connectionId, const std::string& clientId, std::uint32_t ssrc,
+                        const std::string& instance = "0123456789abcdef") {
+        const std::string response = send(connectionId, "RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:" + clientId +
+                                                            "~rtpPort:" + std::to_string(6000 + connectionId) +
+                                                            "~ssrc:" + std::to_string(ssrc) +
+                                                            "~link:ethernet~appVersion:2.0.0~instance:" + instance);
+        CHECK(response.rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+    }
+
+    std::vector<std::string> getMixIds(const std::string& listenerId) const {
+        std::vector<std::string> mixIds;
+        for (const MixSource& mixSource : graph.latestRouting->getMix(listenerId)) mixIds.push_back(mixSource.clientId);
+        return mixIds;
+    }
+};
+
+bool expectLine(const std::string& actualLine, const std::string& expectedLine) {
+    if (actualLine != expectedLine) std::cerr << "got      " << actualLine << "\nexpected " << expectedLine << "\n";
+    return actualLine == expectedLine;
+}
+
+void testMuteGroupAnswersFullState() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage"),
+                     "RAPTOR:1:3|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1"));
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+}
+
+void testUnmuteWithoutGroupCoversAllGroups() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:4|UNMUTE-2-6-0"),
+                     "RAPTOR:1:4|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:0"));
+    CHECK(!fixture.stateDb.getGroupState(kAnna, "foh").mute);
+}
+
+void testDeafAnswersDeafState() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:7|DEAF-2-7-1~group:foh"),
+                     "RAPTOR:1:7|0~DEAF-2-7-3~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:1"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:8|UNDEAF-2-8-0"),
+                     "RAPTOR:1:8|0~UNDEAF-2-8-3~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:0"));
+    CHECK(fixture.stateDb.getGroupState(kAnna, "foh").mute); // mute untouched
+}
+
+void testUnknownOrForeignGroupIs404ForWholeCommand() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:8|UNDEAF-2-8-1~group:monitors"),
+                     "RAPTOR:1:8|404~UNDEAF-2-8-4~error:unknown group~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:0"));
+    CHECK(expectLine(fixture.send(2, "RAPTOR:1:9|MUTE-2-5-1~group:foh"),
+                     "RAPTOR:1:9|404~MUTE-2-5-3~error:not a member of the group~groups:stage~groups.stage.mute:0"));
+    CHECK(fixture.stateDb.getClientStates(kBen).empty());
+    // The 404 stored no frame id, so an older one still applies.
+    CHECK(expectLine(fixture.send(2, "RAPTOR:1:5|MUTE-2-5-0"), "RAPTOR:1:5|0~MUTE-2-5-2~groups:stage~groups.stage.mute:1"));
+}
+
+void testNoSessionIs440WithoutState() {
+    Fixture fixture;
+    CHECK(expectLine(fixture.send(9, "RAPTOR:1:3|MUTE-2-5-1~group:stage"),
+                     "RAPTOR:1:3|440~MUTE-2-5-1~error:no session for this connection"));
+}
+
+void testUnknownClientGetsEmptyState() {
+    Fixture fixture;
+    fixture.registerClient(1, kStranger, 1009);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:3|MUTE-2-5-0"), "RAPTOR:1:3|0~MUTE-2-5-1~groups:"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:4|DEAF-2-7-1~group:stage"), "RAPTOR:1:4|0~DEAF-2-7-1~groups:"));
+    CHECK(fixture.stateDb.getClientStates(kStranger).empty());
+}
+
+void testOlderFrameIdIsSkipped() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:6|UNMUTE-2-6-1~group:foh"),
+                     "RAPTOR:1:6|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:0"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:5|MUTE-2-5-1~group:foh"),
+                     "RAPTOR:1:5|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:0"));
+    CHECK(!fixture.stateDb.getGroupState(kAnna, "foh").mute);
+}
+
+void testAllGroupsCommandIsComparedPerGroup() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.send(1, "RAPTOR:1:10|MUTE-2-5-1~group:stage");
+    // Stage has id 10 stored and is skipped; foh has none and is applied.
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:8|UNMUTE-2-6-0"),
+                     "RAPTOR:1:8|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:0"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:9|MUTE-2-5-1~group:foh"),
+                     "RAPTOR:1:9|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1"));
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:7|UNMUTE-2-6-1~group:foh"),
+                     "RAPTOR:1:7|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1"));
+    // Deaf ids are stored apart from mute ids.
+    CHECK(expectLine(fixture.send(1, "RAPTOR:1:2|DEAF-2-7-1~group:stage"),
+                     "RAPTOR:1:2|0~DEAF-2-7-3~groups:stage,foh~groups.stage.deaf:1~groups.foh.deaf:0"));
+}
+
+void testInstanceChangeResetsFrameIds() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.send(1, "RAPTOR:1:10|MUTE-2-5-1~group:stage");
+    fixture.registerClient(2, kAnna, 1001); // same instance: ids kept
+    fixture.send(2, "RAPTOR:1:3|UNMUTE-2-6-1~group:stage");
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+    fixture.registerClient(3, kAnna, 1001, "fedcba9876543210");
+    CHECK(expectLine(fixture.send(3, "RAPTOR:1:2|UNMUTE-2-6-1~group:stage"),
+                     "RAPTOR:1:2|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:1"));
+}
+
+void testSaveFailureIs500WithState() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.isSaveFailing = true;
+    const std::string response = fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage");
+    CHECK(response.rfind("RAPTOR:1:3|500~MUTE-2-5-4~error:", 0) == 0);
+    CHECK(response.ends_with("~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:1"));
+    // A failed command stores no frame id.
+    fixture.isSaveFailing = false;
+    fixture.send(1, "RAPTOR:1:2|MUTE-2-5-1~group:stage");
+    CHECK(fixture.stateDb.getGroupState(kAnna, "stage").mute);
+}
+
+void testMutedSourceLeavesOtherMixes() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    CHECK(fixture.getMixIds(kBen) == std::vector<std::string>{kAnna});
+    fixture.send(1, "RAPTOR:1:3|MUTE-2-5-1~group:stage");
+    CHECK(fixture.getMixIds(kBen).empty());
+    fixture.send(1, "RAPTOR:1:4|UNMUTE-2-6-0");
+    CHECK(fixture.getMixIds(kBen) == std::vector<std::string>{kAnna});
+}
+
+void testDeafListenerHearsNothing() {
+    Fixture fixture;
+    fixture.registerClient(1, kAnna, 1001);
+    fixture.registerClient(2, kBen, 1002);
+    fixture.send(2, "RAPTOR:1:3|DEAF-2-7-0");
+    CHECK(fixture.graph.latestRouting->isSilent(kBen));
+    CHECK(fixture.getMixIds(kAnna) == std::vector<std::string>{kBen});
+}
+
+} // namespace
+
+int main() {
+    testMuteGroupAnswersFullState();
+    testUnmuteWithoutGroupCoversAllGroups();
+    testDeafAnswersDeafState();
+    testUnknownOrForeignGroupIs404ForWholeCommand();
+    testNoSessionIs440WithoutState();
+    testUnknownClientGetsEmptyState();
+    testOlderFrameIdIsSkipped();
+    testAllGroupsCommandIsComparedPerGroup();
+    testInstanceChangeResetsFrameIds();
+    testSaveFailureIs500WithState();
+    testMutedSourceLeavesOtherMixes();
+    testDeafListenerHearsNothing();
+    std::cout << "server_commands: all tests passed\n";
+    return 0;
+}
