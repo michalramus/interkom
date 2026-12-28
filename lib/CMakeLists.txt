@@ -10,6 +10,7 @@ add_library(interkom_core STATIC
     src/rtp/RTPStream.cpp
     src/rtp/RTPSender.cpp
     src/rtp/RTPReceiver.cpp
+    src/protocol/Frame.cpp
 )
 target_include_directories(interkom_core PUBLIC src)
 find_package(Threads REQUIRED)

@@ -1,0 +1,94 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace protocol {
+
+constexpr std::size_t kMaxFrameBytes = 65536;
+constexpr std::uint32_t kProtocolVersion = 1;
+
+// Response codes from the spec.
+namespace code {
+constexpr std::uint32_t kOk = 0;
+constexpr std::uint32_t kBadFrame = 400;
+constexpr std::uint32_t kFrameTooLong = 413;
+constexpr std::uint32_t kUnknownCommand = 501;
+constexpr std::uint32_t kVersionNotSupported = 505;
+} // namespace code
+
+// One frame; argc is not stored, it is the number of args.
+struct Frame {
+    std::uint32_t version = kProtocolVersion;
+    std::uint32_t frameId = 0;
+    std::optional<std::uint32_t> responseCode; // empty for a request
+    std::string command;
+    std::uint32_t commandClass = 0;
+    std::uint32_t commandId = 0;
+    std::vector<std::pair<std::string, std::string>> args;
+
+    bool isResponse() const { return responseCode.has_value(); }
+    // The value of the first arg with this key, if present.
+    const std::string* getArg(std::string_view key) const;
+};
+
+// A decode failure: the response code to answer with, a message for `error:`,
+// and the frame id if it could be read (else 0).
+struct DecodeError {
+    std::uint32_t code = code::kBadFrame;
+    std::string message;
+    std::uint32_t frameId = 0;
+};
+
+struct DecodeResult {
+    std::optional<Frame> frame;
+    std::optional<DecodeError> error;
+    bool isOk() const { return frame.has_value(); }
+};
+
+struct CommandInfo {
+    std::string_view command;
+    std::uint32_t commandClass;
+    std::uint32_t commandId;
+};
+
+// The command listed for a class/id pair, or null if the pair is unknown.
+const CommandInfo* findCommand(std::uint32_t commandClass, std::uint32_t commandId);
+
+std::string escapeValue(std::string_view value);
+// Empty if the value has an unknown or unterminated escape.
+std::optional<std::string> unescapeValue(std::string_view escapedValue);
+bool isValidKey(std::string_view key);
+
+// The line for a frame, ending in LF.
+std::string encode(const Frame& frame);
+// Decodes one line; one trailing LF is optional.
+DecodeResult decode(std::string_view line);
+
+// A response that repeats the request's command, class and id.
+Frame makeResponse(const Frame& request, std::uint32_t responseCode);
+// An ERROR-0-0 response, for requests whose name could not be parsed.
+Frame makeErrorResponse(std::uint32_t frameId, std::uint32_t responseCode, std::string_view message);
+
+// Cuts a TCP byte stream into lines.
+class LineSplitter {
+public:
+    struct Line {
+        std::string text; // without the LF
+        bool isTooLong = false;
+    };
+
+    // Returns the lines completed by these bytes. An over-long line is
+    // reported once, as soon as it exceeds the limit; the rest is dropped up to the next LF.
+    std::vector<Line> feed(std::string_view bytes);
+
+private:
+    std::string partialLine_;
+    bool isDiscarding_ = false;
+};
+
+} // namespace protocol

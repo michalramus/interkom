@@ -23,3 +23,8 @@ add_executable(playout_test playout_test.cpp)
 target_link_libraries(playout_test PRIVATE interkom_core)
 target_compile_options(playout_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME playout COMMAND playout_test)
+
+add_executable(protocol_test protocol_test.cpp)
+target_link_libraries(protocol_test PRIVATE interkom_core)
+target_compile_options(protocol_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME protocol COMMAND protocol_test)
