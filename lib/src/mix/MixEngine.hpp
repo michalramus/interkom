@@ -58,6 +58,8 @@ class MixEngine : public AudioGraph {
     bool setListenerEndpoint(const std::string& clientId, const UdpEndpoint& endpoint) override;
     // Control thread.
     std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const override;
+    // Control thread.
+    std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const override;
     // Control thread. Packets with the source's SSRC from another IP, 0 if unknown.
     std::uint64_t getRejectedPacketCount(const std::string& clientId) const;
 

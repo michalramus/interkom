@@ -127,8 +127,19 @@ void ServerCore::retryPendingChanges() {
 void ServerCore::updateListenerEndpoints() {
     for (const auto& [clientId, wantedClient] : wantedClients_) {
         const control::Session& session = wantedClient.session;
-        if (session.rtpPort || !appliedListenerGenerations_.contains(clientId) ||
-            !isAppliedSourceCurrent(clientId, wantedClient.generation)) {
+        if (!appliedListenerGenerations_.contains(clientId) || !isAppliedSourceCurrent(clientId, wantedClient.generation)) {
+            continue;
+        }
+        const auto loggedIt = loggedRejectedGenerations_.find(clientId);
+        const bool isRejectedLogged = loggedIt != loggedRejectedGenerations_.end() && loggedIt->second == wantedClient.generation;
+        if (!isRejectedLogged) {
+            if (const auto rejectedEndpoint = audioGraph_.getRejectedSourceEndpoint(clientId)) {
+                loggedRejectedGenerations_[clientId] = wantedClient.generation;
+                options_.writeLog("client " + clientId + ": RTP from " + RtpDemuxReceiver::formatEndpoint(*rejectedEndpoint) +
+                                  " rejected, expected " + session.peerAddress);
+            }
+        }
+        if (session.rtpPort) {
             continue;
         }
         const std::optional<UdpEndpoint> sourceEndpoint = audioGraph_.getSourceEndpoint(clientId);

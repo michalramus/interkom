@@ -13,6 +13,7 @@ struct FakeGraph : AudioGraph {
         JitterConfig jitter;
         UdpEndpoint peerAddress;
         std::optional<UdpEndpoint> latestEndpoint; // set by tests, as if packets came in
+        std::optional<UdpEndpoint> rejectedEndpoint; // set by tests, as if packets from another IP came in
     };
     struct ListenerRecord {
         std::optional<UdpEndpoint> endpoint;
@@ -33,7 +34,7 @@ struct FakeGraph : AudioGraph {
     bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
                    const InputDspConfig&, const UdpEndpoint& peerAddress) override {
         if (isRefused() || sources.contains(clientId)) return false;
-        sources[clientId] = {ssrc, jitterConfig, peerAddress, std::nullopt};
+        sources[clientId] = {ssrc, jitterConfig, peerAddress, std::nullopt, std::nullopt};
         return true;
     }
     bool removeSource(const std::string& clientId) override { return !isRefused() && sources.erase(clientId) == 1; }
@@ -53,6 +54,10 @@ struct FakeGraph : AudioGraph {
     std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const override {
         const auto sourceIt = sources.find(clientId);
         return sourceIt == sources.end() ? std::nullopt : sourceIt->second.latestEndpoint;
+    }
+    std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const override {
+        const auto sourceIt = sources.find(clientId);
+        return sourceIt == sources.end() ? std::nullopt : sourceIt->second.rejectedEndpoint;
     }
     bool applyRouting(const Routing& routing) override {
         if (isRefused()) return false;

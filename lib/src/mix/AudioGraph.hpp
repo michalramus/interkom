@@ -26,4 +26,6 @@ class AudioGraph {
     virtual bool applyRouting(const Routing& routing) = 0;
     // Where the source's latest accepted packet came from; empty before the first one.
     virtual std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const = 0;
+    // Where the source's latest packet from another IP came from; empty if there was none.
+    virtual std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const = 0;
 };

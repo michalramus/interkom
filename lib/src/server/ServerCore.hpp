@@ -39,7 +39,8 @@ public:
     // Applies graph changes that could not be applied yet; call on every control tick.
     void retryPendingChanges();
     bool hasPendingChanges() const { return hasPendingChanges_; }
-    // Points each learned-port listener at where its client's RTP comes from; call on every control tick.
+    // Points each learned-port listener at where its client's RTP comes from and logs rejected sources once per
+    // session; call on every control tick.
     void updateListenerEndpoints();
     // Where the client's mix goes, empty while the port is not learned yet.
     std::optional<UdpEndpoint> getListenerEndpoint(const std::string& clientId) const;
@@ -69,6 +70,7 @@ private:
     std::map<std::string, std::uint64_t> appliedSourceGenerations_;
     std::map<std::string, std::uint64_t> appliedListenerGenerations_;
     std::map<std::string, std::uint64_t> failedClientGenerations_;
+    std::map<std::string, std::uint64_t> loggedRejectedGenerations_;
     std::map<std::string, std::uint32_t> listenerServerSsrcs_;
     std::map<std::string, UdpEndpoint> listenerEndpoints_;
     std::map<std::string, RoutingSendTo> sendTosBySender_;

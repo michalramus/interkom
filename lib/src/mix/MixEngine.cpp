@@ -42,6 +42,7 @@ struct MixEngine::Source {
     void receivePacket(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames, bool isTalkspurtStart,
                        const UdpEndpoint& sourceEndpoint) {
         if (!RtpDemuxReceiver::isSameAddress(sourceEndpoint, peerAddress)) {
+            rejectedEndpoint.store(sourceEndpoint);
             rejectedPacketCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -56,6 +57,7 @@ struct MixEngine::Source {
     std::uint32_t ssrc;
     const UdpEndpoint peerAddress;
     EndpointCell latestEndpoint;
+    EndpointCell rejectedEndpoint;
     std::atomic<std::uint64_t> rejectedPacketCount{0};
 };
 
@@ -188,6 +190,11 @@ bool MixEngine::setListenerEndpoint(const std::string& clientId, const UdpEndpoi
 std::optional<UdpEndpoint> MixEngine::getSourceEndpoint(const std::string& clientId) const {
     auto sourceIt = sourcesById_.find(clientId);
     return sourceIt == sourcesById_.end() ? std::nullopt : sourceIt->second->latestEndpoint.load();
+}
+
+std::optional<UdpEndpoint> MixEngine::getRejectedSourceEndpoint(const std::string& clientId) const {
+    auto sourceIt = sourcesById_.find(clientId);
+    return sourceIt == sourcesById_.end() ? std::nullopt : sourceIt->second->rejectedEndpoint.load();
 }
 
 std::uint64_t MixEngine::getRejectedPacketCount(const std::string& clientId) const {

@@ -344,6 +344,23 @@ void testStaleSourceDoesNotFeedNewListener() {
     CHECK(!fixture.core.getListenerEndpoint(kAnna).has_value());
 }
 
+void testRejectedSourceIsLoggedOncePerSession() {
+    Fixture fixture;
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
+    fixture.core.updateListenerEndpoints();
+    CHECK(fixture.logLines.empty());
+    fixture.graph.sources.at(kAnna).rejectedEndpoint = RtpDemuxReceiver::resolveEndpoint("10.9.9.9", 7000);
+    fixture.core.updateListenerEndpoints();
+    fixture.core.updateListenerEndpoints();
+    CHECK(fixture.logLines.size() == 1);
+    CHECK(fixture.logLines[0] == "client " + kAnna + ": RTP from 10.9.9.9:7000 rejected, expected 127.0.0.1");
+    fixture.core.onSessionEnded(makeLearnedSession(kAnna, 1001), control::SessionEndReason::Replaced);
+    fixture.core.onSessionStarted(makeLearnedSession(kAnna, 2002));
+    fixture.graph.sources.at(kAnna).rejectedEndpoint = RtpDemuxReceiver::resolveEndpoint("10.9.9.9", 7000);
+    fixture.core.updateListenerEndpoints();
+    CHECK(fixture.logLines.size() == 2);
+}
+
 int main() {
     testRegisterAddsSourceAndListener();
     testBadPeerAddressIsLoggedOnce();
@@ -362,6 +379,7 @@ int main() {
     testFixedPortSkipsLearning();
     testReplacedSessionLearnsAgain();
     testStaleSourceDoesNotFeedNewListener();
+    testRejectedSourceIsLoggedOncePerSession();
     std::cout << "server_core: all tests passed\n";
     return 0;
 }
