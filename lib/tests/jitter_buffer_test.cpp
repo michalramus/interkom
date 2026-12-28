@@ -795,7 +795,7 @@ int main() {
     markedPacketAfterGapIsNotALoss();
     markedPacketAfterIdleKeepsTheLevel();
     unmarkedGapBehavesAsBefore();
-    //DUP
+    duplicateMarkedPacketKeepsTheLoss();
     reorderedMarkedPacketKeepsTheSuccessor();
     staleMarkedPacketAfterIdleDoesNothing();
     startupBacklogIsAnchored();
