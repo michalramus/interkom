@@ -57,6 +57,7 @@ struct Session {
     std::string instance;
     bool isKnown = false;
     SteadyTime lastPingTime{};
+    std::uint64_t sessionNumber = 0; // unique per REGISTER, tells a replaced session apart
 };
 
 struct RegisterOutcome {
@@ -106,6 +107,7 @@ private:
     std::map<std::string, Session> sessionsByClient_;
     std::map<ConnectionId, std::string> clientByConnection_;
     std::map<std::string, ClientFrameIds> frameIdsByClient_;
+    std::uint64_t nextSessionNumber_ = 1;
 };
 
 } // namespace control

@@ -1,6 +1,7 @@
 // Server: every client's mic to one UDP port, a mix back to each client, driven by the session protocol.
 //
 //   client --TCP--> ControlServer --> ServerProtocol (REGISTER, PING, BYE) --> ServerCore --> MixEngine
+//                             +--> ServerCommands (MUTE, DEAF, SEND-TO, ALARM) --> StateDb, ServerCore
 //   client --RTP--> RtpDemuxReceiver (one port, told apart by SSRC) --> JitterBuffer --+
 //                                                                                      +--> MixEngine
 //   client <--RTP-- RtpDemuxReceiver::sendTo <-- per-listener mix, limiter  <----------+
@@ -166,9 +167,11 @@ int main(int argc, char** argv) {
     ServerCore core{settings, *stateDb, engine};
     control::ServerProtocol protocol{controlServer, registry, core, receiver.getLocalPort(),
                                      [] { return std::chrono::steady_clock::now(); }};
+    ServerCommands commands{controlServer, registry, settings, *stateDb, core,
+                            [] { return std::chrono::steady_clock::now(); }};
     const auto statsInterval = std::chrono::seconds(settings.server.statsIntervalS);
     auto nextStatsTime = std::chrono::steady_clock::now() + statsInterval;
-    ServerControlHandler handler{protocol, core, [&] {
+    ServerControlHandler handler{protocol, core, commands, [&] {
                                      engine.releaseRetired();
                                      if (std::chrono::steady_clock::now() < nextStatsTime) {
                                          return;

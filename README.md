@@ -65,6 +65,16 @@ longer hears A. Set `mute = true` for B in `state.hcl` and restart the server: A
 longer hears B. Set `deaf = true` for A: the server sends A nothing (`sent 0`). Stop
 the server with ctrl-c (SIGINT or SIGTERM).
 
+Mute over the protocol: in A's `nc` send `RAPTOR:1:5|MUTE-2-5-1~group:<gid>` with a
+group A is in. The answer carries A's mute state in all its groups, e.g.
+`RAPTOR:1:5|0~MUTE-2-5-3~groups:<gid>,...~groups.<gid>.mute:1~...`, and `state.hcl`
+gets `mute = true`; B's CLI stops hearing A if that was their only common group.
+`RAPTOR:1:6|UNMUTE-2-6-0` unmutes A in all its groups. A frame id lower than the last
+applied one for that group is answered with the state but not applied. DEAF and
+UNDEAF work the same way for listening; `SEND-TO-4-1-2~client:<idB>~exclusive:1` makes
+only B hear A until `SEND-STOP-4-2-0`, and `ALARM-4-3-2~client:<idB>~duration:5`
+shows up as an ALARM request in B's `nc`.
+
 The server prints one line per registered client per `statsIntervalS`: the jitter buffer stats
 (see [Stats line](#stats-line)), then `sent` (mix packets sent), `unknown-ssrc`
 (packets from no registered SSRC) and `dropped-sends` (sends the full socket buffer
@@ -527,3 +537,16 @@ one io_context thread. Limits live in `ControlServerConfig`:
 - **Stop.** After `stop()` pending timer and accept handlers do nothing.
 - **Frame ids.** `SessionRegistry` keeps a client's highest frame ids only while its session lives
   (kept across a re-register, dropped on BYE and expiry).
+
+`ServerCommands` (`lib/src/server/ServerCommands.hpp`) answers MUTE/UNMUTE/DEAF/UNDEAF,
+SEND-TO/SEND-STOP and ALARM and sends the server's own requests:
+
+- **Client mute/deaf.** Checked in the spec order: session and known client, named group
+  (404 for the whole command), then per group the stored highest client frame id. Every
+  answer after the session check carries the state of that kind for all the client's groups;
+  a failed DB save is 500. An applied command drops the server's overlapping pending slot.
+- **Server mute/deaf.** `requestClientState` writes the DB at once, then sends the request
+  every second, with the slot rules of the spec, until answered or the session ends. No UI yet.
+- **SEND-TO.** One per client, in memory in `ServerCore`, dropped with the session.
+- **ALARM.** Forwarded to the target's connection; the sender gets 0 without waiting.
+- **SET-VOLUME/SET-GAIN.** `requestClientVolume`/`requestClientGain` send once (not retried).

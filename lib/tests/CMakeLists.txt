@@ -95,3 +95,8 @@ add_executable(server_e2e_test server_e2e_test.cpp)
 target_link_libraries(server_e2e_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(server_e2e_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_e2e COMMAND server_e2e_test)
+
+add_executable(server_commands_test server_commands_test.cpp)
+target_link_libraries(server_commands_test PRIVATE interkom_core)
+target_compile_options(server_commands_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME server_commands COMMAND server_commands_test)

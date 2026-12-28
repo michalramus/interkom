@@ -67,6 +67,7 @@ void ServerCore::onSessionStarted(const control::Session& session) {
 void ServerCore::onSessionEnded(const control::Session& session, control::SessionEndReason) {
     wantedClients_.erase(session.clientId);
     failedListenerGenerations_.erase(session.clientId);
+    sendTosBySender_.erase(session.clientId);
     applyChanges();
 }
 
@@ -106,6 +107,15 @@ void ServerCore::onUnknownClient(const control::Session& session) {
     if (const auto error = stateDb_.recordUnknownClient(session.clientId, linkText, typeText, options_.getNow())) {
         options_.writeLog("state: " + *error);
     }
+}
+
+void ServerCore::setSendTo(const RoutingSendTo& sendTo) {
+    sendTosBySender_[sendTo.senderId] = sendTo;
+    applyChanges();
+}
+
+void ServerCore::clearSendTo(const std::string& senderId) {
+    if (sendTosBySender_.erase(senderId) == 1) applyChanges();
 }
 
 void ServerCore::retryPendingChanges() {
@@ -196,6 +206,8 @@ void ServerCore::applyChanges() {
             }
         }
     }
-    const bool isRoutingApplied = audioGraph_.applyRouting(buildRouting(settings_, stateDb_, getSessionClientIds()));
+    std::vector<RoutingSendTo> sendTos;
+    for (const auto& [senderId, sendTo] : sendTosBySender_) sendTos.push_back(sendTo);
+    const bool isRoutingApplied = audioGraph_.applyRouting(buildRouting(settings_, stateDb_, getSessionClientIds(), std::move(sendTos)));
     hasPendingChanges_ = !isComplete || !isRoutingApplied;
 }

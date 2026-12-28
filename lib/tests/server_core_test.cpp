@@ -1,6 +1,7 @@
 // ServerCore: sessions become mix graph changes, REGISTER answers and state records.
 
 #include "check.hpp"
+#include "fake_graph.hpp"
 #include "server/ServerCore.hpp"
 
 #include <algorithm>
@@ -44,48 +45,6 @@ const char* kKnownExample =
 
 const char* kUnknownExample =
     "RAPTOR:1:1|0~REGISTER-1-1-25~serverRtpPort:5004~versions:1~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:~clients:";
-
-// Records the graph a MixEngine would hold; refuses the next refusedCallCount calls.
-struct FakeGraph : AudioGraph {
-    struct SourceRecord {
-        std::uint32_t ssrc = 0;
-        JitterConfig jitter;
-    };
-    struct ListenerRecord {
-        UdpEndpoint endpoint;
-        std::uint32_t serverSsrc = 0;
-    };
-
-    std::map<std::string, SourceRecord> sources;
-    std::map<std::string, ListenerRecord> listeners;
-    std::optional<Routing> latestRouting;
-    int refusedCallCount = 0;
-
-    bool isRefused() {
-        if (refusedCallCount == 0) return false;
-        --refusedCallCount;
-        return true;
-    }
-    bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
-                   const InputDspConfig&) override {
-        if (isRefused() || sources.contains(clientId)) return false;
-        sources[clientId] = {ssrc, jitterConfig};
-        return true;
-    }
-    bool removeSource(const std::string& clientId) override { return !isRefused() && sources.erase(clientId) == 1; }
-    bool addListener(const std::string& clientId, const UdpEndpoint& endpoint, std::uint32_t serverSsrc,
-                     const OutputDspConfig&) override {
-        if (isRefused() || listeners.contains(clientId)) return false;
-        listeners[clientId] = {endpoint, serverSsrc};
-        return true;
-    }
-    bool removeListener(const std::string& clientId) override { return listeners.erase(clientId) == 1; }
-    bool applyRouting(const Routing& routing) override {
-        if (isRefused()) return false;
-        latestRouting = routing;
-        return true;
-    }
-};
 
 ServerSettings loadSettings(const std::string& text) {
     ServerLoadResult loaded = ServerConfigFile::parse(text, "server.hcl");
