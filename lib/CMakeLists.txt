@@ -87,6 +87,20 @@ target_compile_options(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:GNU,Clang,
 target_compile_definitions(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 target_link_libraries(interkom_core PRIVATE interkom_tree_sitter)
 
+# Standalone asio (header-only) for the TCP control channel.
+FetchContent_Declare(asio
+    GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
+    GIT_TAG asio-1-36-0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR no-cmake
+)
+FetchContent_MakeAvailable(asio)
+add_library(interkom_asio INTERFACE)
+target_include_directories(interkom_asio SYSTEM INTERFACE ${asio_SOURCE_DIR}/asio/include)
+target_compile_definitions(interkom_asio INTERFACE ASIO_STANDALONE ASIO_NO_DEPRECATED $<$<PLATFORM_ID:Windows>:_WIN32_WINNT=0x0A00>)
+target_link_libraries(interkom_asio INTERFACE Threads::Threads $<$<PLATFORM_ID:Windows>:ws2_32 mswsock>)
+target_link_libraries(interkom_core PUBLIC interkom_asio)
+
 if(INTERKOM_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
