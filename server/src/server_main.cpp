@@ -25,6 +25,7 @@
 #include "jitter/JitterBuffer.hpp"
 #include "Mixer.hpp"
 #include "Subtractor.hpp"
+#include "state/StateDb.hpp"
 #include "rtp/RTPReceiver.hpp"
 #include "rtp/RTPSender.hpp"
 #include "ThreadPriority.hpp"
@@ -97,6 +98,16 @@ std::optional<std::string> loadServerSettings(const std::string& path, ServerSet
     return std::nullopt;
 }
 
+// Loads the state file named by the settings, or returns the error.
+std::optional<std::string> loadStateDb(const ServerSettings& settings, std::optional<StateDb>& db) {
+    StateLoadResult loaded = StateDb::loadFile(settings.getDbPath());
+    if (!loaded.isOk()) {
+        return loaded.error;
+    }
+    db = std::move(loaded.db);
+    return std::nullopt;
+}
+
 ServerConfig makeServerConfig(const ServerSettings& settings) {
     ServerConfig config;
     config.audio = settings.audio;
@@ -121,7 +132,12 @@ int main(int argc, char** argv) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        std::cout << describeServerSettings(settings);
+        std::optional<StateDb> stateDb;
+        if (const auto error = loadStateDb(settings, stateDb)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        std::cout << describeServerSettings(settings) << describeStateDb(*stateDb);
         return EXIT_SUCCESS;
     }
     if (const auto configPath = takeLeadingFlag(argc, argv, "--config")) {
@@ -132,6 +148,15 @@ int main(int argc, char** argv) {
         ServerSettings settings;
         if (const auto error = loadServerSettings(configPath->value, settings)) {
             std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        std::optional<StateDb> stateDb;
+        if (const auto error = loadStateDb(settings, stateDb)) {
+            std::cerr << "config: " << *error << "\n";
+            return EXIT_FAILURE;
+        }
+        if (const auto error = stateDb->cleanUp(settings)) {
+            std::cerr << "state: " << *error << "\n";
             return EXIT_FAILURE;
         }
         config = makeServerConfig(settings);

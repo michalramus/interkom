@@ -276,6 +276,18 @@ error `config: <file>:<line>: <message>` and the program exits.
 - `--check-config <file>` (either program) validates the file, prints a summary and
   exits 0, or prints the error and exits 1.
 
+## State DB
+
+The server keeps live state in a separate HCL file, `server.dbPath` (example:
+`config/state.hcl`). It holds per client and group `mute`, `deaf` and `volume`
+(percent 0..200; defaults false, false, 100) and `unknown "<uuid>"` entries for
+clients not in `server.hcl` (`firstSeen`, `lastSeen`, `link`, `type`, UTC).
+A missing file is an empty database, created on the first change. Every change is
+saved at once and only the changed attributes are rewritten, so comments stay.
+At startup the server removes entries of clients and groups no longer in the config
+and unknown entries that are configured now. `--check-config` on the server also
+checks this file and prints a summary; errors read `config: <file>:<line>: <message>`.
+
 ## Stats line
 
 `JitterBuffer::Stats`, printed by `operator<<` once per `statsInterval`:
