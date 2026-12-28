@@ -1,12 +1,14 @@
 // The whole server on loopback: TCP REGISTER, RTP in, each client's mix out, MUTE and BYE stop it.
 
 #include "check.hpp"
+#include "config/ConfigWatcher.hpp"
 #include "control/ControlServer.hpp"
 #include "control/ServerProtocol.hpp"
 #include "control/SessionRegistry.hpp"
 #include "mix/MixEngine.hpp"
 #include "server/ServerControlHandler.hpp"
 #include "server/ServerCore.hpp"
+#include "server/ServerReloader.hpp"
 
 #include <asio.hpp>
 
@@ -14,6 +16,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -67,11 +71,26 @@ std::vector<std::uint8_t> buildPacket(std::uint32_t ssrc, std::uint16_t sequence
     return packet;
 }
 
+// A config file in a fresh temp directory, removed with the object.
+struct TempConfigFile {
+    std::filesystem::path directory = std::filesystem::temp_directory_path() / ("interkom_e2e_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string path = (directory / "server.hcl").string();
+
+    TempConfigFile() {
+        std::filesystem::create_directories(directory);
+        write(kServerText);
+    }
+    ~TempConfigFile() { std::filesystem::remove_all(directory); }
+    void write(const std::string& text) const { std::ofstream(path, std::ios::trunc) << text; }
+};
+
 // The whole server as interkom-server runs it, on ephemeral loopback ports.
 struct Server {
+    TempConfigFile configFile;
+    ConfigWatcher configWatcher{configFile.path, 100ms};
     ServerSettings settings = loadSettings();
     StateDb stateDb = loadState();
-    RtpDemuxReceiver receiver{2};
+    RtpDemuxReceiver receiver{4};
     std::unique_ptr<MixEngine> engine;
     std::atomic<bool> isMixStopping{false};
     std::thread mixThread;
@@ -81,6 +100,7 @@ struct Server {
     std::unique_ptr<ServerCore> core;
     std::unique_ptr<control::ServerProtocol> protocol;
     std::unique_ptr<ServerCommands> commands;
+    std::unique_ptr<ServerReloader> reloader;
     std::unique_ptr<ServerControlHandler> handler;
     std::thread controlThread;
 
@@ -100,7 +120,13 @@ struct Server {
                                                              [] { return std::chrono::steady_clock::now(); });
         commands = std::make_unique<ServerCommands>(controlServer, registry, settings, stateDb, *core,
                                                     [] { return std::chrono::steady_clock::now(); });
-        handler = std::make_unique<ServerControlHandler>(*protocol, *core, *commands, [this] { engine->releaseRetired(); });
+        reloader = std::make_unique<ServerReloader>(
+            settings, stateDb, *core, *commands, registry, controlServer,
+            ServerReloaderOptions{.loadSettings = [this] { return ServerConfigFile::loadFile(configFile.path); },
+                                  .hasConfigChanged = [this] { return configWatcher.hasChanged(); },
+                                  .writeLog = [](const std::string&) {}});
+        handler = std::make_unique<ServerControlHandler>(*protocol, *core, *commands, [this] { engine->releaseRetired(); },
+                                                         reloader.get());
         controlServer.start(*handler);
         controlThread = std::thread([this] { controlIo.run(); });
     }
@@ -343,6 +369,45 @@ void testOtherIpIsRejected() {
     CHECK(annaEndpoint.has_value() && RtpDemuxReceiver::getPort(*annaEndpoint) == anna.rtpSocket.local_endpoint().port());
 }
 
+// Reads lines from the control socket until one contains the text, or the time is up.
+std::string readLineWith(Client& client, const std::string& part, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const std::size_t lineEnd = client.receivedBytes.find('\n');
+        if (lineEnd == std::string::npos) {
+            std::array<char, 4096> chunk{};
+            asio::error_code readError;
+            client.controlSocket.non_blocking(true);
+            const std::size_t length = client.controlSocket.read_some(asio::buffer(chunk), readError);
+            client.controlSocket.non_blocking(false);
+            client.receivedBytes.append(chunk.data(), length);
+            if (readError && readError != asio::error::would_block) break;
+            std::this_thread::sleep_for(10ms);
+            continue;
+        }
+        std::string line = client.receivedBytes.substr(0, lineEnd);
+        client.receivedBytes.erase(0, lineEnd + 1);
+        if (line.find(part) != std::string::npos) return line;
+    }
+    return {};
+}
+
+void testConfigFileEditSendsConfChg() {
+    Server server;
+    Client anna{kAnna, 1001, 1000, server};
+    CHECK(anna.registerSession().rfind("RAPTOR:1:1|0~REGISTER-1-1-", 0) == 0);
+
+    std::string editedText = kServerText;
+    editedText.replace(editedText.find("\"Stage\""), 7, "\"Stage 2\"");
+    server.configFile.write(editedText);
+    const std::string confChgLine = readLineWith(anna, "|CONF-CHG-3-1-", 3000ms);
+    CHECK(confChgLine.find("~groups.stage.name:Stage 2~") != std::string::npos);
+
+    server.configFile.write(editedText + "grp \"x\" {}\n"); // invalid: nothing is sent
+    CHECK(readLineWith(anna, "|CONF-CHG-3-1-", 1000ms).empty());
+    CHECK(anna.sendRequest("RAPTOR:1:6|RELOAD-3-2-0\n").rfind("RAPTOR:1:6|460~RELOAD-3-2-1~error:", 0) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -350,6 +415,7 @@ int main() {
     testMuteOverTcpSilencesClient();
     testLearnedPortFollowsClient();
     testOtherIpIsRejected();
+    testConfigFileEditSendsConfChg();
     std::cout << "server_e2e: all tests passed\n";
     return 0;
 }
