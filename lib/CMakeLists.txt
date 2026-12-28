@@ -9,6 +9,7 @@ add_library(interkom_core STATIC
     src/Mixer.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
+    src/dsp/Biquad.cpp
     src/ThreadPriority.cpp
     src/rtp/RTPStream.cpp
     src/rtp/RTPSender.cpp
