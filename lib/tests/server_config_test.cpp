@@ -305,10 +305,173 @@ void exampleFileLoadsAndValidates() {
     CHECK(hasText(describeServerSettings(*result.settings), "ethernet"));
 }
 
+
+const std::string kDspText = R"(dsp {
+  input {
+    highpass {
+      enabled     = true
+      frequencyHz = 100
+    }
+    lowpass {
+      enabled     = false
+      frequencyHz = 4000
+    }
+    eq {
+      band "1" {
+        type        = "peaking"
+        frequencyHz = 1000
+        gainDb      = 3.5
+        q           = 1.4
+      }
+      band "3" {
+        type        = "highShelf"
+        frequencyHz = 3000
+        gainDb      = -2
+        q           = 0.7
+        enabled     = false
+      }
+    }
+    compressor {
+      enabled     = true
+      thresholdDb = -24
+      ratio       = 4
+      attackMs    = 3
+      releaseMs   = 120
+      makeupDb    = 2
+      kneeDb      = 6
+    }
+    limiter {
+      enabled   = true
+      ceilingDb = -2
+      releaseMs = 40
+    }
+  }
+  output {
+    limiter {
+      enabled   = true
+      ceilingDb = -0.5
+      releaseMs = 30
+    }
+  }
+}
+client "11111111-1111-4111-8111-111111111111" {
+  dsp {
+    input {
+      compressor {
+        thresholdDb = -30
+      }
+      eq {
+        band "2" {
+          frequencyHz = 250
+          gainDb      = -4
+        }
+      }
+    }
+  }
+}
+client "22222222-2222-4222-8222-222222222222" {}
+)";
+
+void dspIsParsed() {
+    const ServerSettings settings = loadOk(kDspText);
+    const InputDspConfig& input = settings.dsp.input;
+    CHECK(input.highpass.enabled && input.highpass.frequencyHz == 100);
+    CHECK(!input.lowpass.enabled && input.lowpass.frequencyHz == 4000);
+    CHECK(input.eq.bands[0].enabled && input.eq.bands[0].type == BiquadType::peaking);
+    CHECK(input.eq.bands[0].frequencyHz == 1000 && input.eq.bands[0].gainDb == 3.5 && input.eq.bands[0].q == 1.4);
+    CHECK(!input.eq.bands[1].enabled && !input.eq.bands[2].enabled && !input.eq.bands[3].enabled);
+    CHECK(input.eq.bands[2].type == BiquadType::highShelf && input.eq.bands[2].gainDb == -2);
+    CHECK(input.compressor.enabled && input.compressor.thresholdDb == -24 && input.compressor.ratio == 4);
+    CHECK(input.compressor.attackMs == 3 && input.compressor.releaseMs == 120);
+    CHECK(input.compressor.makeupDb == 2 && input.compressor.kneeDb == 6);
+    CHECK(input.limiter.enabled && input.limiter.ceilingDb == -2 && input.limiter.releaseMs == 40);
+    const LimiterConfig& output = settings.dsp.output.limiter;
+    CHECK(output.enabled && output.ceilingDb == -0.5 && output.releaseMs == 30);
+    CHECK(!validate(settings).has_value());
+}
+
+void dspDefaultsWhenMissing() {
+    const ServerSettings settings = loadOk("");
+    const InputDspConfig& input = settings.dsp.input;
+    CHECK(!input.highpass.enabled && !input.lowpass.enabled && !input.compressor.enabled && !input.limiter.enabled);
+    for (const BiquadConfig& band : input.eq.bands) {
+        CHECK(!band.enabled);
+    }
+    CHECK(settings.dsp.output.limiter.enabled && settings.dsp.output.limiter.ceilingDb == -1);
+    const ServerSettings partial = loadOk("dsp {\n  input {\n    compressor {\n      enabled = true\n    }\n  }\n}\n");
+    CHECK(partial.dsp.input.compressor.enabled && partial.dsp.input.compressor.ratio == CompressorConfig{}.ratio);
+    CHECK(partial.dsp.output.limiter.enabled);
+}
+
+void clientDspOverridesSingleFields() {
+    const ServerSettings settings = loadOk(kDspText);
+    const InputDspConfig anna = resolveClientDsp(settings, kUuidAnna);
+    CHECK(anna.compressor.enabled && anna.compressor.thresholdDb == -30 && anna.compressor.ratio == 4);
+    CHECK(anna.highpass.enabled && anna.highpass.frequencyHz == 100);
+    CHECK(anna.eq.bands[1].enabled && anna.eq.bands[1].frequencyHz == 250 && anna.eq.bands[1].gainDb == -4);
+    CHECK(anna.eq.bands[0].gainDb == 3.5);
+    const InputDspConfig ben = resolveClientDsp(settings, kUuidBen);
+    CHECK(ben.compressor.thresholdDb == -24 && !ben.eq.bands[1].enabled);
+    const InputDspConfig unknown = resolveClientDsp(settings, "99999999-9999-4999-8999-999999999999");
+    CHECK(unknown.compressor.thresholdDb == -24);
+    CHECK(resolveClientDsp(settings, "11111111-1111-4111-8111-111111111111").compressor.thresholdDb == -30);
+}
+
+void dspShapeErrorsHaveLines() {
+    CHECK(loadError("dsp {\n  input {\n    highpass {\n      frequency = 80\n    }\n  }\n}\n") ==
+          "server.hcl:4: unknown attribute 'frequency' in dsp input highpass");
+    CHECK(loadError("dsp {\n  input {\n    highpass {\n      enabled = 1\n    }\n  }\n}\n") ==
+          "server.hcl:4: attribute 'enabled' must be true or false");
+    CHECK(loadError("dsp {\n  input {\n    limiter {\n      ceilingDb = \"x\"\n    }\n  }\n}\n") ==
+          "server.hcl:4: attribute 'ceilingDb' must be a number");
+    CHECK(hasText(loadError("dsp {\n  input {\n    eq {\n      band \"1\" {\n        type = \"notch\"\n      }\n    }\n  }\n}\n"),
+                  "server.hcl:5: attribute 'type' must be one of"));
+    CHECK(loadError("dsp {\n  input {\n    eq {\n      band \"5\" {}\n    }\n  }\n}\n") ==
+          "server.hcl:4: band label must be 1..4");
+    CHECK(loadError("dsp {\n  input {\n    eq {\n      band \"1\" {}\n      band \"1\" {}\n    }\n  }\n}\n") ==
+          "server.hcl:5: duplicate band \"1\"");
+    CHECK(loadError("dsp {\n  input {\n    reverb {}\n  }\n}\n") == "server.hcl:3: unknown block 'reverb' in dsp input");
+    CHECK(loadError("dsp {\n  output {\n    compressor {}\n  }\n}\n") ==
+          "server.hcl:3: unknown block 'compressor' in dsp output");
+    CHECK(loadError("dsp {}\ndsp {}\n") == "server.hcl:2: duplicate block 'dsp'");
+    CHECK(loadError("client \"" + std::string(kUuidAnna) + "\" {\n  dsp {\n    output {}\n  }\n}\n") ==
+          "server.hcl:3: unknown block 'output' in client \"" + std::string(kUuidAnna) + "\" dsp");
+}
+
+void dspValidationErrorsHaveLines() {
+    CHECK(validateText("dsp {\n  input {\n    highpass {\n      enabled = true\n      frequencyHz = 6000\n    }\n  }\n}\n") ==
+          "server.hcl:5: dsp input highpass.frequencyHz must be >= 10 and below 6000 Hz (sampleRate / 2)");
+    CHECK(validateText("dsp {\n  input {\n    highpass {\n      frequencyHz = 6000\n    }\n  }\n}\n").empty());
+    CHECK(validateText("dsp {\n  input {\n    compressor {\n      enabled = true\n      ratio = 0.5\n    }\n  }\n}\n") ==
+          "server.hcl:5: dsp input compressor.ratio must be 1..20");
+    CHECK(validateText("dsp {\n  input {\n    eq {\n      band \"2\" {\n        q = 0\n      }\n    }\n  }\n}\n") ==
+          "server.hcl:5: dsp input eq.band.2.q must be > 0 and <= 20");
+    CHECK(validateText("dsp {\n  output {\n    limiter {\n      ceilingDb = 3\n    }\n  }\n}\n") ==
+          "server.hcl:4: dsp output limiter.ceilingDb must be -40..0");
+    const std::string clientText = "dsp {\n  input {\n    limiter {\n      enabled = true\n    }\n  }\n}\nclient \"" +
+                                   std::string(kUuidAnna) +
+                                   "\" {\n  dsp {\n    input {\n      limiter {\n        releaseMs = 0\n      }\n    }\n  }\n}\n";
+    CHECK(validateText(clientText) == "server.hcl:12: client \"" + std::string(kUuidAnna) +
+                                          "\" dsp input limiter.releaseMs must be 1..5000");
+}
+
+void describeShowsEffectiveDsp() {
+    const std::string description = describeServerSettings(loadOk(kDspText));
+    CHECK(hasText(description, "dsp input hp 100 Hz, eq 1 band, comp -24 dB 4:1, lim -2 dB; output lim -0.5 dB"));
+    CHECK(hasText(description, "    dsp input hp 100 Hz, eq 2 bands, comp -30 dB 4:1, lim -2 dB"));
+    CHECK(hasText(describeServerSettings(loadOk("")), "dsp input off; output lim -1 dB"));
+}
+
 } // namespace
 
 int main() {
     fullFileIsParsed();
+    dspIsParsed();
+    dspDefaultsWhenMissing();
+    clientDspOverridesSingleFields();
+    dspShapeErrorsHaveLines();
+    dspValidationErrorsHaveLines();
+    describeShowsEffectiveDsp();
     missingBlocksKeepDefaults();
     syntaxErrorKeepsLine();
     unknownNamesAreRejected();

@@ -2,6 +2,7 @@
 
 #include "Config.hpp"
 #include "config/ConfigCommon.hpp"
+#include "config/DspConfigReader.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -94,6 +95,21 @@ std::optional<std::string> readJitterBlock(const std::string& sourceName, const 
     return reader.finish({});
 }
 
+std::optional<std::string> readDspSettingsBlock(const std::string& sourceName, const Block& block,
+                                                ServerSettings& settings) {
+    DspBlockFields fields;
+    if (auto error = readDspBlock(sourceName, block, "dsp", true, fields)) return error;
+    for (const ConfigOverride& field : fields.input) {
+        assignInputDspField(settings.dsp.input, field.name, field.value);
+        settings.lines["dsp.input." + field.name] = field.line;
+    }
+    for (const ConfigOverride& field : fields.output) {
+        assignOutputDspField(settings.dsp.output, field.name, field.value);
+        settings.lines["dsp.output." + field.name] = field.line;
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> readClientBlock(const std::string& sourceName, const Block& block,
                                            ServerSettings& settings) {
     if (auto error = checkLabelCount(sourceName, block, 1)) return error;
@@ -112,6 +128,8 @@ std::optional<std::string> readClientBlock(const std::string& sourceName, const 
     }
     const Block* jitterBlock = nullptr;
     if (auto error = findSingleBlock(sourceName, block.body, "jitter", context, jitterBlock)) return error;
+    const Block* dspBlock = nullptr;
+    if (auto error = findSingleBlock(sourceName, block.body, "dsp", context, dspBlock)) return error;
     const std::string prefix = "client." + client.id;
     recordLines(settings.lines, prefix, block);
     if (jitterBlock != nullptr) {
@@ -124,7 +142,13 @@ std::optional<std::string> readClientBlock(const std::string& sourceName, const 
         if (auto error = jitterReader.finish({})) return error;
         settings.lines[prefix + ".jitter"] = jitterBlock->line;
     }
-    if (auto error = reader.finish({"jitter"})) return error;
+    if (dspBlock != nullptr) {
+        DspBlockFields dspFields;
+        if (auto error = readDspBlock(sourceName, *dspBlock, context + " dsp", false, dspFields)) return error;
+        client.dspInputOverrides = std::move(dspFields.input);
+        settings.lines[prefix + ".dsp"] = dspBlock->line;
+    }
+    if (auto error = reader.finish({"jitter", "dsp"})) return error;
     settings.clients.push_back(std::move(client));
     return std::nullopt;
 }
@@ -155,14 +179,16 @@ std::optional<std::string> readSettings(const hcl::HclDocument& document, Server
     const Body& root = document.getRoot();
     const std::string& sourceName = settings.sourceName;
     ConfigReader rootReader(sourceName, root, "");
-    if (auto error = rootReader.finish({"server", "audio", "jitter", "client", "group"})) return error;
+    if (auto error = rootReader.finish({"server", "audio", "dsp", "jitter", "client", "group"})) return error;
 
-    for (const char* singleType : {"server", "audio"}) {
+    for (const std::string_view singleType : {"server", "audio", "dsp"}) {
         const Block* single = nullptr;
-        if (auto error = findSingleBlock(sourceName, root, singleType, "", single)) return error;
+        if (auto error = findSingleBlock(sourceName, root, std::string(singleType), "", single)) return error;
         if (single == nullptr) continue;
-        auto error = std::string_view(singleType) == "server" ? readServerBlock(sourceName, *single, settings)
-                                                              : readAudioBlock(sourceName, *single, settings);
+        std::optional<std::string> error;
+        if (singleType == "server") error = readServerBlock(sourceName, *single, settings);
+        if (singleType == "audio") error = readAudioBlock(sourceName, *single, settings);
+        if (singleType == "dsp") error = readDspSettingsBlock(sourceName, *single, settings);
         if (error) return error;
     }
     for (const Block* block : root.getBlocks()) {
@@ -185,6 +211,17 @@ JitterConfig getEffectiveJitter(const ServerSettings& settings, const ClientEntr
         assignJitterField(effectiveJitter, override.name, override.value);
     }
     return effectiveJitter;
+}
+
+// The line of a client's override of the field, else of the global field.
+int findDspFieldLine(const ServerSettings& settings, const ClientEntry& client, const std::string& field) {
+    int line = 0;
+    for (const ConfigOverride& override : client.dspInputOverrides) {
+        if (override.name == field) line = override.line;
+    }
+    const auto globalLine = settings.lines.find("dsp.input." + field);
+    if (line == 0 && globalLine != settings.lines.end()) line = globalLine->second;
+    return line;
 }
 
 } // namespace
@@ -259,6 +296,13 @@ std::optional<std::string> validate(const ServerSettings& settings) {
     if (auto error = validate(settings.audio)) return fail("audio", *error);
     if (auto error = validate(commonServerConfig)) return fail("server", *error);
 
+    if (auto issue = findDspIssue(settings.dsp.input, settings.audio.sampleRate)) {
+        return fail("dsp.input." + issue->field, "dsp input " + issue->field + " " + issue->message);
+    }
+    if (auto issue = findDspIssue(settings.dsp.output)) {
+        return fail("dsp.output." + issue->field, "dsp output " + issue->field + " " + issue->message);
+    }
+
     for (const auto& [link, profile] : settings.jitterProfiles) {
         if (!isLinkName(link)) {
             return fail("jitter." + link, "link of " + formatLabeled("jitter", link) + " must be ethernet or wifi");
@@ -283,6 +327,13 @@ std::optional<std::string> validate(const ServerSettings& settings) {
                 return fail(prefix + ".jitter", formatLabeled("client", client.id) + " with " +
                                                     formatLabeled("jitter", link) + ": " + *error);
             }
+        }
+    }
+    for (const ClientEntry& client : settings.clients) {
+        if (auto issue = findDspIssue(resolveClientDsp(settings, client.id), settings.audio.sampleRate)) {
+            return formatSettingsError(settings.sourceName, findDspFieldLine(settings, client, issue->field),
+                                       formatLabeled("client", client.id) + " dsp input " + issue->field + " " +
+                                           issue->message);
         }
     }
     for (const GroupEntry& group : settings.groups) {
@@ -325,12 +376,23 @@ EffectiveClientConfig resolveClientConfig(const ServerSettings& settings, const 
     return effectiveConfig;
 }
 
+InputDspConfig resolveClientDsp(const ServerSettings& settings, const std::string& clientId) {
+    InputDspConfig effectiveDsp = settings.dsp.input;
+    if (const ClientEntry* client = settings.findClient(toLowerAscii(clientId))) {
+        for (const ConfigOverride& override : client->dspInputOverrides) {
+            assignInputDspField(effectiveDsp, override.name, override.value);
+        }
+    }
+    return effectiveDsp;
+}
+
 std::string describeServerSettings(const ServerSettings& settings) {
     std::ostringstream text;
     const ServerBlock& server = settings.server;
     text << "domain " << server.domainId << ", control " << server.bindAddress << ":" << server.controlPort
          << ", rtp " << server.rtpPort << ", db " << settings.getDbPath() << "\n"
          << "audio " << settings.audio.sampleRate << " Hz, " << settings.audio.framesPerChunk << " frames per chunk\n"
+         << "dsp input " << describeDsp(settings.dsp.input) << "; output " << describeDsp(settings.dsp.output) << "\n"
          << "clients " << settings.clients.size() << ", groups " << settings.groups.size() << "\n";
     for (const ClientEntry& client : settings.clients) {
         const std::string link = client.link.value_or("ethernet");
@@ -342,6 +404,7 @@ std::string describeServerSettings(const ServerSettings& settings) {
             separator = ',';
         }
         text << ", startLevel " << jitter.startLevel << ", storeChunks " << jitter.storeChunks << "\n";
+        text << "    dsp input " << describeDsp(resolveClientDsp(settings, client.id)) << "\n";
     }
     for (const GroupEntry& group : settings.groups) {
         text << "  group " << group.id << " \"" << group.name << "\": " << group.members.size() << " members\n";

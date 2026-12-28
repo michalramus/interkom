@@ -1,6 +1,7 @@
 add_library(interkom_core STATIC
     src/Config.cpp
     src/config/ConfigReader.cpp
+    src/config/DspConfigReader.cpp
     src/config/ServerConfigFile.cpp
     src/config/ClientConfigFile.cpp
     src/state/StateDb.cpp
@@ -9,6 +10,7 @@ add_library(interkom_core STATIC
     src/Mixer.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
+    src/dsp/DspConfig.cpp
     src/dsp/Biquad.cpp
     src/dsp/Eq.cpp
     src/dsp/Compressor.cpp

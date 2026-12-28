@@ -2,6 +2,7 @@
 
 #include "audio/AudioConfig.hpp"
 #include "config/ConfigReader.hpp"
+#include "dsp/DspConfig.hpp"
 #include "jitter/JitterBuffer.hpp"
 
 #include <cstdint>
@@ -29,6 +30,7 @@ struct ClientEntry {
     std::string name;
     std::optional<std::string> link;               // forces the jitter profile
     std::vector<ConfigOverride> jitterOverrides;   // per-field changes on top of the profile
+    std::vector<ConfigOverride> dspInputOverrides; // per-field changes on top of dsp.input, named by path
 };
 
 // A `group "<gid>"` block.
@@ -45,6 +47,7 @@ struct ServerSettings {
     ServerBlock server;
     AudioConfig audio;
     std::map<std::string, JitterConfig> jitterProfiles; // by link; a missing profile means JitterConfig defaults
+    DspConfig dsp;
     std::vector<ClientEntry> clients;
     std::vector<GroupEntry> groups;
     std::map<std::string, int> lines; // source line by key, for validation errors
@@ -98,6 +101,9 @@ struct EffectiveClientConfig {
 // The link a client is forced to, else the one it reported, else "ethernet", picks the jitter profile.
 EffectiveClientConfig resolveClientConfig(const ServerSettings& settings, const std::string& clientId,
                                           const std::string& reportedLink);
+
+// The global input DSP with the client's per-field overrides; the global one for unknown clients.
+InputDspConfig resolveClientDsp(const ServerSettings& settings, const std::string& clientId);
 
 // A short multi-line summary: counts and each known client's effective jitter profile.
 std::string describeServerSettings(const ServerSettings& settings);

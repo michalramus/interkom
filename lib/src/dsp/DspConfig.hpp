@@ -3,6 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
 
 // Filter shapes from the RBJ audio EQ cookbook.
 enum class BiquadType { highpass, lowpass, peaking, lowShelf, highShelf };
@@ -65,3 +68,21 @@ struct DspConfig {
     InputDspConfig input;
     OutputDspConfig output;
 };
+
+// The name of a filter shape as written in the config, and back; false if unknown.
+const char* getBiquadTypeName(BiquadType type);
+bool parseBiquadType(std::string_view name, BiquadType& type);
+
+// A bad DSP value: field path as in the config (e.g. `eq.band.2.q`) and what is wrong.
+struct DspIssue {
+    std::string field;
+    std::string message;
+};
+
+// The first bad value of an enabled stage, or nothing.
+std::optional<DspIssue> findDspIssue(const InputDspConfig& config, std::uint32_t sampleRate);
+std::optional<DspIssue> findDspIssue(const OutputDspConfig& config);
+
+// Enabled stages in one short line, e.g. `hp 80 Hz, comp -20 dB 3:1, lim -1 dB`, or `off`.
+std::string describeDsp(const InputDspConfig& config);
+std::string describeDsp(const OutputDspConfig& config);
