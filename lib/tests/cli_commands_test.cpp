@@ -66,6 +66,9 @@ void parsesAlarmAndLevels() {
 
 void parsesMiscCommands() {
     CHECK(parseOk("status").type == CliCommandType::Status);
+    CHECK(parseOk("help").type == CliCommandType::Help);
+    parseBad("help me");
+    CHECK(getCliHelpText().find("help") != std::string::npos);
     CHECK(parseOk("quit").type == CliCommandType::Quit);
     CHECK(parseOk("").type == CliCommandType::Empty);
     CHECK(parseOk("   ").type == CliCommandType::Empty);

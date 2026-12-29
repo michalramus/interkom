@@ -18,6 +18,7 @@ enum class CliCommandType {
     Volume,
     Gain,
     Status,
+    Help,
     Quit,
 };
 

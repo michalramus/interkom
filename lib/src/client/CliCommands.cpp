@@ -88,6 +88,7 @@ CliParseResult parseCliCommand(std::string_view line) {
     if (name == "volume") return parseLevel(CliCommandType::Volume, words);
     if (name == "gain") return parseLevel(CliCommandType::Gain, words);
     if (name == "status") return parseBare(CliCommandType::Status, words);
+    if (name == "help") return parseBare(CliCommandType::Help, words);
     if (name == "quit") return parseBare(CliCommandType::Quit, words);
     return makeError("unknown command: " + std::string{name});
 }
@@ -102,5 +103,6 @@ std::string getCliHelpText() {
            "  volume <0..200>                     speaker level in percent\n"
            "  gain <0..200>                       mic level in percent\n"
            "  status                              connection, groups, talk state, jitter\n"
+           "  help                                this list\n"
            "  quit                                leave\n";
 }

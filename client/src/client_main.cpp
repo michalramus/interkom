@@ -180,6 +180,7 @@ public:
         case CliCommandType::Volume: setLocalLevel(true, command.number); break;
         case CliCommandType::Gain: setLocalLevel(false, command.number); break;
         case CliCommandType::Status: printStatus(); break;
+        case CliCommandType::Help: printLine(getCliHelpText()); break;
         case CliCommandType::Quit: return false;
         }
         return true;
@@ -311,7 +312,7 @@ int main(int argc, char** argv) {
                   << "       " << argv[0] << " --check-config <file>\n"
                   << "  --config <file>        run with this client.hcl (the client id is written into it if missing)\n"
                   << "  --check-config <file>  validate client.hcl and print a summary\n"
-                  << "Commands are read from stdin; type something unknown for help.\n";
+                  << "Commands are read from stdin; type help for the list.\n";
         return EXIT_FAILURE;
     }
     std::optional<ClientConfigFile> configFile;
