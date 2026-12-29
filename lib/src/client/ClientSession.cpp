@@ -212,7 +212,7 @@ void ClientSession::readNext() {
 }
 
 void ClientSession::queueWrite(std::string bytes) {
-    writeQueue_.push_back(std::move(bytes));
+    writeQueue_.push_back(std::make_shared<std::string>(std::move(bytes)));
     if (!isWriting_) writeNext();
 }
 
@@ -224,8 +224,10 @@ void ClientSession::writeNext() {
     }
     isWriting_ = true;
     const std::uint64_t generation = connectionGeneration_;
-    asio::async_write(socket_, asio::buffer(writeQueue_.front()),
-                      [this, generation](const asio::error_code& error, std::size_t) {
+    // The handler owns the bytes, so closing the socket cannot free them under a running write.
+    std::shared_ptr<const std::string> writingBytes = writeQueue_.front();
+    asio::async_write(socket_, asio::buffer(*writingBytes),
+                      [this, generation, writingBytes](const asio::error_code& error, std::size_t) {
                           if (generation != connectionGeneration_) return;
                           if (error) {
                               breakConnection(error.message(), config_.reconnectDelay);

@@ -186,7 +186,7 @@ private:
     std::chrono::steady_clock::time_point connectDeadline_;
     std::array<char, 4096> readBuffer_{};
     protocol::LineSplitter lineSplitter_;
-    std::deque<std::string> writeQueue_;
+    std::deque<std::shared_ptr<const std::string>> writeQueue_;
     bool isWriting_ = false;
     bool isClosingAfterWrites_ = false;
 
