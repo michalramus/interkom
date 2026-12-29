@@ -31,7 +31,8 @@ struct ControlServer::Connection {
         std::unique_ptr<asio::steady_timer> timeoutTimer;
     };
 
-    Connection(ConnectionId id, asio::ip::tcp::socket openSocket) : connectionId(id), socket(std::move(openSocket)) {}
+    Connection(ConnectionId id, asio::ip::tcp::socket openSocket, std::size_t maxMessageBytes)
+        : connectionId(id), socket(std::move(openSocket)), frameParser(maxMessageBytes) {}
 
     ConnectionId connectionId;
     asio::ip::tcp::socket socket;
@@ -57,11 +58,22 @@ ControlServer::ControlServer(asio::io_context& ioContext, ControlServerConfig co
 
 ControlServer::~ControlServer() {
     handler_ = nullptr;
+    messageSink_ = nullptr;
     stop();
 }
 
 void ControlServer::start(ControlHandler& handler) {
     handler_ = &handler;
+    listen();
+}
+
+void ControlServer::startWebSocketOnly(WebSocketMessageSink& sink, std::size_t maxMessageBytes) {
+    messageSink_ = &sink;
+    maxMessageBytes_ = maxMessageBytes;
+    listen();
+}
+
+void ControlServer::listen() {
     isStopped_ = false;
     asio::ip::tcp::endpoint endpoint(asio::ip::make_address(config_.bindAddress), config_.controlPort);
     acceptor_.open(endpoint.protocol());
@@ -110,7 +122,7 @@ void ControlServer::acceptNext() {
             acceptNext();
             return;
         }
-        auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket));
+        auto connection = std::make_shared<Connection>(nextConnectionId_++, std::move(socket), maxMessageBytes_);
         asio::error_code addressError;
         asio::ip::tcp::endpoint remoteEndpoint = connection->socket.remote_endpoint(addressError);
         if (!addressError) connection->peerAddress = remoteEndpoint.address().to_string();
@@ -178,7 +190,8 @@ void ControlServer::handleBytes(const std::shared_ptr<Connection>& connection, s
 void ControlServer::sniffPrefix(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
     connection->sniffedBytes.append(bytes);
     const std::string& sniffedBytes = connection->sniffedBytes;
-    if (sniffedBytes.size() >= kRawPrefix.size() && sniffedBytes.compare(0, kRawPrefix.size(), kRawPrefix) == 0) {
+    bool isRawAccepted = messageSink_ == nullptr;
+    if (isRawAccepted && sniffedBytes.size() >= kRawPrefix.size() && sniffedBytes.compare(0, kRawPrefix.size(), kRawPrefix) == 0) {
         connection->mode = Connection::Mode::Raw;
         std::string bufferedBytes = std::move(connection->sniffedBytes);
         feedRaw(connection, bufferedBytes);
@@ -190,7 +203,8 @@ void ControlServer::sniffPrefix(const std::shared_ptr<Connection>& connection, s
         feedHttp(connection, bufferedBytes);
         return;
     }
-    if (!isPrefixStart(sniffedBytes, kRawPrefix) && !isPrefixStart(sniffedBytes, kHttpPrefix)) dropConnection(connection);
+    bool isRawPossible = isRawAccepted && isPrefixStart(sniffedBytes, kRawPrefix);
+    if (!isRawPossible && !isPrefixStart(sniffedBytes, kHttpPrefix)) dropConnection(connection);
 }
 
 void ControlServer::feedHttp(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
@@ -230,6 +244,10 @@ void ControlServer::feedWebSocket(const std::shared_ptr<Connection>& connection,
         if (connection->isDropped || connection->isClosing) return;
         switch (message.opcode) {
         case websocket::opcode::kText: {
+            if (messageSink_ != nullptr) {
+                messageSink_->onWebSocketMessage(connection->connectionId, std::move(message.payload));
+                break;
+            }
             std::string_view lineEnding = "\r\n";
             if (message.payload.size() >= 2 && message.payload.compare(message.payload.size() - 2, 2, lineEnding) == 0) message.payload.resize(message.payload.size() - 2);
             else if (!message.payload.empty() && message.payload.back() == '\n') message.payload.pop_back();
@@ -339,6 +357,13 @@ void ControlServer::closeConnection(ConnectionId connectionId) {
     closeAfterWrites(connection);
 }
 
+void ControlServer::sendWebSocketText(ConnectionId connectionId, std::string_view text) {
+    auto connectionIt = connections_.find(connectionId);
+    if (connectionIt == connections_.end() || connectionIt->second->mode != Connection::Mode::WebSocket) return;
+    if (connectionIt->second->isClosing) return;
+    queueWrite(connectionIt->second, websocket::buildFrame(websocket::opcode::kText, text));
+}
+
 std::string ControlServer::getPeerAddress(ConnectionId connectionId) const {
     auto connectionIt = connections_.find(connectionId);
     return connectionIt == connections_.end() ? std::string() : connectionIt->second->peerAddress;
@@ -406,6 +431,7 @@ void ControlServer::dropConnection(std::shared_ptr<Connection> connection) {
         pendingRequest.onResponse(std::nullopt);
     }
     if (handler_ != nullptr) handler_->onDisconnected(connection->connectionId);
+    if (messageSink_ != nullptr && connection->mode == Connection::Mode::WebSocket) messageSink_->onWebSocketClosed(connection->connectionId);
 }
 
 } // namespace control
