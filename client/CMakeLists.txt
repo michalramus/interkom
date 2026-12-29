@@ -24,3 +24,31 @@ add_executable(interkom-client-cli src/client_main.cpp src/audio/SystemAudioDevi
 target_include_directories(interkom-client-cli PRIVATE src)
 target_link_libraries(interkom-client-cli PRIVATE interkom_core ${INTERKOM_AUDIO_LIBS})
 target_compile_options(interkom-client-cli PRIVATE ${INTERKOM_WARNINGS})
+
+# Qt6 tray client, next to the CLI; skipped without Qt6.
+find_package(Qt6 QUIET COMPONENTS Widgets)
+option(INTERKOM_BUILD_TRAY "Build the Qt6 tray client" ${Qt6_FOUND})
+if(INTERKOM_BUILD_TRAY AND NOT Qt6_FOUND)
+    message(STATUS "interkom: Qt6 Widgets not found, skipping tray client")
+elseif(INTERKOM_BUILD_TRAY)
+    add_executable(interkom-client-tray
+        tray/tray_main.cpp
+        tray/TrayController.cpp
+        tray/TrayIcons.cpp
+        tray/LevelDialog.cpp
+        src/audio/SystemAudioDevice.cpp
+        ${INTERKOM_AUDIO_SOURCES}
+    )
+    set_target_properties(interkom-client-tray PROPERTIES
+        AUTOMOC ON
+        WIN32_EXECUTABLE ON
+        MACOSX_BUNDLE ON
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/tray/Info.plist.in
+        MACOSX_BUNDLE_BUNDLE_NAME interkom
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.interkom.client-tray
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    )
+    target_include_directories(interkom-client-tray PRIVATE src tray)
+    target_link_libraries(interkom-client-tray PRIVATE interkom_core Qt6::Widgets ${INTERKOM_AUDIO_LIBS})
+    target_compile_options(interkom-client-tray PRIVATE ${INTERKOM_WARNINGS})
+endif()
