@@ -6,7 +6,7 @@
 
 // Anything that hands out one chunk of mono audio per tick: a jitter buffer, a
 // mixer of other inputs. Samples are int16 values widened to int32, so sums
-// carry headroom and never clip inside the graph; RTPSender (or the speaker) brings
+// carry headroom and never clip inside the graph; RtpPacketizer (or the speaker) brings
 // them back to int16 on the way out.
 //
 // pull() returns a pointer to the chunk instead of copying it out. The memory

@@ -85,7 +85,7 @@ void audio() {
     c.framesPerChunk = 100'000'000; // wide field: representable, so a range check rejects it
     CHECK(validate(c));
     c = {};
-    c.sampleRate = kMaxSampleRate; // 192 kHz; also keeps uvgRTP's int clock rate safe
+    c.sampleRate = kMaxSampleRate; // 192 kHz
     CHECK(!validate(c));
     c.sampleRate = kMaxSampleRate + 1;
     CHECK(validate(c));
