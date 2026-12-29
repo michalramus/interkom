@@ -32,10 +32,12 @@ public:
     // Stores a sent response; the owner's oldest entry goes when it is full.
     void storeResponse(const CacheOwner& owner, std::uint32_t frameId, std::string responseText, SteadyTime now);
     // Makes this the client's current instance; a different one drops the entries of every other instance.
-    void acceptInstance(const SessionKey& session);
-    // Drops expired entries of every owner.
+    void acceptInstance(const SessionKey& session, SteadyTime now);
+    // Drops expired entries of every owner, and the instances of clients without entries for longer than the lifetime.
     void dropExpired(SteadyTime now);
     std::size_t getEntryCount() const;
+    // How many clients have a remembered current instance.
+    std::size_t getTrackedClientCount() const { return currentInstanceByClientId_.size(); }
 
 private:
     struct Entry {
@@ -44,11 +46,17 @@ private:
         SteadyTime storedTime;
     };
 
+    // The instance a client registered with and when it last had a new entry.
+    struct ClientInstance {
+        std::string instance;
+        SteadyTime lastUsedTime;
+    };
+
     void dropExpiredEntries(std::deque<Entry>& ownerEntries, SteadyTime now) const;
 
     ResponseCacheConfig config_;
     std::map<CacheOwner, std::deque<Entry>> entriesByOwner_;
-    std::map<std::string, std::string> currentInstanceByClientId_;
+    std::map<std::string, ClientInstance> currentInstanceByClientId_;
 };
 
 } // namespace control

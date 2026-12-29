@@ -1,5 +1,6 @@
 #include "control/ResponseCache.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace control {
@@ -19,12 +20,19 @@ void ResponseCache::storeResponse(const CacheOwner& owner, std::uint32_t frameId
     dropExpiredEntries(ownerEntries, now);
     while (!ownerEntries.empty() && ownerEntries.size() >= config_.maxEntriesPerOwner) ownerEntries.pop_front();
     ownerEntries.push_back(Entry{frameId, std::move(responseText), now});
+    if (const auto* ownerSession = std::get_if<SessionKey>(&owner)) {
+        auto currentIt = currentInstanceByClientId_.find(ownerSession->clientId);
+        if (currentIt != currentInstanceByClientId_.end()) currentIt->second.lastUsedTime = now;
+    }
 }
 
-void ResponseCache::acceptInstance(const SessionKey& session) {
+void ResponseCache::acceptInstance(const SessionKey& session, SteadyTime now) {
     auto currentIt = currentInstanceByClientId_.find(session.clientId);
-    if (currentIt != currentInstanceByClientId_.end() && currentIt->second == session.instance) return;
-    currentInstanceByClientId_[session.clientId] = session.instance;
+    if (currentIt != currentInstanceByClientId_.end() && currentIt->second.instance == session.instance) {
+        currentIt->second.lastUsedTime = std::max(currentIt->second.lastUsedTime, now);
+        return;
+    }
+    currentInstanceByClientId_[session.clientId] = ClientInstance{session.instance, now};
     for (auto ownerIt = entriesByOwner_.begin(); ownerIt != entriesByOwner_.end();) {
         const auto* ownerSession = std::get_if<SessionKey>(&ownerIt->first);
         bool isOtherInstance = ownerSession != nullptr && ownerSession->clientId == session.clientId && ownerSession->instance != session.instance;
@@ -36,6 +44,11 @@ void ResponseCache::dropExpired(SteadyTime now) {
     for (auto ownerIt = entriesByOwner_.begin(); ownerIt != entriesByOwner_.end();) {
         dropExpiredEntries(ownerIt->second, now);
         ownerIt = ownerIt->second.empty() ? entriesByOwner_.erase(ownerIt) : std::next(ownerIt);
+    }
+    // Entries live one lifetime, so a client unused for two has had none for a whole lifetime.
+    for (auto currentIt = currentInstanceByClientId_.begin(); currentIt != currentInstanceByClientId_.end();) {
+        bool isIdle = now - currentIt->second.lastUsedTime >= 2 * config_.entryLifetime;
+        currentIt = isIdle ? currentInstanceByClientId_.erase(currentIt) : std::next(currentIt);
     }
 }
 

@@ -63,7 +63,6 @@ void UdpControlServer::endAllPendingRequests() {
     std::vector<RequestHandle> pendingHandles;
     for (const auto& [pendingHandle, pendingRequest] : pendingRequests_) pendingHandles.push_back(pendingHandle);
     for (RequestHandle pendingHandle : pendingHandles) finishRequest(pendingHandle, std::nullopt);
-    requestHandlesByFrameId_.clear();
 }
 
 std::uint16_t UdpControlServer::getLocalPort() const {
@@ -224,7 +223,7 @@ std::uint32_t UdpControlServer::getLatestFrameId(RequestHandle requestHandle) co
 }
 
 void UdpControlServer::acceptSessionInstance(const SessionKey& session) {
-    cache_.acceptInstance(session);
+    cache_.acceptInstance(session, getNow());
 }
 
 void UdpControlServer::closePeer(const PeerRef& peer) {

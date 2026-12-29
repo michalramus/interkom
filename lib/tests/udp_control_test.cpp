@@ -70,18 +70,30 @@ void testCacheClearsOtherInstances() {
     ResponseCache cache;
     SessionKey restartedSession{kSessionAnna.clientId, "0000000000000001"};
     SessionKey otherClient{"a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01", kSessionAnna.instance};
-    cache.acceptInstance(kSessionAnna);
+    cache.acceptInstance(kSessionAnna, getTimeAt(0ms));
     cache.storeResponse(kSessionAnna, 1, "old", getTimeAt(0ms));
     cache.storeResponse(otherClient, 1, "other", getTimeAt(0ms));
     cache.storeResponse(restartedSession, 2, "new", getTimeAt(0ms));
-    cache.acceptInstance(restartedSession);
+    cache.acceptInstance(restartedSession, getTimeAt(0ms));
     CHECK(!cache.findResponse(kSessionAnna, 1, getTimeAt(0ms)));
     CHECK(cache.findResponse(restartedSession, 2, getTimeAt(0ms)) == "new");
     CHECK(cache.findResponse(otherClient, 1, getTimeAt(0ms)) == "other");
 
     // The same instance again keeps its entries.
-    cache.acceptInstance(restartedSession);
+    cache.acceptInstance(restartedSession, getTimeAt(0ms));
     CHECK(cache.findResponse(restartedSession, 2, getTimeAt(0ms)) == "new");
+}
+
+void testCacheForgetsIdleInstances() {
+    ResponseCache cache;
+    cache.acceptInstance(kSessionAnna, getTimeAt(0ms));
+    cache.storeResponse(kSessionAnna, 1, "old", getTimeAt(0ms));
+    cache.dropExpired(getTimeAt(15s));
+    CHECK(cache.getTrackedClientCount() == 1);
+
+    // No entries for longer than the lifetime: the instance is forgotten.
+    cache.dropExpired(getTimeAt(20s));
+    CHECK(cache.getTrackedClientCount() == 0);
 }
 
 const std::string kIdsAnna = "~clientId:" + kSessionAnna.clientId + "~instance:" + kSessionAnna.instance;
@@ -442,6 +454,29 @@ void testFrameIdWrapEndsSessions() {
     CHECK(getFrameId(client.receiveText()) == 1u);
 }
 
+void testRequestSentFromWrapCallbackIsMatched() {
+    ServerFixture fixture(0xFFFFFFFFu);
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto followUpResult = std::make_shared<DeliveryResult>();
+    fixture.runOnServer([&] {
+        fixture.server.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), [&](std::optional<protocol::Frame>) {
+            fixture.server.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), [followUpResult](std::optional<protocol::Frame> response) {
+                followUpResult->isCalled = true;
+                followUpResult->response = std::move(response);
+            });
+        });
+        return true;
+    });
+    CHECK(getFrameId(client.receiveText()) == 0xFFFFFFFFu);
+    std::uint32_t followUpFrameId = getFrameId(client.receiveText());
+    CHECK(followUpFrameId == 1u);
+
+    // The request sent while all requests ended still gets its response.
+    client.sendText("RAPTOR:2:1|0~SET-GAIN-4-2-0");
+    CHECK(fixture.waitUntil([&] { return followUpResult->response.has_value(); }));
+}
+
 void testLatestDelivery() {
     ServerFixture fixture;
     UdpClient client(fixture.server.getLocalPort());
@@ -743,6 +778,7 @@ int main() {
     testCacheEntryExpires();
     testCacheDropsOldestOverLimit();
     testCacheClearsOtherInstances();
+    testCacheForgetsIdleInstances();
     testUdpRequestResponse();
     testBadDatagrams();
     testDuplicateAnsweredFromCache();
@@ -753,6 +789,7 @@ int main() {
     testStateDelivery();
     testStateDeliveryForgetsOldAttempts();
     testFrameIdWrapEndsSessions();
+    testRequestSentFromWrapCallbackIsMatched();
     testLatestDelivery();
     testResponsesMatchedByFrameId();
     testMismatchedResponsesIgnored();
