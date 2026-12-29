@@ -44,7 +44,6 @@ int failStartup(const QString& message) {
 int main(int argc, char** argv) {
     QApplication application{argc, argv};
     QApplication::setApplicationName("interkom");
-    QApplication::setOrganizationName("interkom");
     QApplication::setQuitOnLastWindowClosed(false);
 
     const std::optional<QString> configPath = getConfigPath(QApplication::arguments());
