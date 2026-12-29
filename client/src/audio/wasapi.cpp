@@ -322,7 +322,7 @@ struct Mic::Impl {
 
 namespace {
 
-// Runs on the audio thread: hand every captured packet on, widenedSamples and downmixed.
+// Runs on the audio thread: hand every captured packet on, widened and downmixed.
 bool readCapturedPackets(Mic::Impl& impl, Endpoint& endpoint) {
     const std::uint32_t bytesPerFrame = getBytesPerFrame(endpoint.format);
     const auto sliceFrames = static_cast<UINT32>(impl.widenedSamples.size());
