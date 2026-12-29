@@ -345,6 +345,23 @@ void testPendingMuteWinsOverConfChg() {
     CHECK(fixture.events.getGroup("stage").isMuted);
 }
 
+void testReplacedStateAttemptResponseIsIgnored() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("MUTE").size() >= 1; }));
+    const protocol::Frame replacedRequest = fixture.server.getRequests("MUTE")[0];
+    fixture.session->setMute("stage", false);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("UNMUTE").size() >= 1; }));
+    protocol::Frame lateResponse = protocol::makeResponse(replacedRequest, 500);
+    lateResponse.args = {{"groups", "stage,foh"}, {"groups.stage.mute", "1"}, {"groups.foh.mute", "0"}};
+    fixture.server.writeFrame(*fixture.server.connections.back(), lateResponse);
+    runFor(fixture.ioContext, 40ms);
+    CHECK(fixture.events.errors.empty());
+    CHECK(fixture.events.getGroup("foh").isMuted);
+    CHECK(!fixture.events.getGroup("stage").isMuted);
+}
+
 void testServerUnmuteSkipsPendingGroup() {
     SessionFixture fixture;
     fixture.isStateSilent = true;
@@ -380,6 +397,28 @@ void testAllGroupsSlotSplitsOnGroupCommand() {
     CHECK(!fixture.server.deafByGroup["foh"]);
     CHECK(fixture.events.getGroup("stage").isDeaf);
     CHECK(!fixture.events.getGroup("foh").isDeaf);
+}
+
+void testAllGroupsSlotKeptBeforeFirstRegister() {
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    server.muteByGroup = {{"stage", false}, {"foh", false}};
+    ClientSession session(ioContext, makeSessionConfig(server), events);
+    session.setMute(std::nullopt, true);
+    session.setMute("stage", false);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return server.getRequests("UNMUTE").size() >= 1; }));
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    runFor(ioContext, 100ms);
+    const auto muteRequests = server.getRequests("MUTE");
+    CHECK(!muteRequests.empty());
+    CHECK(muteRequests[0].getArg("group") == nullptr);
+    CHECK(muteRequests[0].frameId < server.getRequests("UNMUTE")[0].frameId);
+    CHECK(!server.muteByGroup["stage"]);
+    CHECK(server.muteByGroup["foh"]);
+    CHECK(!events.getGroup("stage").isMuted);
+    CHECK(events.getGroup("foh").isMuted);
 }
 
 void testPendingSlotsSurviveReregister() {
@@ -453,6 +492,72 @@ void testSendToNotFoundClearsTalk() {
     CHECK(fixture.server.getRequests("SEND-TO").size() == 1);
 }
 
+void testNoSessionOnCommandBreaksConnection() {
+    SessionFixture fixture;
+    bool isNoSessionAnswered = false;
+    fixture.server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        const bool isCommand = request.commandClass == 2 || request.commandClass == 4;
+        if (isCommand && !isNoSessionAnswered) {
+            isNoSessionAnswered = true;
+            return protocol::makeResponse(request, 440);
+        }
+        return fixture.server.answerDefault(request);
+    };
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 2; }));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.muteByGroup["stage"]; }));
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    for (const std::string& errorText : fixture.events.errors) CHECK(errorText.find("refused") == std::string::npos);
+
+    isNoSessionAnswered = false;
+    fixture.session->startSendTo({.groupId = "foh"});
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 3; }));
+    CHECK(runUntil(fixture.ioContext, [&] {
+        return !fixture.events.sendStatuses.empty() && !fixture.events.sendStatuses.back().isPending;
+    }));
+    CHECK(!fixture.events.sendStatuses.back().errorCode);
+    CHECK(fixture.events.sendStatuses.back().target->groupId == "foh");
+    CHECK(fixture.server.getRequests("SEND-TO").size() == 2);
+}
+
+void testInvalidConfChgIsRefused() {
+    SessionFixture fixture;
+    auto configArgs = fixture.server.getConfigArgs();
+    for (auto& [key, valueText] : configArgs) {
+        if (key == "audio.sampleRate") valueText = "0";
+    }
+    const std::uint32_t confFrameId = fixture.server.sendRequest(makeRequest("CONF-CHG", 3, 1, configArgs));
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.server.receivedResponses.empty(); }));
+    CHECK(fixture.server.receivedResponses[0].frameId == confFrameId);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 422);
+    CHECK(fixture.server.receivedResponses[0].getArg("error") != nullptr);
+    CHECK(fixture.events.configs.size() == 1);
+    CHECK(fixture.events.configs[0].audio.sampleRate == 12000);
+    CHECK(!fixture.events.errors.empty());
+    CHECK(fixture.events.isRegistered());
+}
+
+void testInvalidRegisterConfigRetries() {
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    bool isConfigSpoiled = true;
+    server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        std::optional<protocol::Frame> response = server.answerDefault(request);
+        if (request.command == "REGISTER" && isConfigSpoiled) {
+            isConfigSpoiled = false;
+            response->args.emplace_back("jitter.storeChunks", "0");
+        }
+        return response;
+    };
+    ClientSession session(ioContext, makeSessionConfig(server), events);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.getRegisteredCount() == 1 && server.getRequests("REGISTER").size() == 2; }));
+    CHECK(events.configs.size() == 1);
+    CHECK(events.rtpTargets.size() == 1);
+    CHECK(!events.errors.empty());
+}
+
 void testServerAlarmEvent() {
     SessionFixture fixture;
     const std::uint32_t alarmFrameId = fixture.server.sendRequest(makeRequest("ALARM", 4, 3, {{"from", kBen}, {"duration", "5"}}));
@@ -519,6 +624,28 @@ void testServerVolumeAndGainAreSaved() {
     CHECK(savedText.find("volume = 80 # loud") != std::string::npos);
     CHECK(savedText.find("gain = 120") != std::string::npos);
     CHECK(savedText.find("# my settings") != std::string::npos);
+}
+
+void testVolumeSaveFailureAnswers500() {
+    TempClientConfig tempConfig;
+    ClientConfigFile::LoadResult loaded = ClientConfigFile::loadFile(tempConfig.path);
+    CHECK(loaded.isOk());
+    namespace fs = std::filesystem;
+    fs::permissions(tempConfig.path, fs::perms::owner_read);
+    fs::permissions(tempConfig.directory, fs::perms::owner_read | fs::perms::owner_exec);
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    ClientSession session(ioContext, makeSessionConfig(server), events, &*loaded.file);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    server.sendRequest(makeRequest("SET-VOLUME", 2, 1, {{"volume", "80"}}));
+    CHECK(runUntil(ioContext, [&] { return server.receivedResponses.size() == 1; }));
+    fs::permissions(tempConfig.directory, fs::perms::owner_all);
+    CHECK(*server.receivedResponses[0].responseCode == 500);
+    CHECK(server.receivedResponses[0].getArg("error") != nullptr);
+    CHECK((events.volumes == std::vector<std::uint32_t>{80}));
+    CHECK(!events.errors.empty());
 }
 
 void testServerByeReconnects() {
@@ -651,15 +778,21 @@ int main() {
     testVersionRejectedRetriesSlowly();
     testMuteRetriesUntilAnswered();
     testPendingMuteWinsOverConfChg();
+    testReplacedStateAttemptResponseIsIgnored();
     testServerUnmuteSkipsPendingGroup();
     testServerDeafAppliesWithoutPendingSlot();
     testAllGroupsSlotSplitsOnGroupCommand();
+    testAllGroupsSlotKeptBeforeFirstRegister();
     testPendingSlotsSurviveReregister();
     testSendToResentAfterReregister();
     testSendToNotFoundClearsTalk();
+    testNoSessionOnCommandBreaksConnection();
+    testInvalidConfChgIsRefused();
+    testInvalidRegisterConfigRetries();
     testServerAlarmEvent();
     testSendAlarm();
     testServerVolumeAndGainAreSaved();
+    testVolumeSaveFailureAnswers500();
     testServerByeReconnects();
     testUnknownServerCommandGets501();
     testStopSendsBye();

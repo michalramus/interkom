@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -107,8 +108,8 @@ public:
     void stopSendTo();
     void sendAlarm(std::string targetClientId, std::uint32_t durationSeconds);
 
-    // The process instance sent in REGISTER.
-    const std::string& getInstance() const { return instance_; }
+    // The process instance sent in REGISTER; safe from any thread.
+    std::string getInstance() const;
 
 private:
     enum class StateKind { Mute, Deaf };
@@ -146,6 +147,7 @@ private:
     void sendPing();
     void onServerRequest(const protocol::Frame& request);
     void applyServerStateCommand(const protocol::Frame& request, StateKind kind, bool value);
+    std::optional<protocol::Frame> answerServerConfig(const protocol::Frame& request);
     std::optional<protocol::Frame> answerServerSetting(const protocol::Frame& request);
     std::optional<protocol::Frame> answerServerAlarm(const protocol::Frame& request);
     // Takes a config from the server; groups with a pending slot keep the client's value.
@@ -170,6 +172,7 @@ private:
 
     std::uint32_t makeRandomNumber();
     std::string makeInstance();
+    void renewInstance();
 
     asio::io_context& ioContext_;
     ClientSessionConfig config_;
@@ -186,11 +189,12 @@ private:
     std::chrono::steady_clock::time_point connectDeadline_;
     std::array<char, 4096> readBuffer_{};
     protocol::LineSplitter lineSplitter_;
-    std::deque<std::string> writeQueue_;
+    std::deque<std::shared_ptr<const std::string>> writeQueue_;
     bool isWriting_ = false;
     bool isClosingAfterWrites_ = false;
 
-    std::string instance_;
+    mutable std::mutex instanceMutex_;
+    std::string instance_; // guarded by instanceMutex_
     std::uint32_t lastFrameId_ = 0;
     std::uint32_t ssrc_ = 0;
     std::map<std::uint32_t, PendingRequest> pendingRequests_;
@@ -198,6 +202,7 @@ private:
     bool isPingInFlight_ = false;
 
     ClientEffectiveConfig serverConfig_;
+    bool hasReceivedConfig_ = false; // false until the first valid config, when the groups are unknown
     std::map<StateKind, std::map<std::string, std::unique_ptr<StateSlot>>> stateSlots_; // key "" = all groups
     std::unique_ptr<SendSlot> sendSlot_;
     std::optional<SendToTarget> heldSendTo_;

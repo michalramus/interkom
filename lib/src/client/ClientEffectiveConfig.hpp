@@ -43,6 +43,9 @@ struct ClientEffectiveConfig {
 // Reads the client config keys of a frame; a missing or invalid key keeps its default.
 ClientEffectiveConfig parseClientConfig(const protocol::Frame& frame);
 
+// The first problem of the audio and jitter settings, or nothing if they are usable.
+std::optional<std::string> validateClientConfig(const ClientEffectiveConfig& config);
+
 // The mute or deaf flag of each listed group in a mute/deaf response, in `groups` order.
 struct GroupFlag {
     std::string groupId;

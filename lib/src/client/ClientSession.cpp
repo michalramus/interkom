@@ -13,6 +13,7 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr std::uint32_t kConflict = 409;
 constexpr std::uint32_t kInvalidArgument = 422;
 constexpr std::uint32_t kNoSession = 440;
+constexpr std::uint32_t kInternalError = 500;
 constexpr std::uint32_t kMaxPercent = 200;
 constexpr std::uint32_t kMaxAlarmSeconds = 60;
 
@@ -62,7 +63,7 @@ ClientSession::ClientSession(asio::io_context& ioContext, ClientSessionConfig co
     : ioContext_(ioContext), config_(std::move(config)), events_(events), configFile_(configFile),
       resolver_(ioContext), socket_(ioContext), reconnectTimer_(ioContext), tickTimer_(ioContext),
       lastFrameId_(config_.initialFrameId) {
-    instance_ = makeInstance();
+    renewInstance();
 }
 
 ClientSession::~ClientSession() = default;
@@ -112,6 +113,17 @@ std::string ClientSession::makeInstance() {
         }
     }
     return instanceText;
+}
+
+std::string ClientSession::getInstance() const {
+    const std::lock_guard<std::mutex> lock(instanceMutex_);
+    return instance_;
+}
+
+void ClientSession::renewInstance() {
+    std::string newInstance = makeInstance();
+    const std::lock_guard<std::mutex> lock(instanceMutex_);
+    instance_ = std::move(newInstance);
 }
 
 void ClientSession::setConnectionState(ClientConnectionState state) {
@@ -212,7 +224,7 @@ void ClientSession::readNext() {
 }
 
 void ClientSession::queueWrite(std::string bytes) {
-    writeQueue_.push_back(std::move(bytes));
+    writeQueue_.push_back(std::make_shared<std::string>(std::move(bytes)));
     if (!isWriting_) writeNext();
 }
 
@@ -224,8 +236,10 @@ void ClientSession::writeNext() {
     }
     isWriting_ = true;
     const std::uint64_t generation = connectionGeneration_;
-    asio::async_write(socket_, asio::buffer(writeQueue_.front()),
-                      [this, generation](const asio::error_code& error, std::size_t) {
+    // The handler owns the bytes, so closing the socket cannot free them under a running write.
+    std::shared_ptr<const std::string> writingBytes = writeQueue_.front();
+    asio::async_write(socket_, asio::buffer(*writingBytes),
+                      [this, generation, writingBytes](const asio::error_code& error, std::size_t) {
                           if (generation != connectionGeneration_) return;
                           if (error) {
                               breakConnection(error.message(), config_.reconnectDelay);
@@ -241,7 +255,7 @@ std::uint32_t ClientSession::sendRequest(protocol::Frame request,
     if (lastFrameId_ == std::numeric_limits<std::uint32_t>::max()) {
         // Wrapping needs a new instance, which needs a new REGISTER; the request is dropped.
         lastFrameId_ = 0;
-        instance_ = makeInstance();
+        renewInstance();
         breakConnection("frame id wrapped", {});
         return 0;
     }
@@ -278,6 +292,10 @@ void ClientSession::handleLine(const std::string& line) {
     }
     const auto pendingIterator = pendingRequests_.find(frame.frameId);
     if (pendingIterator == pendingRequests_.end()) return;
+    if (*frame.responseCode == kNoSession) {
+        breakConnection("no session", {});
+        return;
+    }
     auto onResponse = std::move(pendingIterator->second.onResponse);
     pendingRequests_.erase(pendingIterator);
     if (onResponse) onResponse(frame);
@@ -322,7 +340,7 @@ void ClientSession::sendRegister() {
     registerRequest.args.emplace_back("ssrc", std::to_string(ssrc_));
     registerRequest.args.emplace_back("link", config_.link);
     registerRequest.args.emplace_back("appVersion", config_.appVersion);
-    registerRequest.args.emplace_back("instance", instance_);
+    registerRequest.args.emplace_back("instance", getInstance());
     sendRequest(std::move(registerRequest), [this](const protocol::Frame& response) { onRegisterResponse(response); });
 }
 
@@ -356,8 +374,13 @@ void ClientSession::onRegisterResponse(const protocol::Frame& response) {
         if (serverRtpPort && *serverRtpPort <= 65535) rtpTarget.serverRtpPort = static_cast<std::uint16_t>(*serverRtpPort);
     }
     rtpTarget.ssrc = ssrc_;
-    setConnectionState(ClientConnectionState::Registered);
     ClientEffectiveConfig registeredConfig = parseClientConfig(response);
+    if (const auto configError = validateClientConfig(registeredConfig)) {
+        events_.onError("REGISTER config invalid: " + *configError);
+        breakConnection("invalid config", config_.reconnectDelay);
+        return;
+    }
+    setConnectionState(ClientConnectionState::Registered);
     for (auto& [kind, slots] : stateSlots_) {
         std::erase_if(slots, [&](const auto& keyAndSlot) {
             return !keyAndSlot.first.empty() && std::ranges::none_of(registeredConfig.groups, [&](const auto& group) {
@@ -379,10 +402,7 @@ void ClientSession::sendPing() {
     pingRequest.args = {{"clientId", config_.clientId}};
     isPingInFlight_ = true;
     nextPingTime_ = SteadyClock::now() + std::chrono::milliseconds(serverConfig_.pingIntervalMs);
-    sendRequest(std::move(pingRequest), [this](const protocol::Frame& response) {
-        isPingInFlight_ = false;
-        if (*response.responseCode == kNoSession) breakConnection("no session", {});
-    });
+    sendRequest(std::move(pingRequest), [this](const protocol::Frame&) { isPingInFlight_ = false; });
 }
 
 
@@ -392,6 +412,7 @@ void ClientSession::applyServerConfig(ClientEffectiveConfig config) {
         if (const auto pendingDeaf = getPendingValue(StateKind::Deaf, group.id)) group.isDeaf = *pendingDeaf;
     }
     serverConfig_ = std::move(config);
+    hasReceivedConfig_ = true;
     events_.onConfig(serverConfig_);
 }
 
@@ -414,7 +435,7 @@ void ClientSession::onServerRequest(const protocol::Frame& request) {
     } else if (command == "DEAF" || command == "UNDEAF") {
         applyServerStateCommand(request, StateKind::Deaf, command == "DEAF");
     } else if (command == "CONF-CHG") {
-        applyServerConfig(parseClientConfig(request));
+        errorResponse = answerServerConfig(request);
     } else if (command == "SET-VOLUME" || command == "SET-GAIN") {
         errorResponse = answerServerSetting(request);
     } else if (command == "ALARM") {
@@ -441,22 +462,36 @@ void ClientSession::applyServerStateCommand(const protocol::Frame& request, Stat
     if (isChanged) emitGroupState();
 }
 
+std::optional<protocol::Frame> ClientSession::answerServerConfig(const protocol::Frame& request) {
+    ClientEffectiveConfig receivedConfig = parseClientConfig(request);
+    if (const auto configError = validateClientConfig(receivedConfig)) {
+        events_.onError("CONF-CHG config invalid: " + *configError);
+        return makeErrorFrame(request, kInvalidArgument, *configError);
+    }
+    applyServerConfig(std::move(receivedConfig));
+    return std::nullopt;
+}
+
 std::optional<protocol::Frame> ClientSession::answerServerSetting(const protocol::Frame& request) {
     const bool isVolume = request.command == "SET-VOLUME";
     const std::string argName = isVolume ? "volume" : "gain";
     const std::string* valueText = request.getArg(argName);
     const auto percent = valueText != nullptr ? parseUint(*valueText) : std::nullopt;
     if (!percent || *percent > kMaxPercent) return makeErrorFrame(request, kInvalidArgument, argName + " must be 0..200");
+    std::optional<protocol::Frame> saveFailure;
     if (configFile_ != nullptr) {
         const auto saveError = isVolume ? configFile_->saveVolume(*percent) : configFile_->saveGain(*percent);
-        if (saveError) events_.onError("saving " + argName + ": " + *saveError);
+        if (saveError) {
+            events_.onError("saving " + argName + ": " + *saveError);
+            saveFailure = makeErrorFrame(request, kInternalError, "saving " + argName + ": " + *saveError);
+        }
     }
     if (isVolume) {
         events_.onVolume(*percent);
     } else {
         events_.onGain(*percent);
     }
-    return std::nullopt;
+    return saveFailure;
 }
 
 std::optional<protocol::Frame> ClientSession::answerServerAlarm(const protocol::Frame& request) {
@@ -493,8 +528,9 @@ void ClientSession::setStateCommand(StateKind kind, std::optional<std::string> g
             isChanged = setLocalFlag(kind, group.id, value) || isChanged;
         }
     } else {
-        // A pending all-groups command becomes one command per group before slot g is replaced.
-        if (const auto allGroupsIterator = slots.find(""); allGroupsIterator != slots.end()) {
+        // A pending all-groups command becomes one command per group; before the groups are known it stays whole.
+        const auto allGroupsIterator = slots.find("");
+        if (hasReceivedConfig_ && allGroupsIterator != slots.end()) {
             const bool allGroupsValue = allGroupsIterator->second->value;
             slots.erase(allGroupsIterator);
             for (const ClientGroupState& group : serverConfig_.groups) {
@@ -542,11 +578,12 @@ void ClientSession::sendStateSlot(StateKind kind, const std::string& slotKey) {
 }
 
 void ClientSession::onStateResponse(StateKind kind, std::uint32_t frameId, const protocol::Frame& response) {
-    std::erase_if(stateSlots_[kind], [this, frameId](const auto& keyAndSlot) {
+    const std::size_t resolvedSlotCount = std::erase_if(stateSlots_[kind], [this, frameId](const auto& keyAndSlot) {
         if (!hasFrameId(keyAndSlot.second->attemptFrameIds, frameId)) return false;
         forgetAttempts(keyAndSlot.second->attemptFrameIds);
         return true;
     });
+    if (resolvedSlotCount == 0) return;
     if (*response.responseCode != protocol::code::kOk) events_.onError(describeRefusal(response));
     bool isChanged = false;
     for (const GroupFlag& groupFlag : parseGroupFlags(response, kind == StateKind::Mute ? "mute" : "deaf")) {
