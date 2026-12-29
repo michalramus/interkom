@@ -81,6 +81,15 @@ Routing::Routing(std::vector<RoutingClient> clients, std::vector<RoutingSendTo> 
     }
 }
 
+Routing::Routing(const std::map<std::string, std::vector<MixSource>>& mixesByListener) {
+    for (const auto& [listenerId, listenerSources] : mixesByListener) {
+        std::vector<MixSource>& listenerMix = mixesByListener_[listenerId];
+        for (const MixSource& source : listenerSources) {
+            if (source.weight > 0) listenerMix.push_back(source);
+        }
+    }
+}
+
 std::vector<MixSource> Routing::getMix(const std::string& listenerId) const {
     auto mixIt = mixesByListener_.find(listenerId);
     return mixIt == mixesByListener_.end() ? std::vector<MixSource>{} : mixIt->second;

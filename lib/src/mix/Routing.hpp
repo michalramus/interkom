@@ -38,6 +38,8 @@ std::uint8_t getWeightFromVolume(int volumePercent);
 class Routing {
   public:
     Routing(std::vector<RoutingClient> clients, std::vector<RoutingSendTo> sendTos);
+    // Mixes computed elsewhere, by listener id; sources with weight 0 are dropped.
+    explicit Routing(const std::map<std::string, std::vector<MixSource>>& mixesByListener);
 
     // Sources the listener hears, sorted by client id.
     std::vector<MixSource> getMix(const std::string& listenerId) const;

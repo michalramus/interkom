@@ -187,3 +187,8 @@ add_executable(audio_format_test audio_format_test.cpp)
 target_link_libraries(audio_format_test PRIVATE interkom_core)
 target_compile_options(audio_format_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME audio_format COMMAND audio_format_test)
+
+add_executable(routing_v2_test routing_v2_test.cpp)
+target_link_libraries(routing_v2_test PRIVATE interkom_core)
+target_compile_options(routing_v2_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME routing_v2 COMMAND routing_v2_test)
