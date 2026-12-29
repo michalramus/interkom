@@ -16,11 +16,14 @@ Contents: [Transport](#transport), [Frame](#frame), [Value types](#value-types),
 [Codes](#codes), [Classes and ids](#classes-and-ids), [Delivery](#delivery),
 [Session lifecycle](#session-lifecycle), [Mix rules](#mix-rules),
 [RTP rules](#rtp-rules), [State commands](#state-commands),
+[Key revision](#key-revision),
 [Open questions](#open-questions).
 
 Words: **side** = client or server. **Request** = a frame that asks the other
 side to do something. **Response** = the answer to exactly one request.
 **Peer address** = the IP and UDP port a side's control datagrams come from.
+**Session** = the server's record of one registered client, keyed by
+`clientId` and `instance`.
 **Key** = one entry of a client's key list: a group or client it can hear and
 talk to. "MUST", "MUST NOT" and "MAY" are used as in RFC 2119.
 
@@ -41,8 +44,9 @@ talk to. "MUST", "MUST NOT" and "MAY" are used as in RFC 2119.
 
 A client sends all its control datagrams from one UDP socket and receives on
 it. The server answers a request to the datagram's source address and sends its
-own requests to the session's peer address (symmetric, NAT friendly; see
-[Session lifecycle](#session-lifecycle)).
+own requests to the session's peer address (symmetric, NAT friendly). The peer
+address follows the client when it changes, see
+[Session lifecycle](#session-lifecycle).
 
 ### WebSocket
 
@@ -66,9 +70,9 @@ own requests to the session's peer address (symmetric, NAT friendly; see
   1000-1003, 1007-1011 or 3000-4999, else the receiver closes with 1002. A valid
   code is echoed.
 - The `Origin` header is logged, not checked.
-- The connection is the peer address: a session registered over WebSocket is
-  bound to that connection. A new connection has no session (440) and must
-  register again.
+- The connection is the peer address. A new connection is a new peer address:
+  a request on it with a live session's `clientId` and `instance` moves the
+  session there, as on UDP.
 - All other rules (frames, delivery, cache, sessions) are the same as on UDP. A
   WebSocket sender need not resend with the same frame id, since TCP does not
   lose frames.
@@ -84,7 +88,7 @@ The first line is a request, the second a response. After `|`, a request starts
 with a letter (the command name), a response with a digit (the code).
 
 ```
-RAPTOR:2:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
+RAPTOR:2:2|PING-1-2-2~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~instance:9c4e7a1b5d2f8036
 RAPTOR:2:2|0~PING-1-2-0
 ```
 
@@ -154,8 +158,14 @@ Any other character after `\` is a bad frame (400). Example: the group name
 
 - A frame is at most 8192 bytes, trailing LF included. A UDP receiver reads
   with a larger buffer; a longer datagram is answered with 413 and frame id 0.
-  Senders MUST NOT build longer frames; the server refuses a config whose CONF
-  args for any client would not fit (460).
+  Senders MUST NOT build longer frames.
+- When it loads a config the server checks the worst case for every client: a
+  frame with all client config keys, every group and every other client as a
+  key, `serverRtpPort`, `versions`, `keysRev` and a `target` and `volume` arg,
+  every uint at 10 digits. Over 8192 bytes: the config is refused (460).
+- The server refuses a JOIN, LEAVE or TALK whose new adhoc key would make a key
+  state frame exceed 8192 bytes (461); nothing changes.
+- The server shortens an `error` text so its frame fits.
 - Values may be empty (`name:` is an arg with an empty value, not an absent arg).
 
 ### Frame ids
@@ -253,8 +263,9 @@ it by its hundreds: 4xx = the request was wrong, 5xx = the receiver failed.
 | 409 | Conflict | REGISTER: the SSRC is used by a session of another client; ADD-KEY: already a configured key |
 | 413 | Frame too long | frame over 8192 bytes |
 | 422 | Invalid argument | required arg missing, wrong type, out of range, target is the sender, target of the wrong kind |
-| 440 | No session | no session for this peer address: it never registered, or its session ended |
-| 460 | Config invalid | RELOAD, ADD-KEY, REMOVE-KEY: the config does not load or validate; the old config stays |
+| 440 | No session | `clientId` and `instance` name no live session: it never registered, its session ended, or it registered with another `instance` |
+| 460 | Config invalid | RELOAD, ADD-KEY, REMOVE-KEY: the config does not load or validate (also over the frame limit, see [Limits](#limits)); the old config stays |
+| 461 | Too many keys | JOIN, LEAVE, TALK: the new adhoc key would make a key state frame exceed 8192 bytes; nothing changed |
 | 480 | Target offline | ALARM: the target client has no session |
 | 500 | Internal error | unexpected failure on the receiver, e.g. writing a file |
 | 501 | Unknown command | class/id pair not known, or not accepted in this direction |
@@ -262,8 +273,9 @@ it by its hundreds: 4xx = the request was wrong, 5xx = the receiver failed.
 
 ## Classes and ids
 
-C = client, S = server. "Session" = the sender must have a session at this peer
-address, otherwise 440. Delivery: see [Delivery](#delivery).
+C = client, S = server. "Session" = a C→S request carries `clientId` and
+`instance` of a live session, otherwise 440 (see
+[Session lifecycle](#session-lifecycle)). Delivery: see [Delivery](#delivery).
 
 | Class | Id | Command | Direction | Session | Delivery |
 |---|---|---|---|---|---|
@@ -299,22 +311,24 @@ delivery modes:
 | once | sent once; no response within 5 s counts as lost. PING: the next PING is the retry. |
 | resend | resent with the **same** frame id every 1 s until a response arrives; no response within 5 s of the first send fails the request. REGISTER then starts over with a new frame id. |
 | state | resent every 1 s with a **new** frame id until a response to any attempt arrives, without time limit; see [State commands](#state-commands). |
-| latest | S→C full-state message, resent with the same frame id every 1 s until answered, as long as the session lives. A newer message of the same command replaces the pending one (new frame id). The client applies one only if its frame id is higher than the last applied one of that command since its latest REGISTER response. |
+| latest | S→C full-state message, resent with the same frame id every 1 s until answered, as long as the session lives. A newer message of the same command replaces the pending one (new frame id). The client applies one only if its frame id is higher than the last applied one of that command since its latest REGISTER response. It answers 0 also to one it skips as old. |
 
 ### Duplicate requests
 
-Both sides keep a **response cache**: per peer address and request frame id,
-the response sent.
+Both sides keep a **response cache** of the responses they sent. The server keys
+it by (`clientId`, `instance`, frame id) for session requests, and by (peer
+address, frame id) for REGISTER, RELOAD and frames whose `clientId` and
+`instance` could not be read. The client keys it by frame id.
 
-- A request whose (peer address, frame id) is in the cache is answered with the
-  cached response, byte for byte, and is NOT applied again.
+- A request whose key is in the cache is answered with the cached response,
+  byte for byte, and is NOT applied again.
 - A duplicate that arrives while the first copy is still being handled is dropped
   without a response; the sender's next resend gets the cached answer.
 - An entry lives 10 s after its response was sent (twice the 5 s resend window).
   A receiver MAY bound the cache per peer (at least 64 entries), dropping the
   oldest first.
-- A REGISTER with a new `instance` clears the entries of its peer address (the
-  restarted client reuses frame ids).
+- A REGISTER with a new `instance` clears that client's entries and those of its
+  peer address before the cache lookup (the restarted client reuses frame ids).
 - Responses to frames whose id could not be read (frame id 0) are not cached.
 
 ## Session lifecycle
@@ -327,7 +341,8 @@ Client:
 2. Sends PING every `ping.intervalMs` (default 1000), forever.
 3. No response to any request for 5 s: the client is **offline** (it shows
    it) but changes nothing else: it keeps pinging and retrying. The next
-   response makes it online again. Out of range and back needs no new REGISTER.
+   response makes it online again; it then sends an RTP keepalive at once.
+   Out of range and back needs no new REGISTER.
 4. A 440 to any request, or a BYE from the server: the client registers again.
    Its state commands keep pending and are resolved against the new
    REGISTER response (see [State commands](#state-commands)). After a 505 it
@@ -339,9 +354,14 @@ Server:
 - REGISTER creates a session in memory: client id, name, SSRC, peer address,
   fixed `rtpPort` if sent, `instance`, last datagram time. Hear, talk and volume
   per key live in the state file and survive sessions and server restarts.
-- The session is bound to its peer address. A request from an address without a
-  session gets 440 (except REGISTER and RELOAD). A NAT that maps the client to a
-  new port therefore causes one 440 and a re-register.
+- The session is keyed by `clientId` and `instance`, not by peer address. Every
+  C→S session request (PING included) carries both.
+- A session request whose `clientId` and `instance` match a live session is
+  handled normally. If it comes from another address than the session's peer
+  address, the server first moves the peer address there and logs it; SSRC,
+  pending requests and frame ids stay. A NAT port change or a new IP after
+  roaming therefore costs nothing.
+- No live session for that `clientId`, or another `instance`: 440.
 - A REGISTER for a client id that already has a session replaces it: the old
   SSRC and peer address are forgotten (RTP reset), pending server requests to it
   are dropped. A REGISTER from a peer address that holds a session of another
@@ -369,9 +389,11 @@ Each listener L gets one mix:
 - T is mixed once, at the highest volume among the paths it reaches L by: L's
   key volume of each group it is heard through, and for a direct talk L's key
   volume of T (100 without such a key).
-- While at least one client talking directly to L is heard (has a session), every
-  other source of L's mix is lowered by the server config `dimDb` (default
-  -12 dB). Direct talkers are not lowered.
+- A client is **online** at the server while any control or RTP datagram from
+  it arrived within the last 5 s.
+- While at least one online client talking directly to L is heard, every other
+  source of L's mix is lowered by the server config `dimDb` (default -12 dB).
+  Direct talkers are not lowered.
 - A client sends mic audio only while it has talk on for at least one key;
   otherwise it sends keepalives.
 - The server sends no RTP to a client that hears nobody at the moment. The
@@ -395,6 +417,8 @@ TALKERS tells L who it hears by these rules, see [commands.md](commands.md#talke
 - **Fixed port** (REGISTER with `rtpPort`, client.hcl `fixedRtpPort = true`):
   the server sends to the IP of the session's peer address and `rtpPort`, and
   never learns from RTP.
+- After the peer address moves, both modes use its new IP. A learned port on
+  another IP is dropped until the next accepted packet.
 - In both modes an RTP packet is accepted only if its source IP equals the IP of
   the session's peer address. A packet with the client's SSRC from any other IP
   is dropped, counted (`rejected-source` in the server stats) and never changes
@@ -405,8 +429,9 @@ TALKERS tells L who it hears by these rules, see [commands.md](commands.md#talke
 ### Keepalive
 
 A keepalive is an RTP packet without payload. The client sends one right after
-its REGISTER succeeds and then every 5 s while it sends no audio. It keeps the
-NAT mapping open and tells the server where to send.
+its REGISTER succeeds, right after it is online again, and then every 5 s
+while it sends no audio. It keeps the NAT mapping open and tells the server
+where to send.
 
 - RTP version 2, no padding, no extension, no CSRC: exactly the 12-byte header.
 - SSRC: the client's SSRC from REGISTER. Payload type: as the client's audio
@@ -429,9 +454,11 @@ travel in both directions with delivery mode **state**.
   all-targets slot (TALK-STOP without `target`). A slot holds the newest
   unconfirmed command; only responses to its attempts count.
 - A newer command replaces the older slot of the same kind and target. A
-  TALK-STOP without `target` replaces all talk slots. A TALK with `target` t
-  while an all-targets slot is pending turns that slot into one TALK-STOP slot
-  per key that had talk on, then replaces slot t.
+  TALK-STOP without `target` replaces all talk slots.
+- A talk command with `target` while the all-targets slot is pending: the
+  all-targets slot stays and is resent as TALK-STOP without `target` with new
+  ids. The target slot waits and is sent only after the all-targets slot is
+  confirmed.
 - Pending state wins on the client: while a slot is pending, server-sent state
   for its target (REGISTER response, CONF-CHG, other responses) does not
   override the client's value; the retry continues and its response settles it.
@@ -458,11 +485,11 @@ file holds the result and both ends converge to it.
 - S→C commands (admin) always apply at the server and do not change the stored
   client frame ids.
 - Every response to a C→S state command, 0 or an error code after (a), carries
-  the client's full key state (`keys`). The client drops the slot and adopts
-  that state for every target not covered by another pending slot.
+  the client's full key state (`keysRev`, `keys`). The client drops the slot and
+  adopts that state (see [Key revision](#key-revision)).
 - Server, on a C→S command while its own S→C slot for the same kind and target
-  is pending: applies the client's command (unless skipped), answers 0 and drops
-  its slot.
+  is pending: if it applies the client's command, it drops its slot; if it skips
+  the command as older, its slot stays pending. It answers 0 either way.
 - Client, on an S→C state command: applies it unless its own pending slot covers
   that kind and target, and answers 0 either way.
 
@@ -471,6 +498,23 @@ retry carries a new, higher frame id, so the client's latest intent wins over a
 server change made before the client's command was confirmed. Server changes
 made after the confirmation stick. See
 [sequences.md](sequences.md#crossing-admin-leave-and-client-join).
+
+### Key revision
+
+Key state can arrive out of order (a delayed response, a CONF-CHG and an S→C
+state command in flight together). `keysRev` orders it.
+
+- Server: per client id, in memory, a uint `keysRev`. It is set to 1 when the
+  client registers with an `instance` other than the stored one (also the first
+  time after server start) and goes up by 1 on every change of the client's key
+  state.
+- Every message with key state carries `keysRev`: REGISTER, ADD-KEY, REMOVE-KEY
+  and state command responses, S→C state commands, CONF-CHG.
+- Client: it applies key state only if its `keysRev` is higher than the last
+  applied one. A REGISTER response is always applied and sets the last applied
+  value. The applied state is the server view; the client shows it with its
+  pending slots on top.
+- A response clears its slot whatever its `keysRev`.
 
 ## Open questions
 
