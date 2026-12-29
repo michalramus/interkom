@@ -39,6 +39,7 @@ talk to. "MUST", "MUST NOT" and "MAY" are used as in RFC 2119.
 - A datagram or WebSocket message carries at most 8192 bytes. IP fragmentation
   is allowed; a lost fragment loses the whole datagram, which
   [Delivery](#delivery) covers.
+- IPv4 only: control and RTP addresses are IPv4.
 - Everything is UTF-8. Invalid UTF-8 is a bad frame (400).
 - A UDP datagram that does not start with `RAPTOR:` is dropped without a response.
 
@@ -72,7 +73,7 @@ address follows the client when it changes, see
 - The `Origin` header is logged, not checked.
 - The connection is the peer address. A new connection is a new peer address:
   a request on it with a live session's `clientId` and `instance` moves the
-  session there, as on UDP.
+  session there, as on UDP (same frame id rule).
 - All other rules (frames, delivery, cache, sessions) are the same as on UDP. A
   WebSocket sender need not resend with the same frame id, since TCP does not
   lose frames.
@@ -260,7 +261,7 @@ it by its hundreds: 4xx = the request was wrong, 5xx = the receiver failed.
 |---|---|---|
 | 0 | OK | done |
 | 400 | Bad frame | grammar, escaping, argc, duplicate key, invalid UTF-8, CR/LF inside, known class/id with another name |
-| 403 | Forbidden | an unknown client used a command that needs a name (JOIN, LEAVE, TALK, TALK-STOP, SET-LISTEN-VOLUME, ADD-KEY, REMOVE-KEY, ALARM, RELOAD) |
+| 403 | Forbidden | an unknown client used a command that needs a name (JOIN, LEAVE, TALK, TALK-STOP, SET-LISTEN-VOLUME, ADD-KEY, REMOVE-KEY, ALARM) |
 | 404 | Not found | `target` is no group or client name; SET-LISTEN-VOLUME on a target that is not a key; REMOVE-KEY on a target that is not a configured key |
 | 409 | Conflict | REGISTER: the SSRC is used by a session of another client; ADD-KEY: already a configured key |
 | 413 | Frame too long | frame over 8192 bytes |
@@ -317,19 +318,20 @@ delivery modes:
 ### Duplicate requests
 
 Both sides keep a **response cache** of the responses they sent. The server keys
-it by (`clientId`, `instance`, frame id) for session requests, and by (peer
-address, frame id) for REGISTER, RELOAD and frames whose `clientId` and
-`instance` could not be read. The client keys it by frame id.
+it by (`clientId`, `instance`, frame id) for every request that carries them,
+REGISTER included, and by (peer address, frame id) only for requests without
+them (RELOAD without ids, frames whose `clientId` and `instance` could not be
+read). The client keys it by frame id.
 
 - A request whose key is in the cache is answered with the cached response,
   byte for byte, and is NOT applied again.
 - A duplicate that arrives while the first copy is still being handled is dropped
   without a response; the sender's next resend gets the cached answer.
 - An entry lives 10 s after its response was sent (twice the 5 s resend window).
-  A receiver MAY bound the cache per peer (at least 64 entries), dropping the
-  oldest first.
-- A REGISTER with a new `instance` clears that client's entries and those of its
-  peer address before the cache lookup (the restarted client reuses frame ids).
+  The cache is bounded to 64 entries per session (per peer address for
+  requests without ids), dropping the oldest first.
+- A REGISTER with a new `instance` clears that client's entries before the cache
+  lookup (the restarted client reuses frame ids).
 - Responses to frames whose id could not be read (frame id 0) are not cached.
 
 ## Session lifecycle
@@ -359,9 +361,14 @@ Server:
   C→S session request (PING included) carries both.
 - A session request whose `clientId` and `instance` match a live session is
   handled normally. If it comes from another address than the session's peer
-  address, the server first moves the peer address there and logs it; SSRC,
+  address and its frame id is higher than the highest frame id already seen from
+  that session, the server first moves the peer address there and logs it; SSRC,
   pending requests and frame ids stay. A NAT port change or a new IP after
-  roaming therefore costs nothing.
+  roaming therefore costs nothing. A delayed older datagram from an old address
+  is answered but never moves the address back.
+- Known risk: `clientId` and `instance` travel in cleartext, so anyone on the
+  network who knows them can redirect a session. Accepted: the protocol is for a
+  live environment and has no access control by design.
 - No live session for that `clientId`, or another `instance`: 440.
 - A REGISTER for a client id that already has a session replaces it: the old
   SSRC and peer address are forgotten (RTP reset), pending server requests to it
@@ -406,6 +413,9 @@ TALKERS tells L who it hears by these rules, see [commands.md](commands.md#talke
 
 - One server UDP port for all clients' audio, sent as `serverRtpPort` in the
   REGISTER response. The server tells clients apart by SSRC.
+- The server sends one RTP stream per listener (its mix). The client ignores
+  the SSRC of incoming RTP and plays whatever arrives on its RTP port from the
+  server IP and `serverRtpPort`.
 - A client sends its audio and keepalives from one UDP socket (not the control
   socket) and receives its mix on the same socket.
 

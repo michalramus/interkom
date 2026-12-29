@@ -82,7 +82,7 @@ sequenceDiagram
     Note over C: back in range, NAT mapping rebuilt
     C->>N: PING [52] clientId, instance
     N->>S: PING [52] from public IP, new port
-    Note over S: clientId and instance match a live session: peer address moved, logged
+    Note over S: clientId and instance match a live session and frame id 52 is the highest seen: peer address moved, logged
     S-->>N: 0 [52]
     N-->>C: 0 [52]
     C->>N: RTP keepalive
@@ -298,5 +298,9 @@ sequenceDiagram
     end
     W->>S: WS text: REGISTER [1] ... (one frame, no LF)
     S-->>W: WS text: 0 [1] ...
-    Note over W,S: session bound to this connection, a new connection must register again
+    Note over W,S: the connection is the peer address
 ```
+
+After a reconnect the web client sends its next request on the new connection
+with its live `clientId` and `instance`. The server moves the session there,
+no new REGISTER (same rule as the NAT move above).
