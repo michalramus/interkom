@@ -4,7 +4,7 @@
 #include "ThreadPriority.hpp"
 #include "client/WakeSignal.hpp"
 #include "rtp/ClientRtpSocket.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <array>

@@ -2,7 +2,7 @@
 
 #include "Converters.hpp"
 #include "rtp/EndpointCell.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <utility>

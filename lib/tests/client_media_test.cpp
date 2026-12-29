@@ -5,7 +5,7 @@
 #include "client/AudioDevice.hpp"
 #include "client/ClientMedia.hpp"
 #include "rtp/RtpDemuxReceiver.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <chrono>

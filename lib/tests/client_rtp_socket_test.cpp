@@ -3,7 +3,7 @@
 #include "check.hpp"
 #include "rtp/ClientRtpSocket.hpp"
 #include "rtp/RtpDemuxReceiver.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <atomic>
 #include <chrono>
