@@ -2,12 +2,22 @@
 
 #include "check.hpp"
 #include "control/ResponseCache.hpp"
+#include "control/UdpControlServer.hpp"
 
 #include <asio.hpp>
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
+#include <future>
+#include <map>
+#include <memory>
+#include <optional>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -69,6 +79,381 @@ void testCacheClearsOtherInstances() {
     CHECK(cache.findResponse(otherClient, 1, getTimeAt(0ms)) == "other");
 }
 
+const std::string kIdsAnna = "~clientId:" + kSessionAnna.clientId + "~instance:" + kSessionAnna.instance;
+
+std::string makePing(std::uint32_t frameId) {
+    return "RAPTOR:2:" + std::to_string(frameId) + "|PING-1-2-2" + kIdsAnna;
+}
+
+// Answers every request with 0 and counts the calls; only touched on the server thread.
+struct FakeHandler : PeerHandler {
+    std::vector<std::pair<PeerRef, protocol::Frame>> receivedRequests;
+    std::map<SessionKey, PeerRef> sessionPeers;
+    std::vector<PeerRef> closedPeers;
+
+    std::optional<protocol::Frame> onRequest(const PeerRef& peer, const protocol::Frame& request) override {
+        receivedRequests.emplace_back(peer, request);
+        protocol::Frame response = protocol::makeResponse(request, 0);
+        response.args.emplace_back("call", std::to_string(receivedRequests.size()));
+        return response;
+    }
+    std::optional<PeerRef> getSessionPeer(const SessionKey& session) const override {
+        auto peerIt = sessionPeers.find(session);
+        if (peerIt == sessionPeers.end()) return std::nullopt;
+        return peerIt->second;
+    }
+    void onPeerClosed(const PeerRef& peer) override { closedPeers.push_back(peer); }
+};
+
+// What a server request's callback got.
+struct DeliveryResult {
+    bool isCalled = false;
+    std::optional<protocol::Frame> response;
+};
+
+// A server with a fake clock, running on its own thread.
+struct ServerFixture {
+    asio::io_context serverIo;
+    std::atomic<std::int64_t> clockMs{0};
+    UdpControlServer server;
+    FakeHandler handler;
+    std::thread serverThread;
+
+    ServerFixture() : server(serverIo, makeConfig()) {
+        server.start(handler);
+        serverThread = std::thread([this] { serverIo.run(); });
+    }
+
+    ~ServerFixture() {
+        asio::post(serverIo, [this] {
+            server.stop();
+            serverIo.stop();
+        });
+        serverThread.join();
+    }
+
+    UdpControlServerConfig makeConfig() {
+        UdpControlServerConfig config;
+        config.bindAddress = "127.0.0.1";
+        config.controlPort = 0;
+        config.pollInterval = 2ms;
+        config.getNow = [this] { return getTimeAt(std::chrono::milliseconds(clockMs.load())); };
+        return config;
+    }
+
+    // Runs fn on the server thread and returns its result.
+    template <typename Function>
+    auto runOnServer(Function fn) {
+        std::packaged_task<decltype(fn())()> task(std::move(fn));
+        auto taskResult = task.get_future();
+        asio::post(serverIo, [&task] { task(); });
+        return taskResult.get();
+    }
+
+    // Moves the fake clock and gives the poll timer time to see it.
+    void advanceClock(std::chrono::milliseconds step) {
+        clockMs += step.count();
+        std::this_thread::sleep_for(20ms);
+    }
+
+    std::size_t getRequestCount() {
+        return runOnServer([this] { return handler.receivedRequests.size(); });
+    }
+
+    void setSessionPeer(const SessionKey& session, std::optional<PeerRef> peer) {
+        runOnServer([&] {
+            if (peer) handler.sessionPeers.insert_or_assign(session, *peer);
+            else handler.sessionPeers.erase(session);
+            return true;
+        });
+    }
+
+    // Sends a request to a session; the result fills in on the server thread.
+    RequestHandle sendRequest(const SessionKey& session, protocol::Frame request, const std::shared_ptr<DeliveryResult>& result,
+                              std::optional<protocol::Delivery> delivery = std::nullopt) {
+        return runOnServer([&] {
+            DeliveryCallback onResponse = [result](std::optional<protocol::Frame> response) {
+                result->isCalled = true;
+                result->response = std::move(response);
+            };
+            if (delivery) return server.sendRequest(session, std::move(request), *delivery, std::move(onResponse));
+            return server.sendRequest(session, std::move(request), std::move(onResponse));
+        });
+    }
+
+    bool isCalled(const std::shared_ptr<DeliveryResult>& result) {
+        return runOnServer([&] { return result->isCalled; });
+    }
+
+    bool hasResponse(const std::shared_ptr<DeliveryResult>& result) {
+        return runOnServer([&] { return result->response.has_value(); });
+    }
+};
+
+// A UDP client on loopback.
+struct UdpClient {
+    asio::io_context clientIo;
+    asio::ip::udp::socket socket{clientIo, asio::ip::udp::endpoint(asio::ip::make_address("127.0.0.1"), 0)};
+    asio::ip::udp::endpoint serverEndpoint;
+
+    explicit UdpClient(std::uint16_t port) : serverEndpoint(asio::ip::make_address("127.0.0.1"), port) { socket.non_blocking(true); }
+
+    void sendText(std::string_view text) { socket.send_to(asio::buffer(text.data(), text.size()), serverEndpoint); }
+
+    // The next datagram, or nothing on timeout.
+    std::optional<std::string> receiveText(std::chrono::milliseconds timeout = 1000ms) {
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+        std::vector<char> buffer(65536);
+        while (std::chrono::steady_clock::now() < deadline) {
+            asio::ip::udp::endpoint senderEndpoint;
+            asio::error_code receiveError;
+            std::size_t byteCount = socket.receive_from(asio::buffer(buffer), senderEndpoint, 0, receiveError);
+            if (!receiveError) return std::string(buffer.data(), byteCount);
+            std::this_thread::sleep_for(1ms);
+        }
+        return std::nullopt;
+    }
+
+    PeerRef getPeer() const { return socket.local_endpoint(); }
+};
+
+// The frame id of a frame's text.
+std::uint32_t getFrameId(const std::optional<std::string>& text) {
+    CHECK(text.has_value());
+    protocol::DecodeResult decoded = protocol::decodeDatagram(*text);
+    CHECK(decoded.isOk());
+    return decoded.frame->frameId;
+}
+
+protocol::Frame makeRequest(std::string command, std::uint32_t commandClass, std::uint32_t commandId) {
+    protocol::Frame request;
+    request.command = std::move(command);
+    request.commandClass = commandClass;
+    request.commandId = commandId;
+    return request;
+}
+
+void testUdpRequestResponse() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    client.sendText(makePing(1));
+    CHECK(client.receiveText() == "RAPTOR:2:1|0~PING-1-2-1~call:1");
+    client.sendText(makePing(2) + "\n");
+    CHECK(client.receiveText() == "RAPTOR:2:2|0~PING-1-2-1~call:2");
+    client.sendText(makePing(3) + "\r\n");
+    CHECK(client.receiveText() == "RAPTOR:2:3|0~PING-1-2-1~call:3");
+    CHECK(fixture.runOnServer([&] { return fixture.handler.receivedRequests[0].first == client.getPeer(); }));
+}
+
+void testBadDatagrams() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    client.sendText(makePing(1) + std::string(9000, 'a'));
+    std::optional<std::string> tooLong = client.receiveText();
+    CHECK(tooLong && tooLong->rfind("RAPTOR:2:0|413~ERROR-0-0-1~error:", 0) == 0);
+    client.sendText("hello");
+    client.sendText("RAPTO");
+    CHECK(!client.receiveText(100ms));
+    client.sendText("RAPTOR:1:4|PING-1-2-1~clientId:a");
+    CHECK(client.receiveText() == "RAPTOR:2:4|505~PING-1-2-2~error:version 1 not supported~versions:2");
+    client.sendText("RAPTOR:2:5|TALKERS-2-6-0");
+    std::optional<std::string> wrongDirection = client.receiveText();
+    CHECK(wrongDirection && wrongDirection->rfind("RAPTOR:2:5|501~TALKERS-2-6-1~error:", 0) == 0);
+    CHECK(fixture.getRequestCount() == 0);
+}
+
+void testDuplicateAnsweredFromCache() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    client.sendText(makePing(7));
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:1");
+    client.sendText(makePing(7) + "\n");
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:1");
+    CHECK(fixture.getRequestCount() == 1);
+
+    // A request without ids is cached per peer address.
+    client.sendText("RAPTOR:2:7|RELOAD-3-2-0");
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~RELOAD-3-2-1~call:2");
+    client.sendText("RAPTOR:2:7|RELOAD-3-2-0");
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~RELOAD-3-2-1~call:2");
+    UdpClient otherClient(fixture.server.getLocalPort());
+    otherClient.sendText("RAPTOR:2:7|RELOAD-3-2-0");
+    CHECK(otherClient.receiveText() == "RAPTOR:2:7|0~RELOAD-3-2-1~call:3");
+
+    // A REGISTER with a new instance clears the old instance's entries.
+    client.sendText("RAPTOR:2:8|REGISTER-1-1-2~clientId:" + kSessionAnna.clientId + "~instance:0000000000000001");
+    CHECK(client.receiveText() == "RAPTOR:2:8|0~REGISTER-1-1-1~call:4");
+    client.sendText(makePing(7));
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:5");
+}
+
+void testCacheExpiresOnServer() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    client.sendText(makePing(3));
+    CHECK(client.receiveText() == "RAPTOR:2:3|0~PING-1-2-1~call:1");
+    fixture.advanceClock(9999ms);
+    client.sendText(makePing(3));
+    CHECK(client.receiveText() == "RAPTOR:2:3|0~PING-1-2-1~call:1");
+    fixture.advanceClock(1ms);
+    client.sendText(makePing(3));
+    CHECK(client.receiveText() == "RAPTOR:2:3|0~PING-1-2-1~call:2");
+}
+
+std::string makeOkText(std::uint32_t frameId, std::string_view name) {
+    return "RAPTOR:2:" + std::to_string(frameId) + "|0~" + std::string(name) + "-0";
+}
+
+void testResendDelivery() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), result);
+    std::uint32_t firstFrameId = getFrameId(client.receiveText());
+    fixture.advanceClock(999ms);
+    CHECK(!client.receiveText(30ms));
+    fixture.advanceClock(1ms);
+    CHECK(getFrameId(client.receiveText()) == firstFrameId);
+    fixture.advanceClock(1000ms);
+    CHECK(getFrameId(client.receiveText()) == firstFrameId);
+    CHECK(!fixture.isCalled(result));
+    fixture.advanceClock(3000ms);
+    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    CHECK(!client.receiveText(30ms));
+    fixture.advanceClock(1000ms);
+    CHECK(!client.receiveText(30ms));
+    CHECK(fixture.runOnServer([&] { return fixture.server.getPendingRequestCount() == 0; }));
+}
+
+void testOnceDelivery() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), result, protocol::Delivery::Once);
+    CHECK(client.receiveText().has_value());
+    fixture.advanceClock(1000ms);
+    CHECK(!client.receiveText(30ms));
+    fixture.advanceClock(4000ms);
+    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+}
+
+void testStateDelivery() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    RequestHandle requestHandle = fixture.sendRequest(kSessionAnna, makeRequest("TALK", 2, 3), result);
+    std::uint32_t firstFrameId = getFrameId(client.receiveText());
+    fixture.advanceClock(1000ms);
+    std::uint32_t secondFrameId = getFrameId(client.receiveText());
+    CHECK(secondFrameId > firstFrameId);
+    CHECK(fixture.runOnServer([&] { return fixture.server.getLatestFrameId(requestHandle); }) == secondFrameId);
+    fixture.advanceClock(6000ms);
+    CHECK(getFrameId(client.receiveText()) > secondFrameId);
+    CHECK(!fixture.isCalled(result));
+
+    // A response to any attempt answers the request.
+    client.sendText(makeOkText(secondFrameId, "TALK-2-3"));
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.hasResponse(result));
+    CHECK(fixture.runOnServer([&] { return result->response->frameId; }) == secondFrameId);
+    fixture.advanceClock(1000ms);
+    CHECK(!client.receiveText(30ms));
+}
+
+void testLatestDelivery() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto olderResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("TALKERS", 2, 6), olderResult);
+    std::uint32_t olderFrameId = getFrameId(client.receiveText());
+    fixture.advanceClock(1000ms);
+    CHECK(getFrameId(client.receiveText()) == olderFrameId);
+    fixture.advanceClock(6000ms);
+    CHECK(getFrameId(client.receiveText()) == olderFrameId);
+    CHECK(!fixture.isCalled(olderResult));
+
+    // A newer message of the same command replaces the pending one.
+    auto newerResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("TALKERS", 2, 6), newerResult);
+    CHECK(fixture.isCalled(olderResult) && !fixture.hasResponse(olderResult));
+    std::uint32_t newerFrameId = getFrameId(client.receiveText());
+    CHECK(newerFrameId > olderFrameId);
+    fixture.advanceClock(1000ms);
+    CHECK(getFrameId(client.receiveText()) == newerFrameId);
+    client.sendText(makeOkText(olderFrameId, "TALKERS-2-6"));
+    std::this_thread::sleep_for(20ms);
+    CHECK(!fixture.isCalled(newerResult));
+    client.sendText(makeOkText(newerFrameId, "TALKERS-2-6"));
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.hasResponse(newerResult));
+}
+
+void testResponsesMatchedByFrameId() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto volumeResult = std::make_shared<DeliveryResult>();
+    auto gainResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), volumeResult);
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), gainResult);
+    std::uint32_t volumeFrameId = getFrameId(client.receiveText());
+    std::uint32_t gainFrameId = getFrameId(client.receiveText());
+    client.sendText(makeOkText(4000, "SET-GAIN-4-2"));
+    client.sendText(makeOkText(gainFrameId, "SET-GAIN-4-2"));
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.hasResponse(gainResult) && !fixture.isCalled(volumeResult));
+    client.sendText("RAPTOR:2:" + std::to_string(volumeFrameId) + "|422~SET-VOLUME-4-1-0");
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.runOnServer([&] { return volumeResult->response->responseCode == 422u; }));
+}
+
+void testRequestsFollowSessionPeer() {
+    ServerFixture fixture;
+    UdpClient firstClient(fixture.server.getLocalPort());
+    UdpClient movedClient(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, firstClient.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), result);
+    std::uint32_t frameId = getFrameId(firstClient.receiveText());
+    fixture.setSessionPeer(kSessionAnna, movedClient.getPeer());
+    fixture.advanceClock(1000ms);
+    CHECK(getFrameId(movedClient.receiveText()) == frameId);
+    CHECK(!firstClient.receiveText(30ms));
+
+    // A session that is gone ends its requests.
+    fixture.setSessionPeer(kSessionAnna, std::nullopt);
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    auto noSessionResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), noSessionResult);
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.isCalled(noSessionResult));
+}
+
+void testCancelAndDropRequests() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto cancelledResult = std::make_shared<DeliveryResult>();
+    auto droppedResult = std::make_shared<DeliveryResult>();
+    RequestHandle cancelledHandle = fixture.sendRequest(kSessionAnna, makeRequest("JOIN", 2, 1), cancelledResult);
+    fixture.sendRequest(kSessionAnna, makeRequest("LEAVE", 2, 2), droppedResult);
+    CHECK(client.receiveText() && client.receiveText());
+    fixture.runOnServer([&] {
+        fixture.server.cancelRequest(cancelledHandle);
+        fixture.server.dropSessionRequests(kSessionAnna);
+        return true;
+    });
+    CHECK(!fixture.isCalled(cancelledResult));
+    CHECK(fixture.isCalled(droppedResult) && !fixture.hasResponse(droppedResult));
+    fixture.advanceClock(1000ms);
+    CHECK(!client.receiveText(30ms));
+}
+
 } // namespace
 
 int main() {
@@ -76,5 +461,16 @@ int main() {
     testCacheEntryExpires();
     testCacheDropsOldestOverLimit();
     testCacheClearsOtherInstances();
+    testUdpRequestResponse();
+    testBadDatagrams();
+    testDuplicateAnsweredFromCache();
+    testCacheExpiresOnServer();
+    testResendDelivery();
+    testOnceDelivery();
+    testStateDelivery();
+    testLatestDelivery();
+    testResponsesMatchedByFrameId();
+    testRequestsFollowSessionPeer();
+    testCancelAndDropRequests();
     std::puts("udp_control_test: all passed");
 }

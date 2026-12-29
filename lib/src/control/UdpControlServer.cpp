@@ -1,0 +1,279 @@
+#include "control/UdpControlServer.hpp"
+
+#include <iostream>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace control {
+
+namespace {
+
+// The session a request names, if it carries both clientId and instance.
+std::optional<SessionKey> findSessionKey(const protocol::Frame& request) {
+    const std::string* clientId = request.getArg("clientId");
+    const std::string* instance = request.getArg("instance");
+    if (clientId == nullptr || instance == nullptr) return std::nullopt;
+    return SessionKey{*clientId, *instance};
+}
+
+bool isRegister(const protocol::Frame& request) {
+    return request.commandClass == 1 && request.commandId == 1;
+}
+
+} // namespace
+
+UdpControlServer::UdpControlServer(asio::io_context& ioContext, UdpControlServerConfig config)
+    : ioContext_(ioContext), config_(std::move(config)), socket_(ioContext), tickTimer_(ioContext), pollTimer_(ioContext),
+      cache_(config_.cache) {}
+
+UdpControlServer::~UdpControlServer() {
+    stop();
+}
+
+void UdpControlServer::start(PeerHandler& handler) {
+    handler_ = &handler;
+    isStopped_ = false;
+    asio::ip::udp::endpoint endpoint(asio::ip::make_address(config_.bindAddress), config_.controlPort);
+    socket_.open(endpoint.protocol());
+    socket_.bind(endpoint);
+    if (config_.isWebSocketEnabled) {
+        ControlServerConfig webSocketConfig;
+        webSocketConfig.bindAddress = config_.bindAddress;
+        webSocketConfig.controlPort = socket_.local_endpoint().port();
+        webSocketConfig.tickInterval = config_.tickInterval;
+        webSocketServer_ = std::make_unique<ControlServer>(ioContext_, webSocketConfig);
+        webSocketServer_->startWebSocketOnly(*this, protocol::kMaxDatagramBytes);
+    }
+    receiveNext();
+    scheduleTick();
+    schedulePoll();
+}
+
+void UdpControlServer::stop() {
+    if (isStopped_) return;
+    isStopped_ = true;
+    asio::error_code ignoredError;
+    socket_.close(ignoredError);
+    tickTimer_.cancel();
+    pollTimer_.cancel();
+    if (webSocketServer_) webSocketServer_->stop();
+    pendingRequests_.clear();
+    requestHandlesByFrameId_.clear();
+}
+
+std::uint16_t UdpControlServer::getLocalPort() const {
+    return socket_.local_endpoint().port();
+}
+
+SteadyTime UdpControlServer::getNow() const {
+    return config_.getNow ? config_.getNow() : std::chrono::steady_clock::now();
+}
+
+void UdpControlServer::receiveNext() {
+    socket_.async_receive_from(asio::buffer(receiveBuffer_), senderEndpoint_, [this](asio::error_code receiveError, std::size_t byteCount) {
+        if (isStopped_ || receiveError == asio::error::operation_aborted) return;
+        if (!receiveError) handleMessage(senderEndpoint_, std::string_view(receiveBuffer_.data(), byteCount));
+        receiveNext();
+    });
+}
+
+void UdpControlServer::scheduleTick() {
+    if (isStopped_) return;
+    tickTimer_.expires_after(config_.tickInterval);
+    tickTimer_.async_wait([this](asio::error_code waitError) {
+        if (isStopped_ || waitError) return;
+        cache_.dropExpired(getNow());
+        if (handler_ != nullptr) handler_->onTick();
+        scheduleTick();
+    });
+}
+
+void UdpControlServer::schedulePoll() {
+    if (isStopped_) return;
+    pollTimer_.expires_after(config_.pollInterval);
+    pollTimer_.async_wait([this](asio::error_code waitError) {
+        if (isStopped_ || waitError) return;
+        checkPendingRequests(getNow());
+        schedulePoll();
+    });
+}
+
+void UdpControlServer::onWebSocketMessage(ConnectionId connectionId, std::string text) {
+    handleMessage(WebSocketPeer{connectionId}, text);
+}
+
+void UdpControlServer::onWebSocketClosed(ConnectionId connectionId) {
+    if (handler_ != nullptr && !isStopped_) handler_->onPeerClosed(WebSocketPeer{connectionId});
+}
+
+void UdpControlServer::handleMessage(const PeerRef& peer, std::string_view text) {
+    if (isUdpPeer(peer) && !protocol::hasRaptorPrefix(text)) return;
+    protocol::DecodeResult decoded = protocol::decodeDatagram(text);
+    if (!decoded.isOk()) {
+        if (decoded.error->isAnswerable()) sendText(peer, protocol::encodeV2(protocol::makeErrorResponseV2(*decoded.error)));
+        return;
+    }
+    if (decoded.frame->isResponse()) {
+        handleResponse(std::move(*decoded.frame));
+        return;
+    }
+    handleRequest(peer, *decoded.frame);
+}
+
+void UdpControlServer::handleRequest(const PeerRef& peer, const protocol::Frame& request) {
+    const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
+    if (commandInfo == nullptr || !commandInfo->isAcceptedFrom(protocol::Side::Client)) {
+        protocol::Frame response = protocol::makeResponse(request, protocol::code::kUnknownCommand);
+        response.args.emplace_back("error", "not accepted from a client");
+        sendText(peer, protocol::encodeV2(response));
+        return;
+    }
+    SteadyTime now = getNow();
+    std::optional<SessionKey> session = findSessionKey(request);
+    CacheOwner cacheOwner = session ? CacheOwner(*session) : CacheOwner(peer);
+    if (session && isRegister(request)) cache_.clearOtherInstances(*session);
+    if (std::optional<std::string> cachedResponse = cache_.findResponse(cacheOwner, request.frameId, now)) {
+        sendText(peer, std::move(*cachedResponse));
+        return;
+    }
+    std::optional<protocol::Frame> response = handler_->onRequest(peer, request);
+    if (!response || isStopped_) return;
+    response->frameId = request.frameId;
+    std::string responseText = protocol::encodeV2(*response);
+    if (request.frameId != 0) cache_.storeResponse(cacheOwner, request.frameId, responseText, now);
+    sendText(peer, std::move(responseText));
+}
+
+void UdpControlServer::handleResponse(protocol::Frame response) {
+    auto handleIt = requestHandlesByFrameId_.find(response.frameId);
+    if (handleIt == requestHandlesByFrameId_.end()) return;
+    finishRequest(handleIt->second, std::move(response));
+}
+
+RequestHandle UdpControlServer::sendRequest(const SessionKey& session, protocol::Frame request, DeliveryCallback onResponse) {
+    const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
+    protocol::Delivery delivery = commandInfo != nullptr ? commandInfo->delivery : protocol::Delivery::Once;
+    return sendRequest(session, std::move(request), delivery, std::move(onResponse));
+}
+
+RequestHandle UdpControlServer::sendRequest(const SessionKey& session, protocol::Frame request, protocol::Delivery delivery,
+                                            DeliveryCallback onResponse) {
+    RequestHandle requestHandle = nextRequestHandle_++;
+    std::optional<PeerRef> peer = handler_ != nullptr ? handler_->getSessionPeer(session) : std::nullopt;
+    if (isStopped_ || !peer) {
+        asio::post(ioContext_, [onResponse = std::move(onResponse)] { onResponse(std::nullopt); });
+        return requestHandle;
+    }
+    // A newer latest message replaces the pending one of the same command.
+    if (delivery == protocol::Delivery::Latest) {
+        std::vector<RequestHandle> replacedHandles;
+        for (const auto& [pendingHandle, pendingRequest] : pendingRequests_) {
+            bool isSameCommand = pendingRequest.request.commandClass == request.commandClass && pendingRequest.request.commandId == request.commandId;
+            if (pendingRequest.session == session && isSameCommand) replacedHandles.push_back(pendingHandle);
+        }
+        for (RequestHandle replacedHandle : replacedHandles) finishRequest(replacedHandle, std::nullopt);
+    }
+    SteadyTime now = getNow();
+    request.responseCode.reset();
+    PendingRequest& pendingRequest = pendingRequests_[requestHandle];
+    pendingRequest.session = session;
+    pendingRequest.request = std::move(request);
+    pendingRequest.delivery = delivery;
+    pendingRequest.onResponse = std::move(onResponse);
+    pendingRequest.firstSendTime = now;
+    transmitRequest(requestHandle, pendingRequest, *peer, now);
+    return requestHandle;
+}
+
+void UdpControlServer::cancelRequest(RequestHandle requestHandle) {
+    auto pendingIt = pendingRequests_.find(requestHandle);
+    if (pendingIt == pendingRequests_.end()) return;
+    for (std::uint32_t frameId : pendingIt->second.attemptFrameIds) requestHandlesByFrameId_.erase(frameId);
+    pendingRequests_.erase(pendingIt);
+}
+
+void UdpControlServer::dropSessionRequests(const SessionKey& session) {
+    std::vector<RequestHandle> droppedHandles;
+    for (const auto& [pendingHandle, pendingRequest] : pendingRequests_) {
+        if (pendingRequest.session == session) droppedHandles.push_back(pendingHandle);
+    }
+    for (RequestHandle droppedHandle : droppedHandles) finishRequest(droppedHandle, std::nullopt);
+}
+
+std::uint32_t UdpControlServer::getLatestFrameId(RequestHandle requestHandle) const {
+    auto pendingIt = pendingRequests_.find(requestHandle);
+    if (pendingIt == pendingRequests_.end() || pendingIt->second.attemptFrameIds.empty()) return 0;
+    return pendingIt->second.attemptFrameIds.back();
+}
+
+void UdpControlServer::closePeer(const PeerRef& peer) {
+    const auto* webSocketPeer = std::get_if<WebSocketPeer>(&peer);
+    if (webSocketPeer != nullptr && webSocketServer_) webSocketServer_->closeConnection(webSocketPeer->connectionId);
+}
+
+void UdpControlServer::checkPendingRequests(SteadyTime now) {
+    std::vector<RequestHandle> pendingHandles;
+    pendingHandles.reserve(pendingRequests_.size());
+    for (const auto& [pendingHandle, pendingRequest] : pendingRequests_) pendingHandles.push_back(pendingHandle);
+    for (RequestHandle pendingHandle : pendingHandles) {
+        auto pendingIt = pendingRequests_.find(pendingHandle);
+        if (pendingIt == pendingRequests_.end()) continue;
+        PendingRequest& pendingRequest = pendingIt->second;
+        std::optional<PeerRef> peer = handler_->getSessionPeer(pendingRequest.session);
+        bool isTimeLimited = pendingRequest.delivery == protocol::Delivery::Once || pendingRequest.delivery == protocol::Delivery::Resend;
+        if (!peer || (isTimeLimited && now - pendingRequest.firstSendTime >= config_.requestTimeout)) {
+            finishRequest(pendingHandle, std::nullopt);
+            continue;
+        }
+        if (pendingRequest.delivery == protocol::Delivery::Once || now < pendingRequest.nextSendTime) continue;
+        transmitRequest(pendingHandle, pendingRequest, *peer, now);
+    }
+}
+
+// TCP does not lose frames, so a WebSocket peer gets a request again only after a move.
+void UdpControlServer::transmitRequest(RequestHandle requestHandle, PendingRequest& pendingRequest, const PeerRef& peer, SteadyTime now) {
+    bool isFirstSend = pendingRequest.attemptFrameIds.empty();
+    bool isMoved = pendingRequest.lastPeer != peer;
+    pendingRequest.nextSendTime = now + config_.resendInterval;
+    if (!isFirstSend && !isUdpPeer(peer) && !isMoved) return;
+    if (isFirstSend || pendingRequest.delivery == protocol::Delivery::State) {
+        pendingRequest.request.frameId = takeFrameId();
+        pendingRequest.attemptFrameIds.push_back(pendingRequest.request.frameId);
+        requestHandlesByFrameId_[pendingRequest.request.frameId] = requestHandle;
+    }
+    pendingRequest.lastPeer = peer;
+    sendText(peer, protocol::encodeV2(pendingRequest.request));
+}
+
+void UdpControlServer::finishRequest(RequestHandle requestHandle, std::optional<protocol::Frame> response) {
+    auto pendingIt = pendingRequests_.find(requestHandle);
+    if (pendingIt == pendingRequests_.end()) return;
+    DeliveryCallback onResponse = std::move(pendingIt->second.onResponse);
+    for (std::uint32_t frameId : pendingIt->second.attemptFrameIds) requestHandlesByFrameId_.erase(frameId);
+    pendingRequests_.erase(pendingIt);
+    onResponse(std::move(response));
+}
+
+std::uint32_t UdpControlServer::takeFrameId() {
+    std::uint32_t frameId = nextFrameId_;
+    nextFrameId_ = frameId == 0xFFFFFFFFu ? 1 : frameId + 1;
+    return frameId;
+}
+
+void UdpControlServer::sendText(const PeerRef& peer, std::string text) {
+    if (isStopped_) return;
+    if (const auto* webSocketPeer = std::get_if<WebSocketPeer>(&peer)) {
+        if (webSocketServer_) webSocketServer_->sendWebSocketText(webSocketPeer->connectionId, text);
+        return;
+    }
+    auto sharedText = std::make_shared<std::string>(std::move(text));
+    socket_.async_send_to(asio::buffer(*sharedText), std::get<asio::ip::udp::endpoint>(peer),
+                          [sharedText](asio::error_code sendError, std::size_t) {
+                              if (sendError && sendError != asio::error::operation_aborted) {
+                                  std::cerr << "control send failed: " << sendError.message() << "\n";
+                              }
+                          });
+}
+
+} // namespace control
