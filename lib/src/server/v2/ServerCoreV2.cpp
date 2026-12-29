@@ -59,15 +59,16 @@ void ServerCoreV2::onTick() {
 void ServerCoreV2::clearClientBookkeeping(const std::string& clientId) {
     loggedRejectedGenerations_.erase(clientId);
     loggedSourceFailureGenerations_.erase(clientId);
+    loggedSourceRemovalFailureGenerations_.erase(clientId);
     loggedListenerFailureGenerations_.erase(clientId);
 }
 
-void ServerCoreV2::logAddFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
-                                 std::uint64_t generation, const char* what) {
+void ServerCoreV2::logGraphFailure(std::map<std::string, std::uint64_t>& loggedGenerations, const std::string& clientId,
+                                   std::uint64_t generation, const char* what) {
     const auto loggedIt = loggedGenerations.find(clientId);
     if (loggedIt != loggedGenerations.end() && loggedIt->second == generation) return;
     loggedGenerations[clientId] = generation;
-    options_.writeLog("client " + clientId + ": cannot add " + what + " (refused by the audio graph)");
+    options_.writeLog("client " + clientId + ": cannot " + what + " (refused by the audio graph)");
 }
 
 void ServerCoreV2::updateListenerEndpoints() {
@@ -158,6 +159,10 @@ void ServerCoreV2::applyChanges() {
             appliedInputDsps_.erase(sourceIt->first);
             sourceIt = appliedSourceGenerations_.erase(sourceIt);
         } else {
+            const auto wantedIt = wantedSessions_.find(sourceIt->first);
+            if (wantedIt != wantedSessions_.end()) {
+                logGraphFailure(loggedSourceRemovalFailureGenerations_, sourceIt->first, wantedIt->second.generation, "remove old source");
+            }
             isComplete = false;
             ++sourceIt;
         }
@@ -194,7 +199,9 @@ void ServerCoreV2::applyChanges() {
         if (hasSource && hasListener) continue;
         const std::optional<UdpEndpoint> peerEndpoint = getPeerEndpoint(session, session.rtpPort.value_or(0));
         if (!peerEndpoint) continue;
-        if (!hasSource) {
+        // The source of an outdated generation is still waiting for its removal.
+        const bool isOldSourcePending = !hasSource && appliedSourceGenerations_.contains(clientId);
+        if (!hasSource && !isOldSourcePending) {
             const JitterConfig jitterConfig = getSessionJitter(session);
             const InputDspConfig inputDsp = resolveClientDsp(settings_, clientId);
             if (audioGraph_.addSource(clientId, session.ssrc, jitterConfig, inputDsp, *peerEndpoint)) {
@@ -202,7 +209,7 @@ void ServerCoreV2::applyChanges() {
                 appliedJitterConfigs_[clientId] = jitterConfig;
                 appliedInputDsps_[clientId] = inputDsp;
             } else {
-                logAddFailure(loggedSourceFailureGenerations_, clientId, session.generation, "source");
+                logGraphFailure(loggedSourceFailureGenerations_, clientId, session.generation, "add source");
                 isComplete = false;
             }
         }
@@ -216,7 +223,7 @@ void ServerCoreV2::applyChanges() {
                 listenerServerSsrcs_[clientId] = serverSsrc;
                 if (listenerEndpoint) listenerEndpoints_[clientId] = *listenerEndpoint;
             } else {
-                logAddFailure(loggedListenerFailureGenerations_, clientId, session.generation, "listener");
+                logGraphFailure(loggedListenerFailureGenerations_, clientId, session.generation, "add listener");
                 isComplete = false;
             }
         }

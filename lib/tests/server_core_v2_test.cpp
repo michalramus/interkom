@@ -162,6 +162,22 @@ void testNewGenerationRecreatesSourceOnNewIp() {
     CHECK(!fixture.core.getListenerEndpoint(kAnnaId).has_value());
 }
 
+void testNewGenerationWaitsForOldSourceRemoval() {
+    Fixture fixture;
+    fixture.core.applySessions({makeSession(kAnnaId, "Anna", 7, "10.0.0.1", 1)}, makeRouting({}));
+    fixture.graph.refusedCallCount = 1;
+    fixture.core.applySessions({makeSession(kAnnaId, "Anna", 7, "10.0.0.5", 2)}, makeRouting({}));
+    CHECK(fixture.core.hasPendingChanges());
+    fixture.graph.refusedCallCount = 1;
+    fixture.core.onTick();
+    CHECK(fixture.core.hasPendingChanges());
+    fixture.core.onTick();
+    CHECK(!fixture.core.hasPendingChanges());
+    CHECK(formatEndpoint(fixture.graph.sources.at(kAnnaId).peerAddress).starts_with("10.0.0.5:"));
+    CHECK(fixture.countLogLines("cannot add source") == 0);
+    CHECK(fixture.countLogLines("cannot remove old source") == 1);
+}
+
 void testRefusedChangesAreRetriedAndLoggedOnce() {
     Fixture fixture;
     fixture.graph.refusedCallCount = 4;
@@ -206,6 +222,7 @@ int main() {
     testRoutingIsAppliedOnlyWhenChanged();
     testEndedSessionLosesSourceAndListener();
     testNewGenerationRecreatesSourceOnNewIp();
+    testNewGenerationWaitsForOldSourceRemoval();
     testRefusedChangesAreRetriedAndLoggedOnce();
     testReloadReappliesDspAndJitter();
     std::cout << "server_core_v2_test ok\n";
