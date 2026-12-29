@@ -89,7 +89,8 @@ std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRe
     if (request.commandClass == kClassSession && request.commandId == 1) return handleRegister(peer, request);
     if (request.commandClass == kClassConfig && request.commandId == 2) return handleReload(request);
     const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
-    bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5);
+    bool isKeyEdit = request.commandClass == kClassConfig && (request.commandId == 3 || request.commandId == 4);
+    bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5) || isKeyEdit;
     if (commandInfo == nullptr || !commandInfo->isSessionRequired || !isImplemented) {
         return makeErrorResponse(request, protocol::code::kUnknownCommand, "not implemented");
     }
@@ -104,6 +105,8 @@ std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRe
         response = handleBye(*session, request);
     } else if (request.commandClass == kClassKeys) {
         response = handleStateCommand(*session, request);
+    } else if (isKeyEdit) {
+        response = handleKeyEdit(*session, request);
     } else {
         response = protocol::makeResponse(request, protocol::code::kOk);
     }
@@ -255,6 +258,56 @@ void ServerCommandsV2::sendConfChg(const SessionV2& session) {
                                });
 }
 
+protocol::Frame ServerCommandsV2::handleKeyEdit(const SessionV2& session, const protocol::Frame& request) {
+    if (!session.isKnown) return makeErrorResponse(request, protocol::code::kForbidden, "unknown client");
+    const std::string clientId = session.key.clientId;
+    const std::string clientName = session.name;
+    const auto answer = [&](std::uint32_t responseCode, std::string message) {
+        return makeKeyStateResponse(request, clientId, responseCode, std::move(message));
+    };
+    bool isAdd = request.commandId == 3;
+    const std::string* target = request.getArg("target");
+    const std::string* positionText = request.getArg("position");
+    std::optional<std::uint32_t> position = parseUint(positionText);
+    if (target == nullptr) return answer(protocol::code::kInvalidArgument, "target missing");
+    if (isAdd && !settings_.findTargetKind(*target)) return answer(protocol::code::kNotFound, "unknown target");
+    if (isAdd && *target == clientName) return answer(protocol::code::kInvalidArgument, "target is the sender");
+    if (isAdd && positionText != nullptr && !position) return answer(protocol::code::kInvalidArgument, "position invalid");
+    KeysByClientId previousKeys = getSessionKeys();
+    KeyEditResult editResult;
+    if (isAdd) {
+        std::optional<std::size_t> keyPosition = position ? std::optional<std::size_t>(*position) : std::nullopt;
+        editResult = addConfigKey(options_.configPath, clientName, *target, keyPosition, options_.saveConfigDocument);
+    } else {
+        KeyRemoval removal = removeConfigKeyKeepingState(keyStateDb_, options_.configPath, clientName, *target, options_.saveConfigDocument);
+        if (removal.stateError) options_.writeLog("state: " + removal.stateError->message);
+        editResult = std::move(removal.configEdit);
+    }
+    if (editResult.isOk()) {
+        if (!editResult.error.empty()) options_.writeLog("config: " + editResult.error);
+        if (options_.markConfigSeen) options_.markConfigSeen();
+        applySettings(std::move(*editResult.settings), previousKeys);
+        return answer(protocol::code::kOk, "");
+    }
+    switch (editResult.status) {
+    case KeyEditResult::Status::NotFound: return answer(protocol::code::kNotFound, editResult.error);
+    case KeyEditResult::Status::Conflict: return answer(protocol::code::kConflict, editResult.error);
+    case KeyEditResult::Status::InvalidArgument: return answer(protocol::code::kInvalidArgument, editResult.error);
+    case KeyEditResult::Status::InvalidConfig: return answer(protocol::code::kConfigInvalid, editResult.error);
+    default:
+        options_.writeLog("config: " + editResult.error);
+        return answer(protocol::code::kInternalError, editResult.error);
+    }
+}
+
+protocol::Frame ServerCommandsV2::makeKeyStateResponse(const protocol::Frame& request, const std::string& clientId,
+                                                       std::uint32_t responseCode, std::string message) const {
+    protocol::Frame response = protocol::makeResponse(request, responseCode);
+    if (responseCode != protocol::code::kOk) response.args.emplace_back("error", std::move(message));
+    for (auto& arg : getKeyStateArgs(clientId)) response.args.push_back(std::move(arg));
+    return response;
+}
+
 protocol::Frame ServerCommandsV2::handleBye(const SessionV2& session, const protocol::Frame& request) {
     std::optional<SessionV2> removedSession = sessionTable_.removeSession(session.key);
     if (removedSession) endSession(*removedSession);
@@ -266,10 +319,7 @@ protocol::Frame ServerCommandsV2::handleStateCommand(const SessionV2& session, c
     const std::string clientId = session.key.clientId;
     const std::string clientName = session.name;
     const auto answer = [&](std::uint32_t responseCode, std::string message) {
-        protocol::Frame response = protocol::makeResponse(request, responseCode);
-        if (responseCode != protocol::code::kOk) response.args.emplace_back("error", std::move(message));
-        for (auto& arg : getKeyStateArgs(clientId)) response.args.push_back(std::move(arg));
-        return response;
+        return makeKeyStateResponse(request, clientId, responseCode, std::move(message));
     };
     StateCommand stateCommand = getStateCommand(request.commandId);
     const std::string* target = request.getArg("target");

@@ -102,6 +102,7 @@ struct Fixture {
     std::optional<v2::ServerCommandsV2> server;
     std::vector<std::string> logLines;
     int configSeenCount = 0;
+    std::optional<std::string> saveConfigError; // makes config saves fail
     PeerRef annaPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.1"), 40000);
     PeerRef benPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.2"), 40000);
 
@@ -120,6 +121,10 @@ struct Fixture {
         options.writeLog = [this](const std::string& line) { logLines.push_back(line); };
         options.configPath = getConfigPath();
         options.markConfigSeen = [this] { ++configSeenCount; };
+        options.saveConfigDocument = [this](const hcl::HclDocument& document, const std::string& path) -> std::optional<hcl::HclError> {
+            if (saveConfigError) return hcl::HclError{hcl::HclError::Kind::Io, *saveConfigError};
+            return document.saveFile(path);
+        };
         server.emplace(settings, *keyStateDb, sender, options);
     }
 
@@ -291,6 +296,61 @@ void testReloadFromUnknownClientForbidden() {
     CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:3|RELOAD-3-2-2~clientId:" + kUnknownId + "~instance:other") == "RAPTOR:2:3|0~RELOAD-3-2-0");
 }
 
+void testAddKeyEditsConfigAndSendsConfChg() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.registerBen();
+    fixture.send(fixture.annaPeer, "RAPTOR:2:3|JOIN-2-1-3~target:Cam" + kIdsAnna);
+    std::string camKey = makeKeyArgs(2, "Cam", "group", true, false, 100, false, true);
+    std::string fohKey = makeKeyArgs(3, "FOH", "group", true, false, 80, false, true);
+    std::string benKey = makeKeyArgs(4, "Ben", "client", true, false, 100, false, true);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:15|ADD-KEY-3-3-4~target:Cam~position:2" + kIdsAnna) ==
+          "RAPTOR:2:15|0~ADD-KEY-3-3-34~keysRev:3~keys:4" + kStageKey + camKey + fohKey + benKey);
+    CHECK(fixture.readConfig().find("key \"Cam\"") != std::string::npos);
+    CHECK(fixture.getSentTexts(kAnnaId, "CONF-CHG").size() == 1);
+    CHECK(fixture.getSentTexts(kAnnaId, "CONF-CHG")[0].find("~keysRev:3~keys:4") != std::string::npos);
+    CHECK(fixture.getSentTexts(kBenId, "CONF-CHG").size() == 1);
+    CHECK(fixture.configSeenCount == 1);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:16|ADD-KEY-3-3-3~target:Ben" + kIdsAnna)
+              .starts_with("RAPTOR:2:16|409~ADD-KEY-3-3-35~error:already a key~keysRev:3~keys:4"));
+}
+
+void testAddKeyRefusals() {
+    Fixture fixture;
+    fixture.registerAnna();
+    std::string keysText = "~keysRev:1~keys:3" + kStageKey + kFohKey + kBenKey;
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:4|ADD-KEY-3-3-3~target:Monitors" + kIdsAnna) ==
+          "RAPTOR:2:4|404~ADD-KEY-3-3-27~error:unknown target" + keysText);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:5|ADD-KEY-3-3-3~target:Anna" + kIdsAnna) ==
+          "RAPTOR:2:5|422~ADD-KEY-3-3-27~error:target is the sender" + keysText);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:6|ADD-KEY-3-3-4~target:Cam~position:5" + kIdsAnna)
+              .starts_with("RAPTOR:2:6|422~ADD-KEY-3-3-27~error:"));
+    CHECK(fixture.readConfig() == kConfigText);
+    CHECK(fixture.getSentTexts(kAnnaId, "CONF-CHG").empty());
+}
+
+void testRemoveKeyKeepsChangedStateAsAdhoc() {
+    Fixture fixture;
+    fixture.registerAnna();
+    std::string benKey = makeKeyArgs(2, "Ben", "client", true, false, 100, false, true);
+    std::string fohKey = makeKeyArgs(3, "FOH", "group", true, false, 80, true, false);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:17|REMOVE-KEY-3-4-3~target:FOH" + kIdsAnna) ==
+          "RAPTOR:2:17|0~REMOVE-KEY-3-4-26~keysRev:2~keys:3" + kStageKey + benKey + fohKey);
+    CHECK(fixture.readConfig().find("key \"FOH\"") == std::string::npos);
+    CHECK(fixture.getSentTexts(kAnnaId, "CONF-CHG").size() == 1);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:18|REMOVE-KEY-3-4-3~target:FOH" + kIdsAnna)
+              .starts_with("RAPTOR:2:18|404~REMOVE-KEY-3-4-27~error:not a configured key~keysRev:2"));
+}
+
+void testRemoveKeyWriteFailureChangesNothing() {
+    Fixture fixture;
+    fixture.saveConfigError = "server.hcl: write failed";
+    fixture.registerAnna();
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:17|REMOVE-KEY-3-4-3~target:FOH" + kIdsAnna) ==
+          "RAPTOR:2:17|500~REMOVE-KEY-3-4-27~error:server.hcl\\c write failed~keysRev:1~keys:3" + kStageKey + kFohKey + kBenKey);
+    CHECK(fixture.readConfig() == kConfigText);
+}
+
 } // namespace
 
 int main() {
@@ -304,5 +364,9 @@ int main() {
     testReloadAppliesConfigAndSendsConfChg();
     testReloadInvalidConfigKeepsOld();
     testReloadFromUnknownClientForbidden();
+    testAddKeyEditsConfigAndSendsConfChg();
+    testAddKeyRefusals();
+    testRemoveKeyKeepsChangedStateAsAdhoc();
+    testRemoveKeyWriteFailureChangesNothing();
     std::puts("server_v2_test: all passed");
 }

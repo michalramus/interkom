@@ -26,6 +26,7 @@ struct ServerCommandsV2Options {
     std::function<void(std::function<void()> task)> post;
     std::string configPath; // server.hcl, for RELOAD, ADD-KEY and REMOVE-KEY
     std::function<void()> markConfigSeen; // after a RELOAD or key edit, so the file watch skips that file; may be empty
+    DocumentSaveFunction saveConfigDocument; // how key edits save server.hcl; empty saves the file
 };
 
 // Handles v2 requests from clients: sessions, key state, config and alarms. Control thread only.
@@ -56,10 +57,14 @@ private:
     using KeysByClientId = std::map<std::string, std::vector<ClientKey>>;
 
     protocol::Frame handleReload(const protocol::Frame& request);
+    protocol::Frame handleKeyEdit(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
     void endSession(const SessionV2& session);
     Args getKeyStateArgs(const std::string& clientId) const;
+    // A response with the client's full key state; error codes add the message.
+    protocol::Frame makeKeyStateResponse(const protocol::Frame& request, const std::string& clientId, std::uint32_t responseCode,
+                                         std::string message) const;
     Args getClientConfigArgs(const SessionV2& session) const;
     // Sends TALKERS to every session whose list changed, or to this one in any case.
     void sendChangedTalkers(const std::string& forcedClientId = {});
