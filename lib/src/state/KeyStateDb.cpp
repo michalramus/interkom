@@ -193,9 +193,18 @@ std::optional<std::string> writeClientEntries(hcl::HclDocument& document, const 
 KeyRemoval removeConfigKeyKeepingState(KeyStateDb& db, const std::string& configPath, const std::string& clientName,
                                        const std::string& target, const DocumentSaveFunction& saveFunction) {
     KeyRemoval removal;
+    hcl::ParseResult previousConfig = hcl::HclDocument::loadFile(configPath);
     removal.configEdit = removeConfigKey(configPath, clientName, target, saveFunction);
-    if (removal.configEdit.isOk()) {
-        removal.stateError = db.demoteKey(*removal.configEdit.previousSettings, clientName, target);
+    if (!removal.configEdit.isOk()) return removal;
+    removal.stateError = db.demoteKey(*removal.configEdit.previousSettings, clientName, target);
+    if (!removal.stateError || db.hasAppliedLastWrite()) return removal;
+    std::optional<hcl::HclError> revertError =
+        previousConfig.isOk() ? (saveFunction ? saveFunction(*previousConfig.document, configPath) : previousConfig.document->saveFile(configPath))
+                              : previousConfig.error;
+    if (revertError) {
+        removal.revertError = revertError->message;
+    } else {
+        removal.isConfigReverted = true;
     }
     return removal;
 }

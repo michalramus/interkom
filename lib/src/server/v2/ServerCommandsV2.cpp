@@ -293,6 +293,15 @@ protocol::Frame ServerCommandsV2::handleKeyEdit(const SessionV2& session, const 
     } else {
         KeyRemoval removal = removeConfigKeyKeepingState(keyStateDb_, options_.configPath, clientName, *target, options_.saveConfigDocument);
         if (removal.stateError) options_.writeLog("state: " + removal.stateError->message);
+        if (removal.isConfigReverted) {
+            if (options_.markConfigSeen) options_.markConfigSeen();
+            return answer(protocol::code::kInternalError, removal.stateError->message + "; nothing changed");
+        }
+        if (removal.revertError) {
+            options_.writeLog("config: CONFIG REVERT FAILED, " + options_.configPath + " lacks key \"" + *target + "\" of " + clientName +
+                              " but the state still has it: " + *removal.revertError);
+            return answer(protocol::code::kInternalError, removal.stateError->message + "; config revert failed: " + *removal.revertError);
+        }
         editResult = std::move(removal.configEdit);
     }
     if (editResult.isOk()) {

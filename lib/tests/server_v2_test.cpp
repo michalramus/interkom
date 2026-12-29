@@ -104,6 +104,8 @@ struct Fixture {
     std::vector<std::string> logLines;
     int configSeenCount = 0;
     std::optional<std::string> saveConfigError; // makes config saves fail
+    int configSaveCount = 0;
+    int failingConfigSaveNumber = 0; // makes only this config save fail, counted from 1
     PeerRef annaPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.1"), 40000);
     PeerRef benPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.2"), 40000);
 
@@ -124,6 +126,7 @@ struct Fixture {
         options.markConfigSeen = [this] { ++configSeenCount; };
         options.saveConfigDocument = [this](const hcl::HclDocument& document, const std::string& path) -> std::optional<hcl::HclError> {
             if (saveConfigError) return hcl::HclError{hcl::HclError::Kind::Io, *saveConfigError};
+            if (++configSaveCount == failingConfigSaveNumber) return hcl::HclError{hcl::HclError::Kind::Io, "server.hcl: revert failed"};
             return document.saveFile(path);
         };
         server.emplace(settings, *keyStateDb, sender, options);
@@ -365,6 +368,34 @@ void testRemoveKeyWriteFailureChangesNothing() {
     CHECK(fixture.readConfig() == kConfigText);
 }
 
+void testRemoveKeyStateFailureRevertsConfig() {
+    Fixture fixture;
+    fixture.keyStateDb->setSaveFunction([](const hcl::HclDocument&, const std::string&) {
+        return std::optional<hcl::HclError>(hcl::HclError{hcl::HclError::Kind::Io, "state.hcl: write failed"});
+    });
+    fixture.registerAnna();
+    int configSeenBefore = fixture.configSeenCount;
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:17|REMOVE-KEY-3-4-3~target:FOH" + kIdsAnna) ==
+          "RAPTOR:2:17|500~REMOVE-KEY-3-4-27~error:state.hcl\\c write failed; nothing changed~keysRev:1~keys:3" + kStageKey + kFohKey +
+              kBenKey);
+    CHECK(fixture.readConfig() == kConfigText);
+    CHECK(fixture.configSeenCount == configSeenBefore + 1);
+    CHECK(fixture.getSentTexts(kAnnaId, "CONF-CHG").empty());
+}
+
+void testRemoveKeyRevertFailureLogsLoudly() {
+    Fixture fixture;
+    fixture.keyStateDb->setSaveFunction([](const hcl::HclDocument&, const std::string&) {
+        return std::optional<hcl::HclError>(hcl::HclError{hcl::HclError::Kind::Io, "state.hcl: write failed"});
+    });
+    fixture.failingConfigSaveNumber = 2;
+    fixture.registerAnna();
+    std::string response = fixture.send(fixture.annaPeer, "RAPTOR:2:17|REMOVE-KEY-3-4-3~target:FOH" + kIdsAnna);
+    CHECK(response.starts_with("RAPTOR:2:17|500~REMOVE-KEY-3-4-27~error:state.hcl\\c write failed; config revert failed\\c "
+                               "server.hcl\\c revert failed~"));
+    CHECK(fixture.hasLogLine("CONFIG REVERT FAILED"));
+}
+
 void testAlarmForwardsAndRefuses() {
     Fixture fixture;
     fixture.registerAnna();
@@ -499,6 +530,8 @@ int main() {
     testAddKeyRefusals();
     testRemoveKeyKeepsChangedStateAsAdhoc();
     testRemoveKeyWriteFailureChangesNothing();
+    testRemoveKeyStateFailureRevertsConfig();
+    testRemoveKeyRevertFailureLogsLoudly();
     testAlarmForwardsAndRefuses();
     testSetVolumeAndGainFrames();
     testAdminJoinThenAppliedClientLeaveDropsSlot();

@@ -63,10 +63,12 @@ class KeyStateDb;
 struct KeyRemoval {
     KeyEditResult configEdit;
     std::optional<KeyStateError> stateError; // the demote failed after the config was edited
+    bool isConfigReverted = false;            // the config edit was undone after the demote failed
+    std::optional<std::string> revertError;   // undoing the config edit failed too
 };
 
 // Removes the client's key from the config file first, then demotes it in the state with the settings from before the edit.
-// If the config edit fails, the state is not touched.
+// If the config edit fails, the state is not touched; if the demote fails, the previous config is saved back.
 KeyRemoval removeConfigKeyKeepingState(KeyStateDb& db, const std::string& configPath, const std::string& clientName,
                                        const std::string& target, const DocumentSaveFunction& saveFunction = {});
 
