@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config/ServerConfigFile.hpp"
+#include "state/IsoTime.hpp"
 
 #include <chrono>
 #include <functional>
@@ -28,11 +29,6 @@ struct UnknownClientState {
 
     bool operator==(const UnknownClientState& other) const = default;
 };
-
-using StateTime = std::chrono::system_clock::time_point;
-
-// `2026-12-28T20:15:00Z`.
-std::string formatIsoUtc(StateTime time);
 
 class StateDb;
 struct StateLoadResult;
