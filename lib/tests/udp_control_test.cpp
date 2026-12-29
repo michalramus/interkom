@@ -150,10 +150,18 @@ struct ServerFixture {
         return taskResult.get();
     }
 
-    // Moves the fake clock and gives the poll timer time to see it.
-    void advanceClock(std::chrono::milliseconds step) {
-        clockMs += step.count();
-        std::this_thread::sleep_for(20ms);
+    // Moves the fake clock; the poll timer sees it within its interval.
+    void advanceClock(std::chrono::milliseconds step) { clockMs += step.count(); }
+
+    // Polls the condition on the server thread until it holds or the timeout passes.
+    template <typename Function>
+    bool waitUntil(Function condition, std::chrono::milliseconds timeout = 2000ms) {
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (runOnServer(condition)) return true;
+            std::this_thread::sleep_for(1ms);
+        }
+        return runOnServer(condition);
     }
 
     std::size_t getRequestCount() {
@@ -319,7 +327,7 @@ void testResendDelivery() {
     CHECK(getFrameId(client.receiveText()) == firstFrameId);
     CHECK(!fixture.isCalled(result));
     fixture.advanceClock(3000ms);
-    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    CHECK(fixture.waitUntil([&] { return result->isCalled; }) && !fixture.hasResponse(result));
     CHECK(!client.receiveText(30ms));
     fixture.advanceClock(1000ms);
     CHECK(!client.receiveText(30ms));
@@ -336,7 +344,7 @@ void testOnceDelivery() {
     fixture.advanceClock(1000ms);
     CHECK(!client.receiveText(30ms));
     fixture.advanceClock(4000ms);
-    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    CHECK(fixture.waitUntil([&] { return result->isCalled; }) && !fixture.hasResponse(result));
 }
 
 void testStateDelivery() {
@@ -356,8 +364,7 @@ void testStateDelivery() {
 
     // A response to any attempt answers the request.
     client.sendText(makeOkText(secondFrameId, "TALK-2-3"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.hasResponse(result));
+    CHECK(fixture.waitUntil([&] { return result->response.has_value(); }));
     CHECK(fixture.runOnServer([&] { return result->response->frameId; }) == secondFrameId);
     fixture.advanceClock(1000ms);
     CHECK(!client.receiveText(30ms));
@@ -385,11 +392,9 @@ void testLatestDelivery() {
     fixture.advanceClock(1000ms);
     CHECK(getFrameId(client.receiveText()) == newerFrameId);
     client.sendText(makeOkText(olderFrameId, "TALKERS-2-6"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(!fixture.isCalled(newerResult));
     client.sendText(makeOkText(newerFrameId, "TALKERS-2-6"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.hasResponse(newerResult));
+    CHECK(fixture.waitUntil([&] { return newerResult->response.has_value(); }));
+    CHECK(fixture.runOnServer([&] { return newerResult->response->frameId; }) == newerFrameId);
 }
 
 void testResponsesMatchedByFrameId() {
@@ -404,10 +409,10 @@ void testResponsesMatchedByFrameId() {
     std::uint32_t gainFrameId = getFrameId(client.receiveText());
     client.sendText(makeOkText(4000, "SET-GAIN-4-2"));
     client.sendText(makeOkText(gainFrameId, "SET-GAIN-4-2"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.hasResponse(gainResult) && !fixture.isCalled(volumeResult));
+    CHECK(fixture.waitUntil([&] { return gainResult->response.has_value(); }));
+    CHECK(!fixture.isCalled(volumeResult));
     client.sendText("RAPTOR:2:" + std::to_string(volumeFrameId) + "|422~SET-VOLUME-4-1-0");
-    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.waitUntil([&] { return volumeResult->response.has_value(); }));
     CHECK(fixture.runOnServer([&] { return volumeResult->response->responseCode == 422u; }));
 }
 
@@ -426,12 +431,10 @@ void testRequestsFollowSessionPeer() {
 
     // A session that is gone ends its requests.
     fixture.setSessionPeer(kSessionAnna, std::nullopt);
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    CHECK(fixture.waitUntil([&] { return result->isCalled; }) && !fixture.hasResponse(result));
     auto noSessionResult = std::make_shared<DeliveryResult>();
     fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), noSessionResult);
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.isCalled(noSessionResult));
+    CHECK(fixture.waitUntil([&] { return noSessionResult->isCalled; }));
 }
 
 void testCancelAndDropRequests() {
@@ -576,13 +579,12 @@ void testWebSocketCarriesServerRequests() {
     fixture.advanceClock(1000ms);
     CHECK(!client.readText(50ms));
     client.sendText(makeOkText(frameId, "SET-VOLUME-4-1"));
-    std::this_thread::sleep_for(20ms);
-    CHECK(fixture.hasResponse(result));
+    CHECK(fixture.waitUntil([&] { return result->response.has_value(); }));
 
     client.sendFrame(0x88, std::string("\x03\xE8", 2));
     std::optional<std::pair<std::uint8_t, std::string>> closeFrame = client.readFrame();
     CHECK(closeFrame && closeFrame->first == 0x8);
-    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.waitUntil([&] { return !fixture.handler.closedPeers.empty(); }));
     CHECK(fixture.runOnServer([&] { return fixture.handler.closedPeers == std::vector<PeerRef>{webSocketPeer}; }));
 }
 
