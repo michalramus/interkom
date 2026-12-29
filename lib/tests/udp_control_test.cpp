@@ -114,6 +114,7 @@ struct FakeHandler : PeerHandler {
         return peerIt->second;
     }
     void onPeerClosed(const PeerRef& peer) override { closedPeers.push_back(peer); }
+    void onFrameIdsWrapped() override { ++frameIdWrapCount; }
 };
 
 // What a server request's callback got.
@@ -131,7 +132,7 @@ struct ServerFixture {
     FakeHandler handler;
     std::thread serverThread;
 
-    ServerFixture() : server(serverIo, makeConfig()) {
+    explicit ServerFixture(std::uint32_t firstFrameId = 1) : server(serverIo, makeConfig(firstFrameId)) {
         handler.server = &server;
         server.start(handler);
         serverThread = std::thread([this] { serverIo.run(); });
@@ -145,8 +146,9 @@ struct ServerFixture {
         serverThread.join();
     }
 
-    UdpControlServerConfig makeConfig() {
+    UdpControlServerConfig makeConfig(std::uint32_t firstFrameId) {
         UdpControlServerConfig config;
+        config.firstFrameId = firstFrameId;
         config.bindAddress = "127.0.0.1";
         config.controlPort = 0;
         config.pollInterval = 2ms;
@@ -416,6 +418,28 @@ void testStateDeliveryForgetsOldAttempts() {
     client.sendText(makeOkText(latestFrameId, "TALK-2-3"));
     CHECK(fixture.waitUntil([&] { return result->response.has_value(); }));
     CHECK(fixture.runOnServer([&] { return result->response->frameId; }) == latestFrameId);
+}
+
+void testFrameIdWrapEndsSessions() {
+    ServerFixture fixture(0xFFFFFFFEu);
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto firstResult = std::make_shared<DeliveryResult>();
+    auto lastResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), firstResult);
+    CHECK(getFrameId(client.receiveText()) == 0xFFFFFFFEu);
+    CHECK(fixture.runOnServer([&] { return fixture.handler.frameIdWrapCount; }) == 0);
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), lastResult);
+    CHECK(getFrameId(client.receiveText()) == 0xFFFFFFFFu);
+
+    // All sessions end and the ids restart at 1.
+    CHECK(fixture.waitUntil([&] { return fixture.handler.frameIdWrapCount == 1; }));
+    CHECK(fixture.isCalled(firstResult) && !fixture.hasResponse(firstResult));
+    CHECK(fixture.isCalled(lastResult) && !fixture.hasResponse(lastResult));
+    CHECK(fixture.runOnServer([&] { return fixture.server.getPendingRequestCount() == 0; }));
+    auto restartedResult = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), restartedResult);
+    CHECK(getFrameId(client.receiveText()) == 1u);
 }
 
 void testLatestDelivery() {
@@ -728,6 +752,7 @@ int main() {
     testOnceDelivery();
     testStateDelivery();
     testStateDeliveryForgetsOldAttempts();
+    testFrameIdWrapEndsSessions();
     testLatestDelivery();
     testResponsesMatchedByFrameId();
     testMismatchedResponsesIgnored();

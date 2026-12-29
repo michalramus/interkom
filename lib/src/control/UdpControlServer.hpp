@@ -38,6 +38,8 @@ public:
     virtual std::optional<PeerRef> getSessionPeer(const SessionKey& session) const = 0;
     // A WebSocket connection closed.
     virtual void onPeerClosed(const PeerRef&) {}
+    // The frame ids ran out and restart at 1, so every session must end.
+    virtual void onFrameIdsWrapped() {}
     // Called every tickInterval, e.g. for session expiry.
     virtual void onTick() {}
 };
@@ -51,6 +53,7 @@ struct UdpControlServerConfig {
     std::chrono::milliseconds pollInterval{50};     // how often pending requests are checked
     std::chrono::milliseconds tickInterval{1000};
     std::chrono::milliseconds attemptLifetime{15000}; // a state request forgets older frame ids
+    std::uint32_t firstFrameId = 1;
     ResponseCacheConfig cache;
     std::function<SteadyTime()> getNow; // empty means the steady clock
 };
@@ -122,6 +125,7 @@ private:
     void endAllPendingRequests();
     void finishRequest(RequestHandle requestHandle, std::optional<protocol::Frame> response);
     std::uint32_t takeFrameId();
+    void endAllSessions();
     void sendText(const PeerRef& peer, std::string text);
 
     asio::io_context& ioContext_;
@@ -135,7 +139,7 @@ private:
     std::array<char, 65536> receiveBuffer_{};
     asio::ip::udp::endpoint senderEndpoint_;
     ResponseCache cache_;
-    std::uint32_t nextFrameId_ = 1;
+    std::uint32_t nextFrameId_;
     RequestHandle nextRequestHandle_ = 1;
     std::map<RequestHandle, PendingRequest> pendingRequests_;
     std::map<std::uint32_t, RequestHandle> requestHandlesByFrameId_;

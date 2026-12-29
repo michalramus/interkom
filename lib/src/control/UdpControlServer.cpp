@@ -22,7 +22,7 @@ std::optional<SessionKey> findSessionKey(const protocol::Frame& request) {
 
 UdpControlServer::UdpControlServer(asio::io_context& ioContext, UdpControlServerConfig config)
     : ioContext_(ioContext), config_(std::move(config)), socket_(ioContext), tickTimer_(ioContext), pollTimer_(ioContext),
-      cache_(config_.cache) {}
+      cache_(config_.cache), nextFrameId_(config_.firstFrameId) {}
 
 UdpControlServer::~UdpControlServer() {
     stop();
@@ -284,8 +284,20 @@ void UdpControlServer::finishRequest(RequestHandle requestHandle, std::optional<
 
 std::uint32_t UdpControlServer::takeFrameId() {
     std::uint32_t frameId = nextFrameId_;
-    nextFrameId_ = frameId == 0xFFFFFFFFu ? 1 : frameId + 1;
+    if (frameId != 0xFFFFFFFFu) {
+        nextFrameId_ = frameId + 1;
+        return frameId;
+    }
+    nextFrameId_ = 1;
+    asio::post(ioContext_, [this] { endAllSessions(); });
     return frameId;
+}
+
+// Posted, because the wrap happens while a request is being sent.
+void UdpControlServer::endAllSessions() {
+    if (isStopped_) return;
+    endAllPendingRequests();
+    if (handler_ != nullptr) handler_->onFrameIdsWrapped();
 }
 
 void UdpControlServer::sendText(const PeerRef& peer, std::string text) {
