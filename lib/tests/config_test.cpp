@@ -376,6 +376,12 @@ void aggregates() {
     client = {};
     client.bindAddress.clear();
     CHECK(validate(client));
+    client = {};
+    client.bindAddress = "::";
+    CHECK(validate(client));
+    client = {};
+    client.bindAddress = "127.0.0.1";
+    CHECK(!validate(client));
 
     client = {};
     client.rtPriorityOffset = 98;
@@ -434,6 +440,12 @@ void aggregates() {
     server = {};
     server.bindAddress.clear();
     CHECK(validate(server));
+    server = {};
+    server.bindAddress = "::";
+    CHECK(validate(server));
+    server = {};
+    server.bindAddress = "10.0.0.5";
+    CHECK(!validate(server));
 }
 
 } // namespace
