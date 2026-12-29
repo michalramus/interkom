@@ -88,9 +88,8 @@ std::optional<control::PeerRef> ServerAppV2::getSessionPeer(const control::Sessi
 void ServerAppV2::onFrameIdsWrapped() { commands_->onFrameIdsWrapped(); }
 
 void ServerAppV2::onTick() {
-    if (configWatcher_.hasChanged()) {
-        if (std::optional<std::string> error = commands_->reloadSettings()) options_.writeLog("reload: " + *error);
-    }
+    // A failed reload is logged by reloadSettings.
+    if (configWatcher_.hasChanged()) commands_->reloadSettings();
     commands_->onTick();
     core_->onTick();
     engine_.releaseRetired();

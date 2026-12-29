@@ -7,6 +7,7 @@
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -98,6 +99,8 @@ struct Server {
     asio::io_context controlIo;
     std::unique_ptr<v2::ServerAppV2> app;
     std::thread controlThread;
+    mutable std::mutex logMutex;
+    std::vector<std::string> logLines;
 
     Server() {
         v2::ServerLoadResult loaded = v2::ServerConfigFile::loadFile(configDir.configPath);
@@ -109,10 +112,18 @@ struct Server {
         keyStateDb.emplace(std::move(*state.db));
         app = std::make_unique<v2::ServerAppV2>(
             controlIo, settings, *keyStateDb,
-            v2::ServerAppV2Options{.configPath = configDir.configPath, .controlPort = 0, .rtpPort = 0, .isRealtime = false,
-                                   .writeLog = [](const std::string&) {}});
+            v2::ServerAppV2Options{.configPath = configDir.configPath, .controlPort = 0, .rtpPort = 0, .configPollInterval = 20ms,
+                                   .isRealtime = false, .writeLog = [this](const std::string& line) {
+                                       std::lock_guard lock(logMutex);
+                                       logLines.push_back(line);
+                                   }});
         CHECK(!app->start().has_value());
         controlThread = std::thread([this] { controlIo.run(); });
+    }
+    // How many log lines contain the text.
+    int countLogLines(const std::string& text) const {
+        std::lock_guard lock(logMutex);
+        return static_cast<int>(std::ranges::count_if(logLines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
     }
     ~Server() {
         asio::post(controlIo, [this] {
@@ -277,9 +288,24 @@ void testGroupTalkLeaveDimAndOutOfRange() {
     CHECK(ben.hearsSample(1000 + 4000));
 }
 
+void testConfigFileChangeIsReloaded() {
+    Server server;
+    FakeClient anna(server, kAnnaId, 11, 1000);
+    std::string changedConfigText = kConfigText + "group \"FOH\" {}\n";
+    std::ofstream(server.configDir.configPath) << changedConfigText;
+    CHECK(waitUntil([&] { return server.countLogLines("config: reloaded") == 1; }));
+    CHECK(anna.registerSession().find("~groups:Stage,FOH~") != std::string::npos);
+
+    std::ofstream(server.configDir.configPath) << "group {";
+    CHECK(waitUntil([&] { return server.countLogLines("reload failed") == 1; }));
+    std::this_thread::sleep_for(200ms);
+    CHECK(server.countLogLines("reload") == 2);
+}
+
 } // namespace
 
 int main() {
+    testConfigFileChangeIsReloaded();
     testGroupTalkLeaveDimAndOutOfRange();
     std::cout << "server_e2e_test ok\n";
     return 0;
