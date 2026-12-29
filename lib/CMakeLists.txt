@@ -10,6 +10,7 @@ add_library(interkom_core STATIC
     src/config/ConfigWatcher.cpp
     src/state/StateDb.cpp
     src/state/IsoTime.cpp
+    src/state/KeyStateDb.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp

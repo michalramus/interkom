@@ -57,6 +57,12 @@ target_compile_definitions(state_db_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_
 target_compile_options(state_db_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME state_db COMMAND state_db_test)
 
+add_executable(key_state_db_test key_state_db_test.cpp)
+target_link_libraries(key_state_db_test PRIVATE interkom_core)
+target_compile_definitions(key_state_db_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_compile_options(key_state_db_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME key_state_db COMMAND key_state_db_test)
+
 add_executable(dsp_test dsp_test.cpp)
 target_link_libraries(dsp_test PRIVATE interkom_core)
 target_compile_options(dsp_test PRIVATE ${INTERKOM_WARNINGS})
