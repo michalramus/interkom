@@ -58,6 +58,7 @@ private:
 
     protocol::Frame handleReload(const protocol::Frame& request);
     protocol::Frame handleKeyEdit(const SessionV2& session, const protocol::Frame& request);
+    protocol::Frame handleAlarm(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
     void endSession(const SessionV2& session);

@@ -14,6 +14,8 @@ namespace {
 constexpr std::uint32_t kClassSession = 1;
 constexpr std::uint32_t kClassKeys = 2;
 constexpr std::uint32_t kClassConfig = 3;
+constexpr std::uint32_t kClassDevice = 4;
+constexpr std::uint32_t kMaxAlarmSeconds = 60;
 
 const char* getFlagText(bool isSet) {
     return isSet ? "1" : "0";
@@ -89,8 +91,9 @@ std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRe
     if (request.commandClass == kClassSession && request.commandId == 1) return handleRegister(peer, request);
     if (request.commandClass == kClassConfig && request.commandId == 2) return handleReload(request);
     const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
+    bool isAlarm = request.commandClass == kClassDevice && request.commandId == 3;
     bool isKeyEdit = request.commandClass == kClassConfig && (request.commandId == 3 || request.commandId == 4);
-    bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5) || isKeyEdit;
+    bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5) || isKeyEdit || isAlarm;
     if (commandInfo == nullptr || !commandInfo->isSessionRequired || !isImplemented) {
         return makeErrorResponse(request, protocol::code::kUnknownCommand, "not implemented");
     }
@@ -107,6 +110,8 @@ std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRe
         response = handleStateCommand(*session, request);
     } else if (isKeyEdit) {
         response = handleKeyEdit(*session, request);
+    } else if (isAlarm) {
+        response = handleAlarm(*session, request);
     } else {
         response = protocol::makeResponse(request, protocol::code::kOk);
     }
@@ -298,6 +303,26 @@ protocol::Frame ServerCommandsV2::handleKeyEdit(const SessionV2& session, const 
         options_.writeLog("config: " + editResult.error);
         return answer(protocol::code::kInternalError, editResult.error);
     }
+}
+
+protocol::Frame ServerCommandsV2::handleAlarm(const SessionV2& session, const protocol::Frame& request) {
+    if (!session.isKnown) return makeErrorResponse(request, protocol::code::kForbidden, "unknown client");
+    const std::string* target = request.getArg("target");
+    if (target == nullptr) return makeErrorResponse(request, protocol::code::kInvalidArgument, "target missing");
+    std::optional<TargetKind> targetKind = settings_.findTargetKind(*target);
+    if (!targetKind) return makeErrorResponse(request, protocol::code::kNotFound, "unknown target");
+    if (*targetKind == TargetKind::Group) return makeErrorResponse(request, protocol::code::kInvalidArgument, "target is a group");
+    std::optional<std::uint32_t> duration = parseUint(request.getArg("duration"));
+    if (!duration || *duration > kMaxAlarmSeconds) return makeErrorResponse(request, protocol::code::kInvalidArgument, "duration out of range");
+    const SessionV2* targetSession = sessionTable_.findSessionByName(*target);
+    if (targetSession == nullptr) return makeErrorResponse(request, protocol::code::kTargetOffline, "target not connected");
+    protocol::Frame alarm;
+    alarm.command = "ALARM";
+    alarm.commandClass = kClassDevice;
+    alarm.commandId = 3;
+    alarm.args = {{"from", session.name}, {"duration", std::to_string(*duration)}};
+    requestSender_.sendRequest(targetSession->key, std::move(alarm), protocol::Delivery::Resend, [](std::optional<protocol::Frame>) {});
+    return protocol::makeResponse(request, protocol::code::kOk);
 }
 
 protocol::Frame ServerCommandsV2::makeKeyStateResponse(const protocol::Frame& request, const std::string& clientId,

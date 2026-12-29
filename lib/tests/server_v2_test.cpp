@@ -351,6 +351,29 @@ void testRemoveKeyWriteFailureChangesNothing() {
     CHECK(fixture.readConfig() == kConfigText);
 }
 
+void testAlarmForwardsAndRefuses() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.registerBen();
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:19|ALARM-4-3-4~target:Ben~duration:5" + kIdsAnna) == "RAPTOR:2:19|0~ALARM-4-3-0");
+    CHECK(fixture.sender.getLatestText().ends_with("|ALARM-4-3-2~from:Anna~duration:5"));
+    CHECK(fixture.sender.sentRequests.back().session.clientId == kBenId);
+    CHECK(fixture.sender.sentRequests.back().delivery == protocol::Delivery::Resend);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:20|ALARM-4-3-4~target:Stage~duration:5" + kIdsAnna) ==
+          "RAPTOR:2:20|422~ALARM-4-3-1~error:target is a group");
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:21|ALARM-4-3-4~target:Cleo~duration:10" + kIdsAnna) ==
+          "RAPTOR:2:21|480~ALARM-4-3-1~error:target not connected");
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:22|ALARM-4-3-4~target:Monitors~duration:5" + kIdsAnna) ==
+          "RAPTOR:2:22|404~ALARM-4-3-1~error:unknown target");
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:23|ALARM-4-3-4~target:Ben~duration:61" + kIdsAnna) ==
+          "RAPTOR:2:23|422~ALARM-4-3-1~error:duration out of range");
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:24|ALARM-4-3-4~target:Anna~duration:0" + kIdsAnna) == "RAPTOR:2:24|0~ALARM-4-3-0");
+    CHECK(fixture.sender.getLatestText().ends_with("|ALARM-4-3-2~from:Anna~duration:0"));
+    fixture.send(fixture.benPeer, "RAPTOR:2:1|REGISTER-1-1-6~type:hardware~clientId:" + kUnknownId + "~ssrc:5~link:wifi~appVersion:2.0.0~instance:u1");
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:2|ALARM-4-3-4~target:Ben~duration:5~clientId:" + kUnknownId + "~instance:u1") ==
+          "RAPTOR:2:2|403~ALARM-4-3-1~error:unknown client");
+}
+
 } // namespace
 
 int main() {
@@ -368,5 +391,6 @@ int main() {
     testAddKeyRefusals();
     testRemoveKeyKeepsChangedStateAsAdhoc();
     testRemoveKeyWriteFailureChangesNothing();
+    testAlarmForwardsAndRefuses();
     std::puts("server_v2_test: all passed");
 }
