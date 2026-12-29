@@ -157,6 +157,16 @@ void ConfigReader::readUint(std::string_view name, std::uint32_t& target) {
     }
 }
 
+void ConfigReader::readNumber(std::string_view name, double& target) {
+    if (const hcl::Attribute* attribute = findReadableAttribute(name)) {
+        if (!attribute->value.value->isNumber()) {
+            setError(attribute->line, "attribute '" + std::string(name) + "' must be a number");
+            return;
+        }
+        target = attribute->value.value->getDouble();
+    }
+}
+
 void ConfigReader::readBool(std::string_view name, bool& target) {
     if (const hcl::Attribute* attribute = findReadableAttribute(name)) {
         if (!attribute->value.value->isBool()) {

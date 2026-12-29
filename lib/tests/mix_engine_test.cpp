@@ -168,17 +168,35 @@ class Harness {
     std::thread mixThread_;
 };
 
-// Everyone in one group, with optional per-client state.
-Routing makeGroupRouting(std::map<std::string, GroupState> statesById = {}) {
-    std::vector<RoutingClient> routingClients;
-    for (const char* clientId : {"A", "B", "C"}) {
-        RoutingClient routingClient{clientId, {"all"}, {}};
-        if (auto stateIt = statesById.find(clientId); stateIt != statesById.end()) {
-            routingClient.groupStates["all"] = stateIt->second;
+// One client's state in the one group of these tests.
+struct GroupState {
+    bool mute = false;
+    bool deaf = false;
+    int volume = 100;
+};
+
+// Everyone in one group: a listener hears every other unmuted client at its own volume, unless deaf.
+Routing makeAllRouting(const std::vector<std::string>& clientIds, const std::map<std::string, GroupState>& statesById) {
+    const auto getState = [&](const std::string& clientId) {
+        auto stateIt = statesById.find(clientId);
+        return stateIt == statesById.end() ? GroupState{} : stateIt->second;
+    };
+    std::map<std::string, std::vector<MixSource>> mixesByListener;
+    for (const std::string& listenerId : clientIds) {
+        std::vector<MixSource>& listenerMix = mixesByListener[listenerId];
+        if (getState(listenerId).deaf) continue;
+        for (const std::string& sourceId : clientIds) {
+            if (sourceId != listenerId && !getState(sourceId).mute) {
+                listenerMix.push_back({sourceId, getWeightFromVolume(getState(listenerId).volume)});
+            }
         }
-        routingClients.push_back(routingClient);
     }
-    return Routing{routingClients, {}};
+    return Routing(mixesByListener);
+}
+
+// Everyone in one group, with optional per-client state.
+Routing makeGroupRouting(const std::map<std::string, GroupState>& statesById = {}) {
+    return makeAllRouting({"A", "B", "C"}, statesById);
 }
 
 // True once the client's latest mix packet holds the expected constant sample.
@@ -331,16 +349,8 @@ void dspUpdatesApply() {
 }
 
 // Routing of one listener "L" hearing A and B, with optional per-client state.
-Routing makeListenerRouting(std::map<std::string, GroupState> statesById = {}) {
-    std::vector<RoutingClient> routingClients;
-    for (const char* clientId : {"A", "B", "L"}) {
-        RoutingClient routingClient{clientId, {"all"}, {}};
-        if (auto stateIt = statesById.find(clientId); stateIt != statesById.end()) {
-            routingClient.groupStates["all"] = stateIt->second;
-        }
-        routingClients.push_back(routingClient);
-    }
-    return Routing{routingClients, {}};
+Routing makeListenerRouting(const std::map<std::string, GroupState>& statesById = {}) {
+    return makeAllRouting({"A", "B", "L"}, statesById);
 }
 
 // A silent listener's mixer keeps advancing, so routing can change again after it went deaf.
@@ -442,11 +452,15 @@ void keepaliveTeachesSourceEndpoint() {
     MixEngine engine(server, MixEngineConfig{});
     CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
     CHECK(!engine.getSourceEndpoint("A").has_value());
+    CHECK(!engine.getLastRtpTime("A").has_value());
     RtpDemuxReceiver clientSocket{1};
     CHECK(clientSocket.start(kLoopback, 0));
     const UdpEndpoint serverEndpoint = *resolveEndpoint(kLoopback, server.getLocalPort());
+    const auto sendTime = std::chrono::steady_clock::now();
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getSourceEndpoint("A").has_value(); }));
+    CHECK(engine.getLastRtpTime("A") >= sendTime);
+    CHECK(engine.getLastRtpTime("A") <= std::chrono::steady_clock::now());
     CHECK(getEndpointPort(*engine.getSourceEndpoint("A")) == clientSocket.getLocalPort());
     engine.tick();
     CHECK(engine.getJitterStats("A")->received == 0);
@@ -471,6 +485,7 @@ void otherSourceIpIsRejected() {
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getRejectedPacketCount("A") == 2; }));
     CHECK(!engine.getSourceEndpoint("A").has_value());
+    CHECK(!engine.getLastRtpTime("A").has_value());
     engine.tick();
     CHECK(engine.getJitterStats("A")->received == 0);
 }

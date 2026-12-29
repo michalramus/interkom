@@ -4,14 +4,7 @@
 #include "client/ClientEffectiveConfig.hpp"
 #include "client/ClientSession.hpp"
 #include "config/ClientConfigFile.hpp"
-#include "control/ControlServer.hpp"
-#include "control/ServerProtocol.hpp"
-#include "control/SessionRegistry.hpp"
-#include "fake_graph.hpp"
 #include "fake_raptor_server.hpp"
-#include "server/ServerCommands.hpp"
-#include "server/ServerControlHandler.hpp"
-#include "server/ServerCore.hpp"
 
 #include <asio.hpp>
 
@@ -693,78 +686,6 @@ void testFrameIdWrapRenewsInstance() {
     CHECK(*registers[1].getArg("instance") == session.getInstance());
 }
 
-// The real server control side with a fake mix graph, on the test's io_context.
-struct RealServer {
-    asio::io_context& ioContext;
-    ServerSettings settings;
-    StateDb stateDb;
-    FakeGraph graph;
-    control::ControlServer controlServer{ioContext, control::ControlServerConfig{"127.0.0.1", 0, 300ms, 20ms}};
-    control::SessionRegistry registry{300s, [this](const std::string& clientId) {
-        return settings.findClient(clientId) != nullptr;
-    }};
-    ServerCore core{settings, stateDb, graph, ServerCoreOptions{.writeLog = [](const std::string&) {}}};
-    control::ServerProtocol protocol{controlServer, registry, core, 5004, [] { return std::chrono::steady_clock::now(); }};
-    ServerCommands commands{controlServer, registry, settings, stateDb, core,
-                            [] { return std::chrono::steady_clock::now(); }, [](const std::string&) {}};
-    ServerControlHandler handler{protocol, core, commands};
-
-    static ServerSettings loadSettings() {
-        const std::string serverText = "client \"" + kAnna + "\" { name = \"Anna\" }\nclient \"" + kBen +
-                                       "\" { name = \"Ben\" }\ngroup \"stage\" {\n  name = \"Stage\"\n  members = [\"" +
-                                       kAnna + "\", \"" + kBen + "\"]\n}\n";
-        ServerLoadResult loaded = ServerConfigFile::parse(serverText, "server.hcl");
-        CHECK(loaded.isOk());
-        return *loaded.settings;
-    }
-    static StateDb loadState() {
-        StateLoadResult loaded = StateDb::parse("", "state.hcl");
-        CHECK(loaded.isOk());
-        return std::move(*loaded.db);
-    }
-
-    explicit RealServer(asio::io_context& io) : ioContext(io), settings(loadSettings()), stateDb(loadState()) {
-        stateDb.setSaveFunction([](const hcl::HclDocument&, const std::string&) { return std::optional<hcl::HclError>{}; });
-        controlServer.start(handler);
-    }
-    ~RealServer() { controlServer.stop(); }
-};
-
-void testAgainstRealServer() {
-    asio::io_context ioContext;
-    RealServer server(ioContext);
-    RecordingEvents events;
-    ClientSessionConfig sessionConfig;
-    sessionConfig.clientId = kAnna;
-    sessionConfig.serverHost = "127.0.0.1";
-    sessionConfig.serverPort = server.controlServer.getLocalPort();
-    sessionConfig.tickInterval = 5ms;
-    ClientSession session(ioContext, sessionConfig, events);
-    session.start();
-    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
-    CHECK(events.configs[0].isKnown);
-    CHECK(events.configs[0].name == "Anna");
-    CHECK(events.configs[0].groups.size() == 1);
-    CHECK((events.configs[0].clients == std::vector<ClientPeer>{{kBen, "Ben"}}));
-
-    session.setMute("stage", true);
-    CHECK(runUntil(ioContext, [&] { return server.stateDb.getGroupState(kAnna, "stage").mute; }));
-    CHECK(events.getGroup("stage").isMuted);
-
-    CHECK(server.commands.requestClientState(kAnna, control::StateKind::Mute, "stage", false) == 0);
-    CHECK(runUntil(ioContext, [&] { return !events.getGroup("stage").isMuted; }));
-
-    session.startSendTo({.clientId = kBen});
-    CHECK(runUntil(ioContext, [&] {
-        return !events.sendStatuses.empty() && !events.sendStatuses.back().isPending;
-    }));
-    CHECK(events.sendStatuses.back().target.has_value());
-
-    CHECK(server.commands.requestClientVolume(kAnna, 70));
-    CHECK(runUntil(ioContext, [&] { return events.volumes == std::vector<std::uint32_t>{70}; }));
-    CHECK(events.errors.empty());
-}
-
 } // namespace
 
 int main() {
@@ -797,7 +718,6 @@ int main() {
     testUnknownServerCommandGets501();
     testStopSendsBye();
     testFrameIdWrapRenewsInstance();
-    testAgainstRealServer();
     std::cout << "client_session_test ok\n";
     return 0;
 }

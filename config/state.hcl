@@ -1,11 +1,19 @@
 # interkom live state. The server edits this file at runtime; comments are kept.
 
-# Per-group state of a known client (ids as in server.hcl); missing means not muted, not deaf, volume 100.
-client "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10" {
-  group "stage" {
-    mute   = false
-    deaf   = false
+# Per-key state of a known client (names as in server.hcl).
+# Missing means the key's autoJoin and autoTalk, volume 100.
+client "Anna" {
+  key "Stage" {
+    hear   = true
+    talk   = false
     volume = 100
+  }
+  # Joined outside the configured keys.
+  key "Cam" {
+    hear   = true
+    talk   = false
+    volume = 80
+    adhoc  = true
   }
 }
 

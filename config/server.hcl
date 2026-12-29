@@ -3,10 +3,10 @@
 server {
   # Name of this intercom, shown to clients.
   domainId = "studio-1"
-  # Address the TCP and UDP ports listen on.
+  # Address the ports listen on.
   bindAddress = "0.0.0.0"
-  # TCP port of the control protocol.
-  controlPort = 7000
+  # UDP port of the control protocol; WebSocket uses the same TCP port.
+  controlPort = 7700
   # Single UDP port for the audio of all clients.
   rtpPort = 5004
   # State file, relative to this file's directory.
@@ -19,6 +19,8 @@ server {
   statsIntervalS = 1
   # Realtime thread priority above the base, 0..98.
   rtPriorityOffset = 10
+  # How much a direct talk to a client lowers the rest of its mix, -60..0 dB.
+  dimDb = -12
 }
 
 # What both ends of a stream must agree on.
@@ -134,10 +136,15 @@ jitter "wifi" {
   storeChunks = 512
 }
 
-# A known client, by the id in its client.hcl.
-client "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10" {
-  # Display name.
-  name = "Anna"
+# Groups, by name. Names are unique across groups and clients.
+group "Stage" {}
+group "FOH" {}
+group "Cam" {}
+
+# A known client, by name.
+client "Anna" {
+  # The id in its client.hcl; binds the device to this client.
+  id = "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10"
   # Optional: forces this jitter profile, whatever the client reports.
   link = "wifi"
   # Optional: per-field changes on top of the profile.
@@ -155,16 +162,32 @@ client "7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10" {
       }
     }
   }
+  # Keys in display order: a group or another client. autoJoin and autoTalk are the start state; autoJoin defaults to true, autoTalk to false.
+  key "Stage" {
+    autoJoin = true
+  }
+  key "FOH" {
+    autoJoin = true
+  }
+  key "Ben" {
+    autoJoin = true
+  }
 }
 
-client "c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01" {
-  name = "Ben"
+client "Ben" {
+  id = "c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01"
+  key "Stage" {
+    autoJoin = true
+    autoTalk = true
+  }
 }
 
-# A group of clients.
-group "stage" {
-  # Display name.
-  name = "Stage"
-  # Client ids of the members.
-  members = ["7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10", "c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01"]
+client "Cleo" {
+  id = "5d2e9a40-7c1b-4f3e-a6d8-0b9c8e7f6a52"
+  key "FOH" {
+    autoJoin = true
+  }
+  key "Anna" {
+    autoJoin = false
+  }
 }

@@ -5,6 +5,7 @@
 #include "mix/Routing.hpp"
 #include "rtp/UdpSocket.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -31,4 +32,6 @@ class AudioGraph {
     virtual std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const = 0;
     // Where the source's latest packet from another IP came from; empty if there was none.
     virtual std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const = 0;
+    // When the source's latest accepted packet came in; empty before the first one.
+    virtual std::optional<std::chrono::steady_clock::time_point> getLastRtpTime(const std::string& clientId) const = 0;
 };

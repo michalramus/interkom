@@ -4,6 +4,7 @@
 #include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace {
@@ -28,7 +29,9 @@ struct MixEngine::Source {
             rejectedPacketCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        latestEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_relaxed);
+        // Ticks are stored first so a reader that sees the endpoint also sees its time.
+        lastPacketTicks.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        latestEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_release);
         if (packet.frames > 0) {
             jitter.add(packet.timestamp, packet.samples.data(), packet.frames, packet.isTalkspurtStart);
         }
@@ -41,6 +44,7 @@ struct MixEngine::Source {
     std::atomic<std::uint64_t> latestEndpoint{0};   // packed endpoint, 0 for none
     std::atomic<std::uint64_t> rejectedEndpoint{0}; // packed endpoint, 0 for none
     std::atomic<std::uint64_t> rejectedPacketCount{0};
+    std::atomic<std::chrono::steady_clock::rep> lastPacketTicks{0}; // steady clock ticks of the latest accepted packet, 0 for none
 };
 
 // One client's mix: mixer, output DSP, then RTP.
@@ -158,7 +162,15 @@ bool MixEngine::setListenerEndpoint(const std::string& clientId, const UdpEndpoi
 
 std::optional<UdpEndpoint> MixEngine::getSourceEndpoint(const std::string& clientId) const {
     auto sourceIt = sourcesById_.find(clientId);
-    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->latestEndpoint.load(std::memory_order_relaxed));
+    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->latestEndpoint.load(std::memory_order_acquire));
+}
+
+std::optional<std::chrono::steady_clock::time_point> MixEngine::getLastRtpTime(const std::string& clientId) const {
+    const auto sourceIt = sourcesById_.find(clientId);
+    if (sourceIt == sourcesById_.end()) return std::nullopt;
+    const std::chrono::steady_clock::rep lastPacketTicks = sourceIt->second->lastPacketTicks.load(std::memory_order_relaxed);
+    if (lastPacketTicks == 0) return std::nullopt;
+    return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(lastPacketTicks));
 }
 
 std::optional<UdpEndpoint> MixEngine::getRejectedSourceEndpoint(const std::string& clientId) const {

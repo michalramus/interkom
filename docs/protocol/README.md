@@ -165,10 +165,10 @@ Any other character after `\` is a bad frame (400). Example: the group name
   - a key state frame with all client config keys, every group and every other
     client as a key (this covers every adhoc key too, a target has one key),
     `serverRtpPort`, `versions`, `keysRev` and a `target` and `volume` arg,
-    every uint at 10 digits;
+    every uint at 10 digits; error responses are covered too (an empty `error` arg);
   - a TALKERS frame with a record for every other client, each in its larger
     form (`via:group` with the longest group name, or `via:direct`).
-- The server shortens an `error` text so its frame fits.
+- The server shortens an `error` text so its frame fits; the check above counts the `error` arg with an empty text.
 - Values may be empty (`name:` is an arg with an empty value, not an absent arg).
 
 ### Frame ids

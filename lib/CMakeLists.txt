@@ -4,15 +4,15 @@ add_library(interkom_core STATIC
     src/audio/ChunkReader.cpp
     src/config/ConfigReader.cpp
     src/config/DspConfigReader.cpp
-    src/config/ServerConfigFile.cpp
+    src/config/ServerConfigV2.cpp
     src/config/ClientConfigFile.cpp
     src/config/ConfigWatcher.cpp
-    src/state/StateDb.cpp
+    src/state/IsoTime.cpp
+    src/state/KeyStateDb.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp
     src/mix/Routing.cpp
-    src/mix/RoutingInput.cpp
     src/mix/MixEngine.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
@@ -29,13 +29,15 @@ add_library(interkom_core STATIC
     src/rtp/ClientRtpSocket.cpp
     src/client/ClientMedia.cpp
     src/protocol/Frame.cpp
-    src/control/SessionRegistry.cpp
     src/control/WebSocket.cpp
     src/control/ControlServer.cpp
-    src/control/ServerProtocol.cpp
-    src/server/ServerCommands.cpp
-    src/server/ServerCore.cpp
-    src/server/ServerReloader.cpp
+    src/control/ResponseCache.cpp
+    src/control/UdpControlServer.cpp
+    src/server/v2/RoutingV2.cpp
+    src/server/v2/SessionTableV2.cpp
+    src/server/v2/ServerCommandsV2.cpp
+    src/server/v2/ServerCoreV2.cpp
+    src/server/v2/ServerAppV2.cpp
     src/client/ClientEffectiveConfig.cpp
     src/client/ClientSession.cpp
     src/client/CliCommands.cpp
