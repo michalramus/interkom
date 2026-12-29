@@ -22,7 +22,7 @@ sequenceDiagram
         S-->>C: 409 [1]
         C->>S: REGISTER [2] new ssrc
     end
-    Note over S: session bound to the peer address (IP and port of the datagram)
+    Note over S: session keyed by clientId and instance, peer address = source of the datagram
     S-->>C: 0 [n] serverRtpPort, versions, config, keys, groups, clients
     S->>C: TALKERS [1] current list (may be empty)
     C-->>S: 0 [1]
@@ -32,7 +32,7 @@ sequenceDiagram
         C->>S: RTP keepalive
     end
     loop every ping.intervalMs
-        C->>S: PING [n] clientId
+        C->>S: PING [n] clientId, instance
         S-->>C: 0 [n]
     end
 ```
@@ -61,15 +61,37 @@ sequenceDiagram
     C->>S: PING [52]
     S-->>C: 0 [52]
     Note over C: online again
+    C->>S: RTP keepalive
     C->>S: TALK [53] target=Stage
     Note over S: 53 above stored id: Stage talk=1, mix updated
     S-->>C: 0 [53] keys
     Note over C: slot cleared, mic audio starts
 ```
 
-If the client's NAT gave it a new port meanwhile, its datagrams come from an
-unknown peer address: the first request gets 440 and the client registers again
-(see [Server restart](#server-restart)); hear and talk state are kept by the server.
+While Anna is offline at the server (nothing from her for 5 s), her direct talk
+does not dim anyone's mix and does not show in TALKERS.
+
+If the NAT gave the beltpack a new port (or roaming a new IP) meanwhile, the
+session follows it:
+
+```mermaid
+sequenceDiagram
+    participant C as Beltpack Anna
+    participant N as NAT
+    participant S as Server
+    Note over C: back in range, NAT mapping rebuilt
+    C->>N: PING [52] clientId, instance
+    N->>S: PING [52] from public IP, new port
+    Note over S: clientId and instance match a live session: peer address moved, logged
+    S-->>N: 0 [52]
+    N-->>C: 0 [52]
+    C->>N: RTP keepalive
+    N->>S: RTP from the same IP
+    Note over S: mix goes to the new RTP address, SSRC and pending requests kept
+```
+
+A PING with an `instance` other than the session's gets 440 and the client
+registers again (see [Server restart](#server-restart)).
 
 ## Duplicate request answered from the cache
 
@@ -78,11 +100,11 @@ sequenceDiagram
     participant C as Client Anna
     participant S as Server
     C->>S: ADD-KEY [60] target=Cam
-    Note over S: edits server.hcl, reloads, caches response for (Anna's address, 60)
+    Note over S: edits server.hcl, reloads, caches response for (Anna, instance, 60)
     S--xC: 0 [60] keys (lost)
     Note over C: no response after 1 s
     C->>S: ADD-KEY [60] target=Cam (same frame id)
-    Note over S: (address, 60) in cache: not applied again
+    Note over S: (Anna, instance, 60) in cache: not applied again
     S-->>C: 0 [60] keys (same bytes)
     Note over S: entry dropped 10 s after the response
 ```
@@ -100,7 +122,7 @@ sequenceDiagram
     S-->>C: 0 [3] keys: Stage, FOH, Ben, Cam (adhoc)
     Note over S: Anna now hears clients talking to Cam
     C->>S: LEAVE [4] target=Cam
-    Note over S: hear=0 and talk=0: adhoc key removed
+    Note over S: hear=0, talk=0 is the group default: adhoc key removed
     S-->>C: 0 [4] keys: Stage, FOH, Ben
 ```
 
@@ -137,8 +159,9 @@ sequenceDiagram
     Note over S: dim ends
 ```
 
-If Anna had a key Ben with hear=0, she would not hear Ben's direct talk and Ben
-would not appear in her TALKERS.
+If Anna had a key Ben with hear=0 (e.g. after LEAVE Ben), she would not hear
+Ben's direct talk and Ben would not appear in her TALKERS. Ben's direct talk
+dims Anna's mix only while Ben is online at the server.
 
 ## ADD-KEY and CONF-CHG
 
@@ -173,11 +196,11 @@ sequenceDiagram
     S-->>C: 0 [70]
     Note over S: server restarts: sessions, caches and frame ids lost, state.hcl kept
     C->>S: PING [71]
-    S-->>C: 440 [71] no session for this address
+    S-->>C: 440 [71] no session
     C->>S: REGISTER [72] new ssrc, same instance
-    Note over S: new session, hear and talk from state.hcl
+    Note over S: new session, hear and talk from state.hcl, keysRev 1
     S-->>C: 0 [72] config, keys (talk on Stage still on)
-    Note over C: resets last applied TALKERS/CONF-CHG ids, resolves pending slots against keys
+    Note over C: resets last applied TALKERS/CONF-CHG ids and keysRev, resolves pending slots against keys
     S->>C: TALKERS [1] current list
     C-->>S: 0 [1]
     C->>S: RTP keepalive or audio
@@ -204,6 +227,9 @@ sequenceDiagram
     Note over C: slot cleared, adopts keys, both ends agree
 ```
 
+Had the JOIN been skipped as older than a stored id, the server's LEAVE slot
+would stay pending until Anna's 0 [90] arrives.
+
 Reversed arrival: a delayed older command arrives after a newer one; it is not
 applied.
 
@@ -214,11 +240,12 @@ sequenceDiagram
     Note over C: user joins Stage, then leaves it
     C->>S: JOIN [5] target=Stage (delayed)
     C->>S: LEAVE [6] target=Stage
-    Note over S: 6 above stored id: hear=0, stored id 6
-    S-->>C: 0 [6] keys (Stage hear=0)
-    Note over S: 5 below stored id 6: skipped
-    S-->>C: 0 [5] keys (Stage hear=0)
+    Note over S: 6 above stored id: hear=0, stored id 6, keysRev 8
+    S-->>C: 0 [6] keysRev=8, keys (Stage hear=0)
     Note over C: adopts hear=0
+    Note over S: 5 below stored id 6: skipped
+    S-->>C: 0 [5] keysRev=8, keys (Stage hear=0)
+    Note over C: keysRev not higher: nothing to adopt
 ```
 
 ## RTP port change
