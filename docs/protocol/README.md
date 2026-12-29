@@ -61,8 +61,8 @@ The first line is a request, the second a response. After `|`, a request starts
 with a letter (the command name), a response with a digit (the code).
 
 ```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
-RAPTOR:1:1|0~REGISTER-1-1-0
+RAPTOR:1:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
+RAPTOR:1:2|0~PING-1-2-0
 ```
 
 ### Grammar (ABNF, RFC 5234)
