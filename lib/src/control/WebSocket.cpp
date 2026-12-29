@@ -264,7 +264,7 @@ std::vector<Message> FrameParser::feed(std::string_view bytes) {
         } else if (frameOpcode != opcode::kText || !isFinal) {
             setError(closecode::kUnsupportedData);
             break;
-        } else if (payloadLength > kMaxMessageBytes) {
+        } else if (payloadLength > maxMessageBytes_) {
             setError(closecode::kMessageTooBig);
             break;
         }

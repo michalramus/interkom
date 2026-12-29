@@ -1,6 +1,7 @@
 #pragma once
 
 #include "control/ControlTypes.hpp"
+#include "control/WebSocket.hpp"
 #include "protocol/Frame.hpp"
 
 #include <asio.hpp>
@@ -43,6 +44,15 @@ public:
     virtual void onTick() {}
 };
 
+// Receives WebSocket text messages when the server runs WebSocket only (v2).
+class WebSocketMessageSink {
+public:
+    virtual ~WebSocketMessageSink() = default;
+    // One text message, not decoded.
+    virtual void onWebSocketMessage(ConnectionId connectionId, std::string text) = 0;
+    virtual void onWebSocketClosed(ConnectionId connectionId) = 0;
+};
+
 struct ControlServerConfig {
     std::string bindAddress = "0.0.0.0";
     std::uint16_t controlPort = 7000; // 0 picks a free port
@@ -66,6 +76,8 @@ public:
 
     // Binds, listens and starts accepting; throws asio::system_error if binding fails.
     void start(ControlHandler& handler);
+    // Listens for WebSocket only: other first bytes close the connection, text messages go to the sink.
+    void startWebSocketOnly(WebSocketMessageSink& sink, std::size_t maxMessageBytes);
     // Stops accepting and closes every connection.
     void stop();
     std::uint16_t getLocalPort() const;
@@ -74,10 +86,13 @@ public:
     void sendRequest(ConnectionId connectionId, protocol::Frame request, ResponseCallback onResponse) override;
     void closeConnection(ConnectionId connectionId) override;
     std::string getPeerAddress(ConnectionId connectionId) const override;
+    // Sends one text message on a WebSocket connection.
+    void sendWebSocketText(ConnectionId connectionId, std::string_view text);
 
 private:
     struct Connection;
 
+    void listen();
     void acceptNext();
     void scheduleTick();
     void dropIdleConnections();
@@ -102,6 +117,8 @@ private:
     asio::steady_timer acceptRetryTimer_;
     bool isAcceptFailing_ = false;
     ControlHandler* handler_ = nullptr;
+    WebSocketMessageSink* messageSink_ = nullptr;
+    std::size_t maxMessageBytes_ = websocket::kMaxMessageBytes;
     bool isStopped_ = false;
     ConnectionId nextConnectionId_ = 1;
     std::map<ConnectionId, std::shared_ptr<Connection>> connections_;

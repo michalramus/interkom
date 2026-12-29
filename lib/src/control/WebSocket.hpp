@@ -61,6 +61,8 @@ struct Message {
 // Cuts a client byte stream into whole messages.
 class FrameParser {
 public:
+    explicit FrameParser(std::size_t maxMessageBytes = kMaxMessageBytes) : maxMessageBytes_(maxMessageBytes) {}
+
     // Returns the messages completed by these bytes; stops at the first error.
     std::vector<Message> feed(std::string_view bytes);
     // The close status to send, 0 while no error happened.
@@ -70,6 +72,7 @@ private:
     bool parseHeader();
     bool setError(std::uint16_t code);
 
+    std::size_t maxMessageBytes_;
     std::string buffered_;
     std::uint16_t errorCode_ = 0;
 };
