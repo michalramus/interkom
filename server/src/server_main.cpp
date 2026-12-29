@@ -29,18 +29,18 @@ namespace {
 
 // Loads and validates server.hcl, or returns the error.
 std::optional<std::string> loadServerSettings(const std::string& path, v2::ServerSettings& settings) {
-    v2::ServerLoadResult loaded = v2::ServerConfigFile::loadFile(path);
-    if (!loaded.isOk()) return loaded.error;
-    if (auto error = v2::validate(*loaded.settings)) return error;
-    settings = std::move(*loaded.settings);
+    v2::ServerLoadResult configLoadResult = v2::ServerConfigFile::loadFile(path);
+    if (!configLoadResult.isOk()) return configLoadResult.error;
+    if (auto error = v2::validate(*configLoadResult.settings)) return error;
+    settings = std::move(*configLoadResult.settings);
     return std::nullopt;
 }
 
 // Loads the state file named by the settings, or returns the error.
 std::optional<std::string> loadKeyStateDb(const v2::ServerSettings& settings, std::optional<v2::KeyStateDb>& db) {
-    v2::KeyStateLoadResult loaded = v2::KeyStateDb::loadFile(settings.getDbPath());
-    if (!loaded.isOk()) return loaded.error;
-    db = std::move(loaded.db);
+    v2::KeyStateLoadResult keyStateLoadResult = v2::KeyStateDb::loadFile(settings.getDbPath());
+    if (!keyStateLoadResult.isOk()) return keyStateLoadResult.error;
+    db = std::move(keyStateLoadResult.db);
     return std::nullopt;
 }
 

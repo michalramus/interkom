@@ -185,13 +185,13 @@ protocol::Frame ServerCommandsV2::handleReload(const protocol::Frame& request) {
 }
 
 std::optional<std::string> ServerCommandsV2::reloadSettings() {
-    ServerLoadResult loaded = ServerConfigFile::loadFile(options_.configPath);
-    std::optional<std::string> error = loaded.isOk() ? validate(*loaded.settings) : loaded.error;
+    ServerLoadResult configLoadResult = ServerConfigFile::loadFile(options_.configPath);
+    std::optional<std::string> error = configLoadResult.isOk() ? validate(*configLoadResult.settings) : configLoadResult.error;
     if (error) {
         options_.writeLog("config: reload failed: " + *error);
         return error;
     }
-    applySettings(std::move(*loaded.settings), getSessionKeys());
+    applySettings(std::move(*configLoadResult.settings), getSessionKeys());
     return std::nullopt;
 }
 

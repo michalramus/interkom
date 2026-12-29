@@ -109,13 +109,13 @@ struct Server {
     std::vector<std::string> logLines;
 
     Server() {
-        v2::ServerLoadResult loaded = v2::ServerConfigFile::loadFile(configDir.configPath);
-        if (!loaded.isOk()) std::cerr << *loaded.error << "\n";
-        CHECK(loaded.isOk());
+        v2::ServerLoadResult configLoadResult = v2::ServerConfigFile::loadFile(configDir.configPath);
+        if (!configLoadResult.isOk()) std::cerr << *configLoadResult.error << "\n";
+        CHECK(configLoadResult.isOk());
         settings = std::move(*loaded.settings);
-        v2::KeyStateLoadResult state = v2::KeyStateDb::loadFile(settings.getDbPath());
-        CHECK(state.isOk());
-        keyStateDb.emplace(std::move(*state.db));
+        v2::KeyStateLoadResult keyStateLoadResult = v2::KeyStateDb::loadFile(settings.getDbPath());
+        CHECK(keyStateLoadResult.isOk());
+        keyStateDb.emplace(std::move(*keyStateLoadResult.db));
         app = std::make_unique<v2::ServerAppV2>(
             controlIo, settings, *keyStateDb,
             v2::ServerAppV2Options{.configPath = configDir.configPath, .controlPort = 0, .rtpPort = 0, .configPollInterval = 20ms,
