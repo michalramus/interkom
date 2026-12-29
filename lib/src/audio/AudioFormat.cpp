@@ -19,19 +19,19 @@ std::int32_t readSample(const std::byte* sample, SampleType sampleType) {
     }
     float value = 0;
     std::memcpy(&value, sample, sizeof(value));
-    const float scaled = std::clamp(value * kInt16Scale, -kInt16Scale, kInt16Scale - 1.0F);
-    return static_cast<std::int32_t>(std::lround(scaled));
+    const float scaledSample = std::clamp(value * kInt16Scale, -kInt16Scale, kInt16Scale - 1.0F);
+    return static_cast<std::int32_t>(std::lround(scaledSample));
 }
 
 // Writes one int32 sample, clamped to int16, as a device sample.
 void writeSample(std::int32_t value, SampleType sampleType, std::byte* sample) {
-    const std::int16_t clamped = toL16(value);
+    const std::int16_t clampedSample = toL16(value);
     if (sampleType == SampleType::Int16) {
-        std::memcpy(sample, &clamped, sizeof(clamped));
+        std::memcpy(sample, &clampedSample, sizeof(clampedSample));
         return;
     }
-    const float scaled = static_cast<float>(clamped) / kInt16Scale;
-    std::memcpy(sample, &scaled, sizeof(scaled));
+    const float scaledSample = static_cast<float>(clampedSample) / kInt16Scale;
+    std::memcpy(sample, &scaledSample, sizeof(scaledSample));
 }
 
 std::uint32_t getBytesPerSample(SampleType sampleType) {
@@ -74,8 +74,8 @@ void upmixFromMono(const std::int32_t* monoSamples, std::uint32_t frames,
 
 std::int64_t getDurationHns(std::uint32_t frames, std::uint32_t sampleRate) {
     constexpr std::int64_t kHnsPerSecond = 10'000'000;
-    const std::int64_t scaled = std::int64_t{frames} * kHnsPerSecond;
-    return (scaled + sampleRate / 2) / sampleRate;
+    const std::int64_t scaledDuration = std::int64_t{frames} * kHnsPerSecond;
+    return (scaledDuration + sampleRate / 2) / sampleRate;
 }
 
 std::uint32_t getWritableFrames(std::uint32_t bufferFrames, std::uint32_t paddingFrames) {
