@@ -382,6 +382,28 @@ void testAllGroupsSlotSplitsOnGroupCommand() {
     CHECK(!fixture.events.getGroup("foh").isDeaf);
 }
 
+void testAllGroupsSlotKeptBeforeFirstRegister() {
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    server.muteByGroup = {{"stage", false}, {"foh", false}};
+    ClientSession session(ioContext, makeSessionConfig(server), events);
+    session.setMute(std::nullopt, true);
+    session.setMute("stage", false);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return server.getRequests("UNMUTE").size() >= 1; }));
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    runFor(ioContext, 100ms);
+    const auto muteRequests = server.getRequests("MUTE");
+    CHECK(!muteRequests.empty());
+    CHECK(muteRequests[0].getArg("group") == nullptr);
+    CHECK(muteRequests[0].frameId < server.getRequests("UNMUTE")[0].frameId);
+    CHECK(!server.muteByGroup["stage"]);
+    CHECK(server.muteByGroup["foh"]);
+    CHECK(!events.getGroup("stage").isMuted);
+    CHECK(events.getGroup("foh").isMuted);
+}
+
 void testPendingSlotsSurviveReregister() {
     SessionFixture fixture;
     fixture.isStateSilent = true;
@@ -720,6 +742,7 @@ int main() {
     testServerUnmuteSkipsPendingGroup();
     testServerDeafAppliesWithoutPendingSlot();
     testAllGroupsSlotSplitsOnGroupCommand();
+    testAllGroupsSlotKeptBeforeFirstRegister();
     testPendingSlotsSurviveReregister();
     testSendToResentAfterReregister();
     testSendToNotFoundClearsTalk();

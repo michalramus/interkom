@@ -400,6 +400,7 @@ void ClientSession::applyServerConfig(ClientEffectiveConfig config) {
         if (const auto pendingDeaf = getPendingValue(StateKind::Deaf, group.id)) group.isDeaf = *pendingDeaf;
     }
     serverConfig_ = std::move(config);
+    hasReceivedConfig_ = true;
     events_.onConfig(serverConfig_);
 }
 
@@ -511,8 +512,9 @@ void ClientSession::setStateCommand(StateKind kind, std::optional<std::string> g
             isChanged = setLocalFlag(kind, group.id, value) || isChanged;
         }
     } else {
-        // A pending all-groups command becomes one command per group before slot g is replaced.
-        if (const auto allGroupsIterator = slots.find(""); allGroupsIterator != slots.end()) {
+        // A pending all-groups command becomes one command per group; before the groups are known it stays whole.
+        const auto allGroupsIterator = slots.find("");
+        if (hasReceivedConfig_ && allGroupsIterator != slots.end()) {
             const bool allGroupsValue = allGroupsIterator->second->value;
             slots.erase(allGroupsIterator);
             for (const ClientGroupState& group : serverConfig_.groups) {

@@ -199,6 +199,7 @@ private:
     bool isPingInFlight_ = false;
 
     ClientEffectiveConfig serverConfig_;
+    bool hasReceivedConfig_ = false; // false until the first valid config, when the groups are unknown
     std::map<StateKind, std::map<std::string, std::unique_ptr<StateSlot>>> stateSlots_; // key "" = all groups
     std::unique_ptr<SendSlot> sendSlot_;
     std::optional<SendToTarget> heldSendTo_;
