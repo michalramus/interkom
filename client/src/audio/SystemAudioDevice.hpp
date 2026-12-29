@@ -13,6 +13,7 @@ class SystemAudioDevice : public AudioDevice {
 
     bool start(const AudioConfig& audio, CaptureCallback capture, PlaybackSource playback) override;
     void stop() override;
+    bool hasFailed() const override;
 
   private:
     DeviceConfig device_;

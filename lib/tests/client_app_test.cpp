@@ -5,6 +5,7 @@
 #include "client/ClientApp.hpp"
 #include "config/ClientConfigFile.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -18,8 +19,19 @@ namespace {
 
 class FakeAudioDevice : public AudioDevice {
 public:
-    bool start(const AudioConfig&, CaptureCallback, PlaybackSource) override { return true; }
-    void stop() override {}
+    bool start(const AudioConfig&, CaptureCallback, PlaybackSource) override {
+        ++startCount;
+        if (isStartRefused) return false;
+        isRunning = true;
+        return true;
+    }
+    void stop() override { isRunning = false; }
+    bool hasFailed() const override { return isFailed; }
+
+    std::atomic<bool> isFailed{false};
+    std::atomic<bool> isStartRefused{false};
+    std::atomic<bool> isRunning{false};
+    std::atomic<int> startCount{0};
 };
 
 // Records every event ClientApp sends.
@@ -218,9 +230,125 @@ void appRestartsAfterStop() {
     CHECK(isConnecting);
 }
 
+// Polls until the condition holds or two seconds pass.
+template <typename Condition> bool waitFor(Condition condition) {
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        if (condition()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    return condition();
+}
+
+// Waits for the real session's own state report, then fakes the registration.
+void registerApp(ClientApp& app, const RecordingEvents& events) {
+    CHECK(waitFor([&] { return std::find(events.logLines.begin(), events.logLines.end(), "[conn] reconnecting") != events.logLines.end(); }));
+    app.onConnectionState(ClientConnectionState::Registered);
+}
+
+void audioFailureStopsMediaAndReportsOnce() {
+    ClientConfigFile configFile = loadConfig("audio_fail.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    CHECK(app.getState().isMediaRunning);
+    device.isFailed = true;
+    device.isStartRefused = true;
+    CHECK(waitFor([&] { return app.getState().isAudioFailed; }));
+    CHECK(!app.getState().isMediaRunning);
+    CHECK(!device.isRunning);
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    app.stop();
+    CHECK(std::count(events.errorMessages.begin(), events.errorMessages.end(), "audio device lost") == 1);
+}
+
+void audioRecoveryRestartsMedia() {
+    ClientConfigFile configFile = loadConfig("audio_recover.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    registerApp(app, events);
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    device.isFailed = true;
+    device.isStartRefused = true;
+    CHECK(waitFor([&] { return app.getState().isAudioFailed; }));
+    CHECK(waitFor([&] { return device.startCount >= 3; })); // retries while refused
+    CHECK(app.getState().isAudioFailed);
+    device.isFailed = false;
+    device.isStartRefused = false;
+    CHECK(waitFor([&] { return !app.getState().isAudioFailed; }));
+    CHECK(app.getState().isMediaRunning);
+    CHECK(device.isRunning);
+    CHECK(std::find(events.logLines.begin(), events.logLines.end(), "[audio] device restored") != events.logLines.end());
+    app.stop();
+}
+
+void failedFirstStartIsRetried() {
+    ClientConfigFile configFile = loadConfig("audio_first_fail.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    registerApp(app, events);
+    device.isStartRefused = true;
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    CHECK(app.getState().isAudioFailed);
+    CHECK(!app.getState().isMediaRunning);
+    device.isStartRefused = false;
+    CHECK(waitFor([&] { return app.getState().isMediaRunning; }));
+    CHECK(!app.getState().isAudioFailed);
+    app.stop();
+}
+
+void noRetryWhileNotRegistered() {
+    ClientConfigFile configFile = loadConfig("audio_unregistered.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    registerApp(app, events);
+    device.isStartRefused = true;
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    app.onConnectionState(ClientConnectionState::Connecting);
+    device.isStartRefused = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    CHECK(!app.getState().isMediaRunning);
+    CHECK(!device.isRunning);
+    app.stop();
+}
+
+void stopLeavesNoMediaRunning() {
+    for (int round = 0; round < 3; ++round) {
+        ClientConfigFile configFile = loadConfig("audio_stop_race.hcl");
+        FakeAudioDevice device;
+        RecordingEvents events;
+        ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{1}, std::chrono::milliseconds{1}}};
+        app.start();
+        registerApp(app, events);
+        app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+        device.isFailed = true;
+        device.isStartRefused = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{3});
+        device.isFailed = false;
+        device.isStartRefused = false;
+        app.stop();
+        const int startsAtStop = device.startCount;
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        CHECK(device.startCount == startsAtStop);
+        CHECK(!device.isRunning);
+    }
+}
+
 } // namespace
 
 int main() {
+    audioFailureStopsMediaAndReportsOnce();
+    audioRecoveryRestartsMedia();
+    failedFirstStartIsRetried();
+    noRetryWhileNotRegistered();
+    stopLeavesNoMediaRunning();
     groupStateUpdatesSnapshot();
     configSetsNameGroupsAndClients();
     connectionAndTalkStateAreTracked();

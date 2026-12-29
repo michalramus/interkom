@@ -111,6 +111,18 @@ bool wait_stream_ready(pa_threaded_mainloop* mainloop, pa_context* context, pa_s
     return true;
 }
 
+// True when the stream or its context failed or was terminated on its own.
+bool is_stream_dead(pa_threaded_mainloop* mainloop, pa_context* context, pa_stream* stream) {
+    if (mainloop == nullptr || context == nullptr || stream == nullptr) {
+        return false;
+    }
+    pa_threaded_mainloop_lock(mainloop);
+    const bool isDead = !PA_STREAM_IS_GOOD(pa_stream_get_state(stream)) ||
+                        !PA_CONTEXT_IS_GOOD(pa_context_get_state(context));
+    pa_threaded_mainloop_unlock(mainloop);
+    return isDead;
+}
+
 void disconnect(pa_threaded_mainloop*& mainloop, pa_context*& context, pa_stream*& stream) {
     if (mainloop == nullptr) {
         return;
@@ -225,7 +237,7 @@ bool Mic::start() {
 }
 
 bool Mic::hasFailed() const {
-    return false;
+    return is_stream_dead(impl_->mainloop, impl_->context, impl_->stream);
 }
 
 void Mic::stop() {
@@ -338,7 +350,7 @@ bool Speaker::start() {
 }
 
 bool Speaker::hasFailed() const {
-    return false;
+    return is_stream_dead(impl_->mainloop, impl_->context, impl_->stream);
 }
 
 void Speaker::stop() {

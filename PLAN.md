@@ -55,12 +55,27 @@
 | 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal | done |
 | 15 | WebSocket on the TCP port | normal | done |
 | 16 | README and docs | normal | done |
+| 17 | Audio device failure wired into app/tray (poll `hasFailed`, retry media every 2 s) | normal | review |
+| 18 | Config by names: `client "<name>" { id, link, display = [...] }`, `group "<name>" { members = [names] }`, state.hcl by names; default controlPort 7700 | normal | |
+| 19 | Remove uvgRTP; simplest possible RTP code (one socket, header, packetizer; no extra objects) | normal | |
+| 20 | Protocol v2 spec: control over UDP (own port; WS for web stays on TCP same port number), Bolero model (JOIN/LEAVE, SET-LISTEN-VOLUME, TALK/TALK-STOP, TALKERS, dim on direct talk), names as targets, `display` in CONF; drop MUTE/DEAF/SEND-TO/exclusive | complex | |
+| 21 | Server on protocol v2: UDP control transport, duplicate-request cache, sessions bound to client address, Bolero routing + dim | complex | |
+| 22 | Client on protocol v2: UDP session, ClientApp, CLI (join/leave/talk/stop/reply), tray menu from `display` | complex | |
+| 22b | Tray: Caps Lock as talk key for the active key (tap = latch talk on/off, hold = push-to-talk); active key chosen in the tray menu; global hook: macOS CGEventTap (Accessibility permission), Windows low-level keyboard hook (untested), Linux later; Caps Lock's own function suppressed while enabled; toggle in menu | complex | |
+| 23 | Docs after v2 | normal | |
 
 ## Known open items
 
-- **Windows port**: the core library uses POSIX headers (`unistd.h`, `sys/socket.h`); the WASAPI backend has never been compiled or run ([docs/windows.md](docs/windows.md)).
-- **Origin allowlist for WebSocket**: the `Origin` header is only logged.
+- **Windows port** (postponed): the core library uses POSIX headers (`unistd.h`, `sys/socket.h`); the WASAPI backend has never been compiled or run ([docs/windows.md](docs/windows.md)).
+- **Origin allowlist for WebSocket**: not wanted for now; the `Origin` header is only logged.
 - **Admin protocol**: config editing over the protocol, and an event for an unknown client registering.
 - **Mix-tree optimisation**: fewer mixer/subtractor operations per sample, see [docs/mix-tree](docs/mix-tree/README.md).
-- **Device failure handling**: `Mic`/`Speaker::hasFailed` is not wired into the app and the tray.
-- **Default controlPort 7000** collides with the macOS AirPlay Receiver; pick another default or document it per platform.
+- **Permissions** (later, admin panel): who may listen/talk where; for now every group member may JOIN and TALK.
+
+## v2 model (phases 18–23)
+
+- **Config (server.hcl)**: `group "<name>" {}` declares groups. `client "<name>" { id = "<uuid>"; link; key "<group or client name>" { autoJoin; autoTalk } ... }` — keys are what the client's tray/display shows, in order; membership follows from keys. Names are unique within the config; the id only binds a beltpack to a client.
+- **State (state.hcl)**: per client per key `hear`, `talk`, `volume`, and `adhoc = true` for targets joined outside the configured keys. `autoJoin`/`autoTalk` are the start state when no entry exists. Talk and hear survive reconnects and server restarts.
+- **Protocol v2** (control over UDP on its own port, default 7700; WebSocket for browsers stays on TCP with the same port number; datagrams up to 8 KiB, IP fragmentation allowed): JOIN/LEAVE `target` (hear on/off), TALK/TALK-STOP `target` (talk on/off), SET-LISTEN-VOLUME `target volume`, ADD-KEY/REMOVE-KEY (server edits server.hcl, reloads, CONF-CHG), TALKERS (S→C: who talks to me, via group or direct). Targets are names. MUTE/UNMUTE, DEAF/UNDEAF, SEND-TO/SEND-STOP and `exclusive` are removed. Highest-client-frame-id rule stays. Session lives without TCP; the server learns the client address from its datagrams (same IP rule for RTP).
+- **Mix**: a listener hears, once each at the highest volume, every client talking to a group it hears or talking directly to it; never itself. A direct talk to a listener dims the rest of its mix by `dimDb` (default -12 dB). A client sends mic audio only while it talks to something; otherwise keepalives.
+- **No permissions**: live environment, anyone may join and talk anywhere; the admin panel edits config later.

@@ -21,4 +21,6 @@ class AudioDevice {
                        PlaybackSource playback) = 0;
     // Once it returns, neither callback runs again.
     virtual void stop() = 0;
+    // True once the device died on its own (e.g. unplugged); start() clears it.
+    virtual bool hasFailed() const { return false; }
 };

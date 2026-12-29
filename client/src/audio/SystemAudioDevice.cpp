@@ -24,3 +24,7 @@ void SystemAudioDevice::stop() {
     mic_.reset();
     speaker_.reset();
 }
+
+bool SystemAudioDevice::hasFailed() const {
+    return (mic_ && mic_->hasFailed()) || (speaker_ && speaker_->hasFailed());
+}

@@ -96,6 +96,28 @@ bool set_max_frames(AudioUnit unit, UInt32 maxFrames) {
                  "set max frames per slice");
 }
 
+// True when the device behind a running AUHAL unit is gone (e.g. unplugged).
+bool is_unit_device_dead(AudioUnit unit) {
+    if (unit == nullptr) {
+        return false;
+    }
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                             &device, &size) != noErr) {
+        return true;
+    }
+    AudioObjectPropertyAddress address{kAudioDevicePropertyDeviceIsAlive,
+                                       kAudioObjectPropertyScopeGlobal,
+                                       kAudioObjectPropertyElementMain};
+    UInt32 isAlive = 1;
+    size = sizeof(isAlive);
+    if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &isAlive) != noErr) {
+        return true;
+    }
+    return isAlive == 0;
+}
+
 void stop_unit(AudioUnit& unit) {
     if (unit == nullptr) {
         return;
@@ -229,7 +251,7 @@ bool Mic::start() {
 }
 
 bool Mic::hasFailed() const {
-    return false;
+    return is_unit_device_dead(impl_->unit);
 }
 
 void Mic::stop() {
@@ -346,7 +368,7 @@ bool Speaker::start() {
 }
 
 bool Speaker::hasFailed() const {
-    return false;
+    return is_unit_device_dead(impl_->unit);
 }
 
 void Speaker::stop() {
