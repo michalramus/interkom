@@ -36,7 +36,20 @@ public:
     static LoadResult loadFile(const std::string& path);
     static LoadResult parse(std::string text, std::string sourceName);
 
-    const ClientSettings& getSettings() const { return settings_; }
+    ClientConfigFile(ClientConfigFile&& other) noexcept
+        : document_(std::move(other.document_)), settings_(std::move(other.settings_)), path_(std::move(other.path_)) {}
+    ClientConfigFile& operator=(ClientConfigFile&& other) noexcept {
+        document_ = std::move(other.document_);
+        settings_ = std::move(other.settings_);
+        path_ = std::move(other.path_);
+        return *this;
+    }
+
+    // A copy taken while no save is running.
+    ClientSettings getSettings() const {
+        std::lock_guard lock{saveMutex_};
+        return settings_;
+    }
     // Writes a new random UUID v4 as the id if there is none; does nothing otherwise.
     // ensureClientId, saveVolume and saveGain may be called from different threads.
     std::optional<std::string> ensureClientId();
@@ -49,7 +62,7 @@ private:
     static LoadResult makeLoadResult(hcl::ParseResult parsed, std::string sourceName, std::string path);
     std::optional<std::string> saveAttribute(std::string_view name, const hcl::Value& value);
 
-    std::unique_ptr<std::mutex> saveMutex_ = std::make_unique<std::mutex>(); // one save at a time; pointer keeps the file movable
+    mutable std::mutex saveMutex_; // one save at a time; a move gives the new file its own mutex
     hcl::HclDocument document_;
     ClientSettings settings_;
     std::string path_; // empty if parsed from text

@@ -215,6 +215,13 @@ void saveWithoutFileFails() {
     CHECK(file.saveVolume(50).has_value());
 }
 
+void movedFromFileStaysSafe() {
+    ClientConfigFile file = loadOk("client {}\n");
+    ClientConfigFile movedTo = std::move(file);
+    CHECK(file.saveVolume(50).has_value()); // NOLINT: moved-from use is the test
+    CHECK(movedTo.saveVolume(50).has_value());
+}
+
 void fixedRtpPortNeedsAPort() {
     CHECK(!loadOk("").getSettings().fixedRtpPort);
     CHECK(loadOk("client {\n  rtpPort = 6000\n  fixedRtpPort = true\n}\n").getSettings().fixedRtpPort);
@@ -249,6 +256,7 @@ int main() {
     clientIdIsLowercased();
     concurrentSavesLeaveAValidFile();
     saveWithoutFileFails();
+    movedFromFileStaysSafe();
     fixedRtpPortNeedsAPort();
     exampleFileLoadsAndValidates();
     std::cout << "client_config_test ok\n";
