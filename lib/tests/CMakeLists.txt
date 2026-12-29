@@ -121,6 +121,11 @@ target_link_libraries(client_rtp_socket_test PRIVATE interkom_core Threads::Thre
 target_compile_options(client_rtp_socket_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME client_rtp_socket COMMAND client_rtp_socket_test)
 
+add_executable(wake_signal_test wake_signal_test.cpp)
+target_link_libraries(wake_signal_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(wake_signal_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME wake_signal COMMAND wake_signal_test)
+
 add_executable(client_media_test client_media_test.cpp)
 target_link_libraries(client_media_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(client_media_test PRIVATE ${INTERKOM_WARNINGS})

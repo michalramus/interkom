@@ -2,6 +2,7 @@
 
 #include "Converters.hpp"
 #include "ThreadPriority.hpp"
+#include "client/WakeSignal.hpp"
 #include "rtp/ClientRtpSocket.hpp"
 #include "rtp/RtpPacketizer.hpp"
 
@@ -9,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <numbers>
-#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -63,7 +63,7 @@ struct ClientMedia::Streams {
             return;
         }
         isStopping.store(true, std::memory_order_relaxed);
-        readySlots.release();
+        readySignal.signal();
         senderThread.join();
     }
 
@@ -97,7 +97,7 @@ struct ClientMedia::Streams {
             std::copy_n(captureChunk.begin(), framesPerChunk, slot.samples.begin());
         }
         writeCount.store(writeIndex + 1, std::memory_order_release);
-        readySlots.release();
+        readySignal.signal();
     }
 
     // Playback thread. One chunk of the mix at the volume, with the alarm on top.
@@ -148,7 +148,7 @@ struct ClientMedia::Streams {
         auto lastPacketTime = std::chrono::steady_clock::now();
         while (true) {
             const bool hasChunk =
-                readySlots.try_acquire_until(lastPacketTime + config.keepaliveInterval);
+                readySignal.waitUntil(lastPacketTime + config.keepaliveInterval);
             while (isSenderPaused.load(std::memory_order_relaxed) &&
                    !isStopping.load(std::memory_order_relaxed)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -200,7 +200,7 @@ struct ClientMedia::Streams {
     std::vector<SenderSlot> senderSlots;
     std::atomic<std::uint32_t> writeCount{0};
     std::atomic<std::uint32_t> readCount{0};
-    std::counting_semaphore<kSenderSlots + 1> readySlots{0}; // one more for the stop wakeup
+    WakeSignal readySignal; // one signal per queued chunk, and one for stopping
     std::atomic<bool> isStopping{false};
     std::atomic<bool> isSenderPaused{false};
     std::atomic<std::uint64_t> droppedChunkCount{0};
