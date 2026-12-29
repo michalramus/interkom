@@ -185,6 +185,8 @@ void worstCaseFrameSize() {
     const ServerSettings smallSettings = parseOk(kBaseText);
     const std::size_t smallBytes = getWorstKeyStateFrameBytes(smallSettings, *smallSettings.findClient("Anna"));
     CHECK(smallBytes > 1000 && smallBytes < kMaxFrameBytes);
+    // 1290 bytes plus the empty `~error:` arg of an error response.
+    CHECK(smallBytes == 1290 + 7);
     std::string escapedText = kBaseText;
     escapedText.replace(escapedText.find("\"FOH\""), 5, "\"F:H\"");
     const ServerSettings escapedSettings = parseOk(escapedText);

@@ -326,7 +326,7 @@ protocol::Frame makeWorstFrame(std::string command, std::uint32_t commandClass, 
     return frame;
 }
 
-// The largest key state frame of the client on one link: an error response to SET-LISTEN-VOLUME, without the error text.
+// The largest key state frame of the client on one link: an error response to SET-LISTEN-VOLUME with an empty error text.
 std::size_t getWorstKeyStateFrameBytesOnLink(const ServerSettings& settings, const ClientEntry& client,
                                              const std::string& link) {
     protocol::Frame frame = makeWorstFrame("SET-LISTEN-VOLUME", 2, 5);
@@ -336,6 +336,7 @@ std::size_t getWorstKeyStateFrameBytesOnLink(const ServerSettings& settings, con
     const std::vector<std::string> clientNames = getOtherClientNames(settings, client.name);
     std::vector<std::string> targetNames = groupNames;
     targetNames.insert(targetNames.end(), clientNames.begin(), clientNames.end());
+    args.emplace_back("error", "");
     args.emplace_back("target", getLongestEscapedName(targetNames));
     args.emplace_back("volume", kMaxUintText);
     args.emplace_back("serverRtpPort", kMaxUintText);
