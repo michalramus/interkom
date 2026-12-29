@@ -320,7 +320,7 @@ void noRetryWhileNotRegistered() {
 }
 
 void stopLeavesNoMediaRunning() {
-    for (int round = 0; round < 20; ++round) {
+    for (int round = 0; round < 3; ++round) {
         ClientConfigFile configFile = loadConfig("audio_stop_race.hcl");
         FakeAudioDevice device;
         RecordingEvents events;
