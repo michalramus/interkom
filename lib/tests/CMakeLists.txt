@@ -135,3 +135,8 @@ add_executable(client_session_test client_session_test.cpp)
 target_link_libraries(client_session_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(client_session_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME client_session COMMAND client_session_test)
+
+add_executable(cli_commands_test cli_commands_test.cpp)
+target_link_libraries(cli_commands_test PRIVATE interkom_core)
+target_compile_options(cli_commands_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME cli_commands COMMAND cli_commands_test)
