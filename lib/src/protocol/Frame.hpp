@@ -93,6 +93,9 @@ std::string encode(const Frame& frame);
 // Decodes one line; one trailing LF is optional.
 DecodeResult decode(std::string_view line);
 
+// Strict UTF-8: no overlongs, no surrogates, nothing above U+10FFFF.
+bool isValidUtf8(std::string_view text);
+
 // A response that repeats the request's command, class and id.
 Frame makeResponse(const Frame& request, std::uint32_t responseCode);
 // The response to a failed request decode; echoes the parsed command, else ERROR-0-0.

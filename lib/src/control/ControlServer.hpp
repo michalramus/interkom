@@ -84,10 +84,12 @@ private:
     void readNext(const std::shared_ptr<Connection>& connection);
     void handleBytes(const std::shared_ptr<Connection>& connection, std::string_view bytes);
     void sniffPrefix(const std::shared_ptr<Connection>& connection, std::string_view bytes);
-    void startHttp(const std::shared_ptr<Connection>& connection);
+    void feedHttp(const std::shared_ptr<Connection>& connection, std::string_view bytes);
+    void feedWebSocket(const std::shared_ptr<Connection>& connection, std::string_view bytes);
     void feedRaw(const std::shared_ptr<Connection>& connection, std::string_view bytes);
     void handleLine(const std::shared_ptr<Connection>& connection, const protocol::LineSplitter::Line& line);
     void handleResponse(const std::shared_ptr<Connection>& connection, protocol::Frame response);
+    void queueFrame(const std::shared_ptr<Connection>& connection, std::string encodedFrame);
     void queueWrite(const std::shared_ptr<Connection>& connection, std::string bytes);
     void writeNext(const std::shared_ptr<Connection>& connection);
     void closeAfterWrites(const std::shared_ptr<Connection>& connection);

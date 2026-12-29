@@ -49,44 +49,6 @@ std::optional<std::uint32_t> parseNumber(std::string_view text) {
     return static_cast<std::uint32_t>(number);
 }
 
-bool isValidUtf8(std::string_view text) {
-    std::size_t index = 0;
-    while (index < text.size()) {
-        auto lead = static_cast<unsigned char>(text[index]);
-        std::size_t extraBytes = 0;
-        std::uint32_t codePoint = 0;
-        std::uint32_t minCodePoint = 0;
-        if (lead < 0x80) {
-            ++index;
-            continue;
-        } else if (lead >= 0xC2 && lead <= 0xDF) {
-            extraBytes = 1;
-            codePoint = lead & 0x1Fu;
-            minCodePoint = 0x80;
-        } else if (lead >= 0xE0 && lead <= 0xEF) {
-            extraBytes = 2;
-            codePoint = lead & 0x0Fu;
-            minCodePoint = 0x800;
-        } else if (lead >= 0xF0 && lead <= 0xF4) {
-            extraBytes = 3;
-            codePoint = lead & 0x07u;
-            minCodePoint = 0x10000;
-        } else {
-            return false;
-        }
-        if (index + extraBytes >= text.size()) return false;
-        for (std::size_t offset = 1; offset <= extraBytes; ++offset) {
-            auto follow = static_cast<unsigned char>(text[index + offset]);
-            if ((follow & 0xC0) != 0x80) return false;
-            codePoint = (codePoint << 6) | (follow & 0x3Fu);
-        }
-        if (codePoint < minCodePoint || codePoint > 0x10FFFF) return false;
-        if (codePoint >= 0xD800 && codePoint <= 0xDFFF) return false;
-        index += extraBytes + 1;
-    }
-    return true;
-}
-
 bool isCommandWord(std::string_view word) {
     if (word.empty() || word[0] < 'A' || word[0] > 'Z') return false;
     for (char letter : word) {
@@ -140,6 +102,45 @@ std::optional<ParsedName> parseName(std::string_view name) {
 }
 
 } // namespace
+
+bool isValidUtf8(std::string_view text) {
+    std::size_t index = 0;
+    while (index < text.size()) {
+        auto lead = static_cast<unsigned char>(text[index]);
+        std::size_t extraBytes = 0;
+        std::uint32_t codePoint = 0;
+        std::uint32_t minCodePoint = 0;
+        if (lead < 0x80) {
+            ++index;
+            continue;
+        } else if (lead >= 0xC2 && lead <= 0xDF) {
+            extraBytes = 1;
+            codePoint = lead & 0x1Fu;
+            minCodePoint = 0x80;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            extraBytes = 2;
+            codePoint = lead & 0x0Fu;
+            minCodePoint = 0x800;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            extraBytes = 3;
+            codePoint = lead & 0x07u;
+            minCodePoint = 0x10000;
+        } else {
+            return false;
+        }
+        if (index + extraBytes >= text.size()) return false;
+        for (std::size_t offset = 1; offset <= extraBytes; ++offset) {
+            auto follow = static_cast<unsigned char>(text[index + offset]);
+            if ((follow & 0xC0) != 0x80) return false;
+            codePoint = (codePoint << 6) | (follow & 0x3Fu);
+        }
+        if (codePoint < minCodePoint || codePoint > 0x10FFFF) return false;
+        if (codePoint >= 0xD800 && codePoint <= 0xDFFF) return false;
+        index += extraBytes + 1;
+    }
+    return true;
+}
+
 
 const std::string* Frame::getArg(std::string_view key) const {
     for (const auto& arg : args) {
