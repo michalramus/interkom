@@ -228,6 +228,10 @@ bool Mic::start() {
            check(AudioOutputUnitStart(unit), "AudioOutputUnitStart");
 }
 
+bool Mic::hasFailed() const {
+    return false;
+}
+
 void Mic::stop() {
     stop_unit(impl_->unit);
 }
@@ -339,6 +343,10 @@ bool Speaker::start() {
 
     return check(AudioUnitInitialize(unit), "AudioUnitInitialize") &&
            check(AudioOutputUnitStart(unit), "AudioOutputUnitStart");
+}
+
+bool Speaker::hasFailed() const {
+    return false;
 }
 
 void Speaker::stop() {

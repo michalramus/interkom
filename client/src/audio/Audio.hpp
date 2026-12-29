@@ -14,7 +14,8 @@ class Mic {
   public:
     // Runs on the audio thread, once per chunk. Must not block: copy and return.
     // The device's int16 samples arrive widened to int32 (Input.hpp).
-    // frames: a CoreAudio slice (UInt32) or a PulseAudio slice (<= captureChunks chunks).
+    // frames: a CoreAudio slice (UInt32), a PulseAudio slice (<= captureChunks chunks) or a
+    // WASAPI slice (<= maxFramesPerSlice frames per packet).
     using Callback = std::function<void(const std::int32_t* samples, std::uint32_t frames)>;
 
     Mic(const AudioConfig& audio, const DeviceConfig& device, Callback callback);
@@ -24,6 +25,8 @@ class Mic {
 
     bool start();
     void stop();
+    // True once the device or stream died on its own (e.g. unplugged).
+    bool hasFailed() const;
 
     struct Impl; // backend state; public so backend callbacks can reach it
 
@@ -51,6 +54,8 @@ class Speaker {
 
     bool start();
     void stop();
+    // True once the device or stream died on its own (e.g. unplugged).
+    bool hasFailed() const;
 
     struct Impl; // backend state; public so backend callbacks can reach it
 
