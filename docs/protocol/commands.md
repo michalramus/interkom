@@ -289,18 +289,20 @@ RAPTOR:2:12|0~CONF-CHG-3-1-0
 
 ### RELOAD (3-2), C→S, resend
 
-Reloads the server config file, as a file change does. Accepted without a
-session (for admin tools). A client sends the session args; if they name a
-session of an unknown client, it gets 403. Valid config: the server applies
+Reloads the server config file, as a file change does. RELOAD is sessionless:
+it needs no session and never moves a peer address. `clientId` and `instance`
+are used only to answer 403 when they name a live session of an unknown client;
+absent, partial or not naming a live session, the request is handled as
+sessionless. Valid config: the server applies
 it, drops state of groups and clients no longer in the config, sends CONF-CHG
 to every client with a session, then answers 0. Invalid config: the old config
 stays, nothing is sent, the error is logged and returned.
 
-Args: `clientId` and `instance`, optional, both or none. Response 0: no args.
+Args: `clientId` and `instance`, optional. Response 0: no args.
 
 | Code | When |
 |---|---|
-| 403 | the session's client is unknown |
+| 403 | `clientId` and `instance` name a live session of an unknown client |
 | 460 | the config does not load or validate (also: the worst-case key state or TALKERS frame of some client would exceed 8192 bytes, see [Limits](README.md#limits)); `error` is `<file>:<line>: <message>` |
 
 ```
