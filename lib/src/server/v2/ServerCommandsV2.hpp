@@ -71,6 +71,7 @@ private:
     struct AdminSlot {
         control::RequestHandle requestHandle = 0;
         std::uint64_t slotSerial = 0;
+        std::optional<protocol::Frame> heldRequest; // a target talk waiting for the all-targets slot, not sent yet
     };
     using KeyStateChange = std::function<std::optional<KeyStateError>()>;
 
@@ -83,6 +84,10 @@ private:
     // Applies an admin change and sends it as the state command with this id; an empty target means every key.
     std::optional<KeyStateError> applyAdminChange(const std::string& clientName, StateKind kind, const std::string& target,
                                                   std::uint32_t commandId, const Args& extraArgs, const KeyStateChange& change);
+    // Adds the key state to the request, sends it and keeps it as the slot's pending command.
+    void sendAdminRequest(const control::SessionKey& session, const AdminSlotKey& slotKey, protocol::Frame request);
+    // Sends the client's held target talk slots.
+    void sendHeldTalkSlots(const std::string& clientId);
     // Ends the server's pending slot, if any, without waiting for its response.
     void dropAdminSlot(const AdminSlotKey& slotKey);
     void dropClientAdminSlots(const std::string& clientId);

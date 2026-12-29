@@ -498,6 +498,41 @@ void testAdminTalkStopAllAndVolumeFrames() {
     CHECK(fixture.sender.sentRequests.size() == sentCount);
 }
 
+void testAdminTargetTalkWaitsForTalkStopAll() {
+    Fixture fixture;
+    fixture.registerAnna();
+    CHECK(!fixture.server->stopAdminTalkAll("Anna"));
+    std::size_t stopAllIndex = fixture.sender.sentRequests.size() - 1;
+    CHECK(fixture.sender.sentRequests[stopAllIndex].request.command == "TALK-STOP");
+    std::size_t sentCount = fixture.sender.sentRequests.size();
+    CHECK(!fixture.server->setAdminTalk("Anna", "Stage", true));
+    CHECK(fixture.getSentTexts(kAnnaId, "TALK").empty());
+    CHECK(fixture.keyStateDb->getKeys(fixture.settings, "Anna")[0].talk);
+    // A newer held command replaces the older one.
+    CHECK(!fixture.server->setAdminTalk("Anna", "Stage", false));
+    CHECK(!fixture.server->setAdminTalk("Anna", "Stage", true));
+    CHECK(fixture.sender.cancelledHandles.empty());
+    // Only TALKERS went out while the target slot was held.
+    for (std::size_t index = sentCount; index < fixture.sender.sentRequests.size(); ++index) {
+        CHECK(fixture.sender.sentRequests[index].request.command == "TALKERS");
+    }
+    fixture.sender.sentRequests[stopAllIndex].onResponse(protocol::Frame{});
+    std::vector<std::string> talkTexts = fixture.getSentTexts(kAnnaId, "TALK");
+    CHECK(talkTexts.size() == 1);
+    CHECK(talkTexts[0].find("|TALK-2-3-27~target:Stage~keysRev:4~") != std::string::npos);
+}
+
+void testClientTalkStopAllDropsHeldTargetTalk() {
+    Fixture fixture;
+    fixture.registerAnna();
+    CHECK(!fixture.server->stopAdminTalkAll("Anna"));
+    CHECK(!fixture.server->setAdminTalk("Anna", "Stage", true));
+    CHECK(fixture.getSentTexts(kAnnaId, "TALK").empty());
+    fixture.send(fixture.annaPeer, "RAPTOR:2:5|TALK-STOP-2-4-2" + kIdsAnna);
+    CHECK(!fixture.keyStateDb->getKeys(fixture.settings, "Anna")[0].talk);
+    CHECK(fixture.getSentTexts(kAnnaId, "TALK").empty());
+}
+
 void testKeysRevGoesUpOnEveryChange() {
     Fixture fixture;
     std::vector<int> keysRevs{getKeysRev(fixture.registerAnna())};
@@ -538,6 +573,8 @@ int main() {
     testAdminJoinKeepsSlotWhenClientLeaveSkipped();
     testClientLeaveThenAdminJoinApplies();
     testAdminTalkStopAllAndVolumeFrames();
+    testAdminTargetTalkWaitsForTalkStopAll();
+    testClientTalkStopAllDropsHeldTargetTalk();
     testKeysRevGoesUpOnEveryChange();
     std::puts("server_v2_test: all passed");
 }

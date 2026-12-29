@@ -431,21 +431,47 @@ std::optional<KeyStateError> ServerCommandsV2::applyAdminChange(const std::strin
     request.commandId = commandId;
     if (!target.empty()) request.args.emplace_back("target", target);
     for (const auto& arg : extraArgs) request.args.push_back(arg);
-    for (auto& arg : getKeyStateArgs(clientId)) request.args.push_back(std::move(arg));
+    bool isTalkAllPending = adminSlots_.contains({clientId, StateKind::Talk, ""});
+    if (kind == StateKind::Talk && !target.empty() && isTalkAllPending) {
+        adminSlots_[slotKey] = {0, nextSlotSerial_++, std::move(request)};
+        return stateError;
+    }
+    sendAdminRequest(session->key, slotKey, std::move(request));
+    return stateError;
+}
+
+void ServerCommandsV2::sendAdminRequest(const control::SessionKey& session, const AdminSlotKey& slotKey, protocol::Frame request) {
+    for (auto& arg : getKeyStateArgs(session.clientId)) request.args.push_back(std::move(arg));
     std::uint64_t slotSerial = nextSlotSerial_++;
     control::RequestHandle requestHandle = requestSender_.sendRequest(
-        session->key, std::move(request), protocol::Delivery::State, [this, slotKey, slotSerial](std::optional<protocol::Frame>) {
+        session, std::move(request), protocol::Delivery::State, [this, slotKey, slotSerial](std::optional<protocol::Frame> response) {
             auto slotIt = adminSlots_.find(slotKey);
-            if (slotIt != adminSlots_.end() && slotIt->second.slotSerial == slotSerial) adminSlots_.erase(slotIt);
+            if (slotIt == adminSlots_.end() || slotIt->second.slotSerial != slotSerial) return;
+            adminSlots_.erase(slotIt);
+            if (response && std::get<2>(slotKey).empty()) sendHeldTalkSlots(std::get<0>(slotKey));
         });
-    adminSlots_[slotKey] = {requestHandle, slotSerial};
-    return stateError;
+    adminSlots_[slotKey] = {requestHandle, slotSerial, std::nullopt};
+}
+
+void ServerCommandsV2::sendHeldTalkSlots(const std::string& clientId) {
+    std::vector<std::pair<AdminSlotKey, protocol::Frame>> heldRequests;
+    for (auto slotIt = adminSlots_.begin(); slotIt != adminSlots_.end();) {
+        if (std::get<0>(slotIt->first) == clientId && slotIt->second.heldRequest) {
+            heldRequests.emplace_back(slotIt->first, std::move(*slotIt->second.heldRequest));
+            slotIt = adminSlots_.erase(slotIt);
+        } else {
+            ++slotIt;
+        }
+    }
+    const SessionV2* session = sessionTable_.findSessionByClientId(clientId);
+    if (session == nullptr) return;
+    for (auto& [slotKey, request] : heldRequests) sendAdminRequest(session->key, slotKey, std::move(request));
 }
 
 void ServerCommandsV2::dropAdminSlot(const AdminSlotKey& slotKey) {
     auto slotIt = adminSlots_.find(slotKey);
     if (slotIt == adminSlots_.end()) return;
-    requestSender_.cancelRequest(slotIt->second.requestHandle);
+    if (!slotIt->second.heldRequest) requestSender_.cancelRequest(slotIt->second.requestHandle);
     adminSlots_.erase(slotIt);
 }
 
@@ -486,7 +512,9 @@ protocol::Frame ServerCommandsV2::handleStateCommand(const SessionV2& session, c
         }
         if (sessionTable_.isFrameIdCurrent(clientId, StateKind::Talk, "", request.frameId)) {
             sessionTable_.storeTalkAllFrameId(clientId, request.frameId);
+            bool isTalkAllPending = adminSlots_.contains({clientId, StateKind::Talk, ""});
             dropAdminSlot({clientId, StateKind::Talk, ""});
+            if (isTalkAllPending) sendHeldTalkSlots(clientId);
         }
     } else if (sessionTable_.isFrameIdCurrent(clientId, stateCommand.kind, *target, request.frameId)) {
         if (stateCommand.kind == StateKind::Hear) stateError = keyStateDb_.setHear(settings_, clientName, *target, stateCommand.value);
