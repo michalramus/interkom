@@ -627,8 +627,10 @@ one io_context thread. Limits live in `ControlServerConfig`:
 ### Web clients
 
 Browsers connect to `ws://host:controlPort/raptor` (same port as raw TCP) and send one
-protocol frame per text message, without the trailing LF. Sessions behave exactly as on raw TCP.
+protocol frame per text message, without the trailing LF.
+Fragmented messages are not supported by design (the server closes with 1003); send each frame as one message. Sessions behave exactly as on raw TCP.
 `tools/ws-test.html` is a small page to try it: open it, connect, send a line, read the replies.
+Origin is only logged: browsers on any site can reach the WS endpoint (Origin allowlist is a TODO).
 The WebSocket code is `lib/src/control/WebSocket.{hpp,cpp}`; the rules are in `docs/protocol/README.md`.
 
 `ServerCommands` (`lib/src/server/ServerCommands.hpp`) answers MUTE/UNMUTE/DEAF/UNDEAF,

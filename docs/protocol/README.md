@@ -17,8 +17,8 @@ side to do something. **Response** = the answer to exactly one request.
 - Later a WebSocket on the same port, for web clients. The server tells the two
   apart by the first bytes of a new connection:
   - `GET ` starts an HTTP/1.1 request: the server performs the WebSocket
-    upgrade (RFC 6455) on request target `/raptor`; any other target gets HTTP
-    `404` and the connection is closed.
+    upgrade (RFC 6455) on request target `/raptor`, optionally with a query string
+    (`/raptor?...`); any other target gets HTTP `404` and the connection is closed.
   - `RAPTOR:` starts a raw connection: the bytes are already the first frame.
   - The server compares bytes as they arrive; as soon as they cannot be the
     start of either prefix, it closes the connection.
@@ -29,14 +29,21 @@ side to do something. **Response** = the answer to exactly one request.
 ### WebSocket
 
 - Text messages only; a binary message closes the connection (status 1003).
+- Text must be valid UTF-8; otherwise the receiver closes with 1007.
 - One frame per message, without the trailing LF; a receiver strips one
-  trailing LF if present.
-- Fragmented messages are not supported: the receiver closes with 1003.
+  trailing `\r\n` or `\n`. Any other CR or LF inside a message is a bad frame (400).
+- Fragmentation is not supported, by design: a fragmented message (FIN clear or a
+  continuation frame) closes the connection with 1003. Clients must send each frame as one message.
 - A message over 65536 bytes: the receiver closes with 1009.
 - Ping and pong as in RFC 6455; the close handshake is the normal one.
-- HTTP upgrade failures: a target other than `/raptor` gets HTTP `404`, a
-  malformed upgrade request gets HTTP `400`; the server then closes the
-  connection. Bytes that match neither prefix close it silently.
+  A close payload is empty or a 2-byte code plus a UTF-8 reason; the code must be
+  1000-1003, 1007-1011 or 3000-4999, else the receiver closes with 1002. A valid code is echoed.
+- HTTP upgrade failures: a target other than `/raptor` gets HTTP `404`; a
+  malformed upgrade request gets HTTP `400` (`Sec-WebSocket-Key` must be base64 of 16 bytes;
+  a duplicate `Sec-WebSocket-Key` or `Sec-WebSocket-Version` header is malformed);
+  a version other than 13 gets HTTP `426` with `Sec-WebSocket-Version: 13`. The server then
+  closes the connection and ignores any further input. Bytes that match neither prefix close it silently.
+- The `Origin` header is logged, not checked (see README, Web clients).
 
 ## Frame
 
