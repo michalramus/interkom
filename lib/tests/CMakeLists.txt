@@ -192,3 +192,8 @@ add_executable(routing_v2_test routing_v2_test.cpp)
 target_link_libraries(routing_v2_test PRIVATE interkom_core)
 target_compile_options(routing_v2_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME routing_v2 COMMAND routing_v2_test)
+
+add_executable(session_table_v2_test session_table_v2_test.cpp)
+target_link_libraries(session_table_v2_test PRIVATE interkom_core)
+target_compile_options(session_table_v2_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME session_table_v2 COMMAND session_table_v2_test)

@@ -42,6 +42,7 @@ add_library(interkom_core STATIC
     src/server/ServerCore.cpp
     src/server/ServerReloader.cpp
     src/server/v2/RoutingV2.cpp
+    src/server/v2/SessionTableV2.cpp
     src/client/ClientEffectiveConfig.cpp
     src/client/ClientSession.cpp
     src/client/CliCommands.cpp
