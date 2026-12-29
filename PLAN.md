@@ -36,21 +36,31 @@
 
 ## Phases
 
-| # | Phase | Complexity |
-|---|---|---|
-| 1 | Split into `lib/`, `server/`, `client/`; rename binaries; behaviour unchanged, all tests green | normal |
-| 2 | Protocol docs `docs/protocol/`: framing, escaping, name grammar, class/id/response-code tables, all commands, sequence diagrams; user approves before code | normal |
-| 3 | Protocol codec: encode/decode, escaping, name parse, response codes, line splitter with length limit | normal |
-| 4 | HCL: tree-sitter FetchContent, `HclDocument` read/edit/atomic write, comments kept, errors with line | complex |
-| 5 | Config models: server (globals, clients + overrides, groups, link profiles), client (UUID, saved volume/gain); `validate()`; effective client config | normal |
-| 6 | State DB: mute/deaf/volume per client per group, unknown clients, cleanup, round-trip | normal |
-| 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config; DSP config models and server.hcl blocks added here | complex |
-| 8 | Mix manager: uvgRTP multi-SSRC spike first; DSP per input, Mixer per listener, output limiter, rebuild on change, no RTP to deaf/silent clients; who-hears-whom matrix tests | complex |
-| 9 | Server A: asio TCP, REGISTER (→ CONF + mute list), PING, BYE, resets, unknown client | complex |
-| 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO/SEND-STOP, ALARM, SET-VOLUME, SET-GAIN | normal |
-| 11 | Server C: reload (file watch + RELOAD), validate, CONF-CHG, DB cleanup | normal |
-| 12 | Client core + CLI: register, ping forever, reconnect, apply CONF, mute stops RTP, retry, alarm tone, volume/gain saved | complex |
-| 13 | WASAPI audio backend | complex |
-| 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal |
-| 15 | WebSocket on the TCP port | normal |
-| 16 | README and docs | normal |
+| # | Phase | Complexity | Status |
+|---|---|---|---|
+| 1 | Split into `lib/`, `server/`, `client/`; rename binaries; behaviour unchanged, all tests green | normal | done |
+| 2 | Protocol docs `docs/protocol/`: framing, escaping, name grammar, class/id/response-code tables, all commands, sequence diagrams; user approves before code | normal | done |
+| 3 | Protocol codec: encode/decode, escaping, name parse, response codes, line splitter with length limit | normal | done |
+| 4 | HCL: tree-sitter FetchContent, `HclDocument` read/edit/atomic write, comments kept, errors with line | complex | done |
+| 5 | Config models: server (globals, clients + overrides, groups, link profiles), client (UUID, saved volume/gain); `validate()`; effective client config | normal | done |
+| 6 | State DB: mute/deaf/volume per client per group, unknown clients, cleanup, round-trip | normal | done |
+| 7 | DSP: biquad (HP/LP/peak/shelf), EQ, compressor, limiter as int32 `Input` nodes built from config; DSP config models and server.hcl blocks added here | complex | done |
+| 8 | Mix manager: uvgRTP multi-SSRC spike first; DSP per input, Mixer per listener, output limiter, rebuild on change, no RTP to deaf/silent clients; who-hears-whom matrix tests | complex | done |
+| 9 | Server A: asio TCP, REGISTER (→ CONF + mute list), PING, BYE, resets, unknown client | complex | done |
+| 10 | Server B: MUTE/UNMUTE, DEAF/UNDEAF with retry + DB, SEND-TO/SEND-STOP, ALARM, SET-VOLUME, SET-GAIN | normal | done |
+| 10b | Symmetric RTP: server sends the mix to the learned source address, RTP keepalive, `fixedRtpPort` | normal | done |
+| 11 | Server C: reload (file watch + RELOAD), validate, CONF-CHG, DB cleanup | normal | done |
+| 12 | Client core + CLI: register, ping forever, reconnect, apply CONF, mute stops RTP, retry, alarm tone, volume/gain saved | complex | done |
+| 13 | WASAPI audio backend | complex | done |
+| 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal | done |
+| 15 | WebSocket on the TCP port | normal | done |
+| 16 | README and docs | normal | done |
+
+## Known open items
+
+- **Windows port**: the core library uses POSIX headers (`unistd.h`, `sys/socket.h`); the WASAPI backend has never been compiled or run ([docs/windows.md](docs/windows.md)).
+- **Origin allowlist for WebSocket**: the `Origin` header is only logged.
+- **Admin protocol**: config editing over the protocol, and an event for an unknown client registering.
+- **Mix-tree optimisation**: fewer mixer/subtractor operations per sample, see [docs/mix-tree](docs/mix-tree/README.md).
+- **Device failure handling**: `Mic`/`Speaker::hasFailed` is not wired into the app and the tray.
+- **Default controlPort 7000** collides with the macOS AirPlay Receiver; pick another default or document it per platform.

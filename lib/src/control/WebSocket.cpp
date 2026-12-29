@@ -311,4 +311,13 @@ std::string buildCloseFrame(std::uint16_t code) {
     return buildFrame(opcode::kClose, payload);
 }
 
+std::string makePrintable(std::string_view text, std::size_t maxLength) {
+    std::string printableText(text.substr(0, maxLength));
+    for (char& character : printableText) {
+        unsigned char byte = static_cast<unsigned char>(character);
+        if (byte < 0x20 || byte > 0x7E) character = '?';
+    }
+    return printableText;
+}
+
 } // namespace websocket

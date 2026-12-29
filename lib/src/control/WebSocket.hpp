@@ -50,6 +50,9 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
 std::string buildUpgradeResponse(std::string_view clientKey);
 std::string buildHttpError(int statusCode);
 
+// The text cut to maxLength with every non-printable byte replaced by '?'.
+std::string makePrintable(std::string_view text, std::size_t maxLength);
+
 struct Message {
     std::uint8_t opcode = opcode::kText;
     std::string payload;

@@ -267,6 +267,13 @@ void testParseCloseFramePayloadRules() {
     CHECK(parseClose(std::string("\x03\xE8\xC0\xAF", 4)) == std::make_pair(std::size_t(0), closecode::kProtocolError));
 }
 
+void testMakePrintable() {
+    CHECK(makePrintable("https://example.org", 200) == "https://example.org");
+    CHECK(makePrintable(std::string("a\r\nb\x01\x7f\xc3z", 8), 200) == "a??b???z");
+    CHECK(makePrintable(std::string(300, 'a'), 200) == std::string(200, 'a'));
+    CHECK(makePrintable("", 200).empty());
+}
+
 void testBuildFrames() {
     CHECK(buildFrame(opcode::kText, "hi") == std::string("\x81\x02hi"));
     std::string medium = buildFrame(opcode::kText, std::string(126, 'a'));
@@ -302,6 +309,7 @@ int main() {
     testParseInvalidUtf8TextIsInvalidPayload();
     testParseCloseFramePayloadRules();
     testBuildFrames();
+    testMakePrintable();
     std::cout << "websocket_test ok\n";
     return 0;
 }

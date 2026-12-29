@@ -7,6 +7,11 @@ over UDP and is not part of this protocol.
 - [commands.md](commands.md): every command with its arguments, codes and examples.
 - [sequences.md](sequences.md): sequence diagrams of the main flows.
 
+Contents: [Transport](#transport), [Frame](#frame), [Value types](#value-types),
+[Nested values](#nested-values), [Codes](#codes), [Classes and ids](#classes-and-ids),
+[Connection lifecycle](#connection-lifecycle), [RTP rules](#rtp-rules),
+[Retried commands](#retried-commands), [Open questions](#open-questions).
+
 Words: **side** = client or server. **Request** = a frame that asks the other
 side to do something. **Response** = the answer to exactly one request.
 "MUST", "MUST NOT" and "MAY" are used as in RFC 2119.
@@ -14,7 +19,7 @@ side to do something. **Response** = the answer to exactly one request.
 ## Transport
 
 - One TCP port on the server. Desktop and hardware clients use raw TCP.
-- Later a WebSocket on the same port, for web clients. The server tells the two
+- A WebSocket on the same port, for web clients. The server tells the two
   apart by the first bytes of a new connection:
   - `GET ` starts an HTTP/1.1 request: the server performs the WebSocket
     upgrade (RFC 6455) on request target `/raptor`, optionally with a query string
@@ -43,7 +48,7 @@ side to do something. **Response** = the answer to exactly one request.
   a duplicate `Sec-WebSocket-Key` or `Sec-WebSocket-Version` header is malformed);
   a version other than 13 gets HTTP `426` with `Sec-WebSocket-Version: 13`. The server then
   closes the connection and ignores any further input. Bytes that match neither prefix close it silently.
-- The `Origin` header is logged, not checked (see README, Web clients).
+- The `Origin` header is logged, not checked (see [Control server](../control-server.md#web-clients)).
 
 ## Frame
 
@@ -56,8 +61,8 @@ The first line is a request, the second a response. After `|`, a request starts
 with a letter (the command name), a response with a digit (the code).
 
 ```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
-RAPTOR:1:1|0~PING-1-2-0
+RAPTOR:1:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
+RAPTOR:1:2|0~PING-1-2-0
 ```
 
 ### Grammar (ABNF, RFC 5234)
