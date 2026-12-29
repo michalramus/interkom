@@ -5,6 +5,7 @@ add_library(interkom_core STATIC
     src/config/ConfigReader.cpp
     src/config/DspConfigReader.cpp
     src/config/ServerConfigFile.cpp
+    src/config/ServerConfigV2.cpp
     src/config/ClientConfigFile.cpp
     src/config/ConfigWatcher.cpp
     src/state/StateDb.cpp

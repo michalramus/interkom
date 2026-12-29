@@ -34,6 +34,12 @@ target_compile_definitions(server_config_test PRIVATE INTERKOM_SOURCE_DIR="${PRO
 target_compile_options(server_config_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_config COMMAND server_config_test)
 
+add_executable(server_config_v2_test server_config_v2_test.cpp)
+target_link_libraries(server_config_v2_test PRIVATE interkom_core)
+target_compile_definitions(server_config_v2_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_compile_options(server_config_v2_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME server_config_v2 COMMAND server_config_v2_test)
+
 add_executable(client_config_test client_config_test.cpp)
 target_link_libraries(client_config_test PRIVATE interkom_core Threads::Threads)
 target_compile_definitions(client_config_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
