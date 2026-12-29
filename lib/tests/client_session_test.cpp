@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <iostream>
 #include <optional>
@@ -394,6 +397,152 @@ void testPendingSlotsSurviveReregister() {
     CHECK(fixture.events.getGroup("stage").isMuted);
 }
 
+void testSendToResentAfterReregister() {
+    SessionFixture fixture;
+    fixture.session->startSendTo({.groupId = "foh", .isExclusive = true});
+    CHECK(runUntil(fixture.ioContext, [&] {
+        return !fixture.events.sendStatuses.empty() && !fixture.events.sendStatuses.back().isPending;
+    }));
+    const auto sendTos = fixture.server.getRequests("SEND-TO");
+    CHECK(sendTos.size() == 1);
+    CHECK(*sendTos[0].getArg("group") == "foh");
+    CHECK(*sendTos[0].getArg("exclusive") == "1");
+    CHECK(sendTos[0].getArg("client") == nullptr);
+    CHECK(fixture.events.sendStatuses.back().target->groupId == "foh");
+
+    fixture.server.stop();
+    fixture.server.restart();
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("SEND-TO").size() == 2; }));
+    CHECK(fixture.events.getRegisteredCount() == 2);
+    CHECK(fixture.server.receivedRequests.back().command == "SEND-TO");
+
+    fixture.session->stopSendTo();
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("SEND-STOP").size() == 1; }));
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.events.sendStatuses.back().isPending; }));
+    CHECK(!fixture.events.sendStatuses.back().target);
+    fixture.server.stop();
+    fixture.server.restart();
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 3; }));
+    runFor(fixture.ioContext, 100ms);
+    CHECK(fixture.server.getRequests("SEND-TO").size() == 2);
+}
+
+void testSendToNotFoundClearsTalk() {
+    SessionFixture fixture;
+    fixture.server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        if (request.command == "SEND-TO") return protocol::makeResponse(request, protocol::code::kNotFound);
+        return fixture.server.answerDefault(request);
+    };
+    fixture.session->startSendTo({.clientId = kBen});
+    CHECK(runUntil(fixture.ioContext, [&] {
+        return !fixture.events.sendStatuses.empty() && fixture.events.sendStatuses.back().errorCode.has_value();
+    }));
+    const SendToStatus& latestStatus = fixture.events.sendStatuses.back();
+    CHECK(*latestStatus.errorCode == protocol::code::kNotFound);
+    CHECK(!latestStatus.target);
+    CHECK(!latestStatus.isPending);
+    CHECK(*fixture.server.getRequests("SEND-TO")[0].getArg("client") == kBen);
+    runFor(fixture.ioContext, 100ms);
+    CHECK(fixture.server.getRequests("SEND-TO").size() == 1);
+}
+
+void testServerAlarmEvent() {
+    SessionFixture fixture;
+    const std::uint32_t alarmFrameId = fixture.server.sendRequest(makeRequest("ALARM", 4, 3, {{"from", kBen}, {"duration", "5"}}));
+    fixture.server.sendRequest(makeRequest("ALARM", 4, 3, {{"from", kBen}, {"duration", "61"}}));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.receivedResponses.size() == 2; }));
+    CHECK(fixture.server.receivedResponses[0].frameId == alarmFrameId);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 0);
+    CHECK(*fixture.server.receivedResponses[1].responseCode == 422);
+    CHECK((fixture.events.alarms == std::vector<std::pair<std::string, std::uint32_t>>{{kBen, 5}}));
+}
+
+void testSendAlarm() {
+    SessionFixture fixture;
+    fixture.session->sendAlarm(kBen, 10);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("ALARM").size() == 1; }));
+    const protocol::Frame alarmRequest = fixture.server.getRequests("ALARM")[0];
+    CHECK(*alarmRequest.getArg("client") == kBen);
+    CHECK(*alarmRequest.getArg("duration") == "10");
+}
+
+// A client.hcl in a fresh temp directory, removed with the object.
+struct TempClientConfig {
+    std::filesystem::path directory =
+        std::filesystem::temp_directory_path() /
+        ("interkom_client_session_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string path = (directory / "client.hcl").string();
+
+    TempClientConfig() {
+        std::filesystem::create_directories(directory);
+        std::ofstream(path) << "# my settings\nclient {\n  id = \"" << kAnna << "\"\n  volume = 100 # loud\n  gain = 100\n}\n";
+    }
+    ~TempClientConfig() { std::filesystem::remove_all(directory); }
+
+    std::string readText() const {
+        std::ifstream file(path);
+        std::stringstream text;
+        text << file.rdbuf();
+        return text.str();
+    }
+};
+
+void testServerVolumeAndGainAreSaved() {
+    TempClientConfig tempConfig;
+    ClientConfigFile::LoadResult loaded = ClientConfigFile::loadFile(tempConfig.path);
+    CHECK(loaded.isOk());
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    ClientSession session(ioContext, makeSessionConfig(server), events, &*loaded.file);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    server.sendRequest(makeRequest("SET-VOLUME", 2, 1, {{"volume", "80"}}));
+    server.sendRequest(makeRequest("SET-GAIN", 2, 2, {{"gain", "120"}}));
+    server.sendRequest(makeRequest("SET-GAIN", 2, 2, {{"gain", "201"}}));
+    CHECK(runUntil(ioContext, [&] { return server.receivedResponses.size() == 3; }));
+    CHECK(*server.receivedResponses[0].responseCode == 0);
+    CHECK(*server.receivedResponses[1].responseCode == 0);
+    CHECK(*server.receivedResponses[2].responseCode == 422);
+    CHECK((events.volumes == std::vector<std::uint32_t>{80}));
+    CHECK((events.gains == std::vector<std::uint32_t>{120}));
+    CHECK(loaded.file->getSettings().volume == 80);
+
+    const std::string savedText = tempConfig.readText();
+    CHECK(savedText.find("volume = 80 # loud") != std::string::npos);
+    CHECK(savedText.find("gain = 120") != std::string::npos);
+    CHECK(savedText.find("# my settings") != std::string::npos);
+}
+
+void testServerByeReconnects() {
+    SessionFixture fixture;
+    fixture.server.sendRequest(makeRequest("BYE", 1, 3, {{"clientId", kAnna}, {"reason", "shutdown"}}));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 2; }));
+    CHECK(fixture.server.receivedResponses.size() == 1);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 0);
+    CHECK(fixture.server.connections.size() == 2);
+}
+
+void testUnknownServerCommandGets501() {
+    SessionFixture fixture;
+    fixture.server.sendRequest(makeRequest("REGISTER", 1, 1));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.receivedResponses.size() == 1; }));
+    CHECK(*fixture.server.receivedResponses[0].responseCode == protocol::code::kUnknownCommand);
+}
+
+void testStopSendsBye() {
+    SessionFixture fixture;
+    fixture.session->stop();
+    CHECK(runUntil(fixture.ioContext, [&] {
+        return fixture.events.connectionStates.back() == ClientConnectionState::Stopped;
+    }));
+    CHECK(fixture.server.getRequests("BYE").size() == 1);
+    CHECK(*fixture.server.getRequests("BYE")[0].getArg("clientId") == kAnna);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getOpenConnectionCount() == 0; }));
+    runFor(fixture.ioContext, 100ms);
+    CHECK(fixture.server.connections.size() == 1);
+}
+
 } // namespace
 
 int main() {
@@ -411,6 +560,14 @@ int main() {
     testServerDeafAppliesWithoutPendingSlot();
     testAllGroupsSlotSplitsOnGroupCommand();
     testPendingSlotsSurviveReregister();
+    testSendToResentAfterReregister();
+    testSendToNotFoundClearsTalk();
+    testServerAlarmEvent();
+    testSendAlarm();
+    testServerVolumeAndGainAreSaved();
+    testServerByeReconnects();
+    testUnknownServerCommandGets501();
+    testStopSendsBye();
     std::cout << "client_session_test ok\n";
     return 0;
 }
