@@ -4,7 +4,7 @@
 //   interkom-client-cli --check-config <file>
 //
 // Threads: an asio thread runs ClientSession and its events, ClientMedia has its own media
-// threads, the main thread reads commands from stdin (CliCommands.hpp). --config loads
+// threads, a stdin thread cuts the input into lines, the main thread runs them (CliCommands.hpp). --config loads
 // client.hcl and generates the client id into the file if missing; --check-config validates,
 // prints a summary and exits; it never writes.
 
@@ -15,15 +15,22 @@
 #include "client/CliCommands.hpp"
 #include "config/ClientConfigFile.hpp"
 
-#include <poll.h>
+#include "client/MediaMuteRule.hpp"
+
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <asio.hpp>
 
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <csignal>
 #include <cstdlib>
+#include <deque>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -76,6 +83,9 @@ public:
     void onConnectionState(ClientConnectionState state) override {
         {
             std::lock_guard lock{mutex_};
+            if (state == ClientConnectionState::Registered && connectionState_ != ClientConnectionState::Registered) {
+                isRtpTargetPending_ = true;
+            }
             connectionState_ = state;
         }
         printLine(std::string{"[conn] "} + getConnectionName(state));
@@ -83,28 +93,38 @@ public:
     }
 
     void onConfig(const ClientEffectiveConfig& config) override {
-        std::lock_guard lock{mutex_};
-        const bool isAudioChanged = config_.audio.sampleRate != config.audio.sampleRate ||
-                                    config_.audio.framesPerChunk != config.audio.framesPerChunk;
-        const bool isChanged = isAudioChanged || !(config_.jitter == config.jitter);
-        config_ = config;
-        groups_ = config.groups;
-        printLine("[conf] name " + config.name + ", " + std::to_string(config.groups.size()) + " groups, " +
-                  std::to_string(config.clients.size()) + " clients");
-        if (isChanged && media_ != nullptr && media_->isRunning() && !media_->reconfigure(config.audio, config.jitter)) {
-            printLine("[error] media restart failed");
+        std::vector<std::string> lines;
+        {
+            std::lock_guard lock{mutex_};
+            const bool isAudioChanged = config_.audio.sampleRate != config.audio.sampleRate ||
+                                        config_.audio.framesPerChunk != config.audio.framesPerChunk;
+            const bool isChanged = isAudioChanged || !(config_.jitter == config.jitter);
+            config_ = config;
+            groups_ = config.groups;
+            lines.push_back("[conf] name " + config.name + ", " + std::to_string(config.groups.size()) + " groups, " +
+                            std::to_string(config.clients.size()) + " clients");
+            // After a REGISTER the media is restarted with this config by onRtpTarget.
+            if (isChanged && !isRtpTargetPending_ && media_ != nullptr && media_->isRunning() &&
+                !media_->reconfigure(config.audio, config.jitter)) {
+                lines.push_back("[error] media restart failed");
+            }
+            applyMuteToMedia();
         }
-        applyMuteToMedia();
+        printLines(lines);
     }
 
     void onGroupStateChanged(const std::vector<ClientGroupState>& groups) override {
-        std::lock_guard lock{mutex_};
-        groups_ = groups;
-        for (const ClientGroupState& group : groups) {
-            printLine("[state] " + group.id + " mute " + (group.isMuted ? "on" : "off") + " deaf " +
-                      (group.isDeaf ? "on" : "off") + " volume " + std::to_string(group.volume));
+        std::vector<std::string> lines;
+        {
+            std::lock_guard lock{mutex_};
+            groups_ = groups;
+            for (const ClientGroupState& group : groups) {
+                lines.push_back("[state] " + group.id + " mute " + (group.isMuted ? "on" : "off") + " deaf " +
+                                (group.isDeaf ? "on" : "off") + " volume " + std::to_string(group.volume));
+            }
+            applyMuteToMedia();
         }
-        applyMuteToMedia();
+        printLines(lines);
     }
 
     void onAlarm(const std::string& fromClientId, std::uint32_t durationSeconds) override {
@@ -131,32 +151,39 @@ public:
         {
             std::lock_guard lock{mutex_};
             sendStatus_ = status;
+            applyMuteToMedia();
         }
         printLine("[state] talk " + describeSendTo(status));
     }
 
     void onRtpTarget(const RtpTarget& target) override {
-        std::lock_guard lock{mutex_};
-        if (media_ != nullptr) media_->stop();
-        ClientMediaConfig mediaConfig;
-        mediaConfig.audio = config_.audio;
-        mediaConfig.jitter = config_.jitter;
-        media_ = std::make_unique<ClientMedia>(device_, mediaConfig);
-        const ClientMediaEndpoints endpoints{.localAddress = target.localIp,
-                                             .localPort = static_cast<std::uint16_t>(settings_.rtpPort),
-                                             .serverAddress = target.serverIp,
-                                             .serverRtpPort = target.serverRtpPort,
-                                             .ssrc = target.ssrc};
-        if (!media_->start(endpoints)) {
-            printLine("[error] cannot start audio (device or socket); control keeps running");
-            media_.reset();
-            return;
+        std::string line;
+        {
+            std::lock_guard lock{mutex_};
+            isRtpTargetPending_ = false;
+            if (media_ != nullptr) media_->stop();
+            ClientMediaConfig mediaConfig;
+            mediaConfig.audio = config_.audio;
+            mediaConfig.jitter = config_.jitter;
+            media_ = std::make_unique<ClientMedia>(device_, mediaConfig);
+            const ClientMediaEndpoints endpoints{.localAddress = target.localIp,
+                                                 .localPort = static_cast<std::uint16_t>(settings_.rtpPort),
+                                                 .serverAddress = target.serverIp,
+                                                 .serverRtpPort = target.serverRtpPort,
+                                                 .ssrc = target.ssrc};
+            if (!media_->start(endpoints)) {
+                media_.reset();
+                line = "[error] cannot start audio (device or socket); control keeps running";
+            } else {
+                media_->setVolume(volumePercent_);
+                media_->setGain(gainPercent_);
+                applyMuteToMedia();
+                line = "[media] rtp " + target.localIp + ":" + std::to_string(media_->getLocalPort()) + " -> " +
+                       target.serverIp + ":" + std::to_string(target.serverRtpPort) + " ssrc " +
+                       std::to_string(target.ssrc);
+            }
         }
-        media_->setVolume(volumePercent_);
-        media_->setGain(gainPercent_);
-        applyMuteToMedia();
-        printLine("[media] rtp " + target.localIp + ":" + std::to_string(media_->getLocalPort()) + " -> " +
-                  target.serverIp + ":" + std::to_string(target.serverRtpPort) + " ssrc " + std::to_string(target.ssrc));
+        printLine(line);
     }
 
     void onError(const std::string& message) override { printLine("[error] " + message); }
@@ -212,13 +239,14 @@ private:
         return text;
     }
 
-    // Media is muted when the client is muted in every group it belongs to.
-    // Gotcha: the caller holds mutex_.
+    // Mutes the media by the group mutes and SEND-TO (MediaMuteRule.hpp).
+    // Gotcha: call it only with mutex_ locked; it reads groups_ and sendStatus_.
     void applyMuteToMedia() {
-        if (media_ == nullptr) return;
-        bool isMutedEverywhere = !groups_.empty();
-        for (const ClientGroupState& group : groups_) isMutedEverywhere = isMutedEverywhere && group.isMuted;
-        media_->setMuted(isMutedEverywhere);
+        if (media_ != nullptr) media_->setMuted(isMediaMuted(groups_, sendStatus_));
+    }
+
+    void printLines(const std::vector<std::string>& lines) {
+        for (const std::string& line : lines) printLine(line);
     }
 
     void setLocalLevel(bool isVolume, std::uint32_t percent) {
@@ -232,28 +260,30 @@ private:
                 gainPercent_ = percent;
                 if (media_ != nullptr) media_->setGain(percent);
             }
-            saveError = isVolume ? configFile_.saveVolume(percent) : configFile_.saveGain(percent);
         }
+        saveError = isVolume ? configFile_.saveVolume(percent) : configFile_.saveGain(percent);
         if (saveError) printLine("[error] saving: " + *saveError);
         printLine(std::string{"[state] "} + (isVolume ? "volume " : "gain ") + std::to_string(percent));
     }
 
     void printStatus() {
         std::string text;
-        std::lock_guard lock{mutex_};
-        text += std::string{"connection "} + getConnectionName(connectionState_) + "\n";
-        text += "volume " + std::to_string(volumePercent_) + " gain " + std::to_string(gainPercent_) + "\n";
-        for (const ClientGroupState& group : groups_) {
-            text += "group " + group.id + " mute " + (group.isMuted ? "on" : "off") + " deaf " +
-                    (group.isDeaf ? "on" : "off") + " volume " + std::to_string(group.volume) + "\n";
-        }
-        text += "talk " + describeSendTo(sendStatus_) + "\n";
-        if (media_ != nullptr && media_->isRunning()) {
-            std::ostringstream jitterText;
-            jitterText << media_->getJitterStats();
-            text += "jitter " + jitterText.str() + "\n";
-        } else {
-            text += "media not running\n";
+        {
+            std::lock_guard lock{mutex_};
+            text += std::string{"connection "} + getConnectionName(connectionState_) + "\n";
+            text += "volume " + std::to_string(volumePercent_) + " gain " + std::to_string(gainPercent_) + "\n";
+            for (const ClientGroupState& group : groups_) {
+                text += "group " + group.id + " mute " + (group.isMuted ? "on" : "off") + " deaf " +
+                        (group.isDeaf ? "on" : "off") + " volume " + std::to_string(group.volume) + "\n";
+            }
+            text += "talk " + describeSendTo(sendStatus_) + "\n";
+            if (media_ != nullptr && media_->isRunning()) {
+                std::ostringstream jitterText;
+                jitterText << media_->getJitterStats();
+                text += "jitter " + jitterText.str() + "\n";
+            } else {
+                text += "media not running\n";
+            }
         }
         text.pop_back();
         printLine(text);
@@ -273,19 +303,77 @@ private:
     ClientConnectionState connectionState_ = ClientConnectionState::Connecting;
     std::uint32_t volumePercent_;
     std::uint32_t gainPercent_;
+    bool isRtpTargetPending_ = false; // registered, onRtpTarget will restart the media
 
     std::mutex printMutex_;
 };
 
-// Reads one line from stdin; false at end of input, true with an empty line on timeout.
-enum class ReadResult { Line, Timeout, EndOfInput };
-ReadResult readLine(std::string& line) {
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    const int ready = ::poll(&input, 1, 100);
-    if (ready <= 0) return ReadResult::Timeout;
-    if (!std::getline(std::cin, line)) return ReadResult::EndOfInput;
-    return ReadResult::Line;
-}
+// Reads stdin on its own thread and hands out the complete lines.
+class StdinLineReader {
+public:
+    StdinLineReader() : shared_(std::make_shared<Shared>()) {
+        // Detached: a read on stdin cannot be interrupted, so the thread ends with the process.
+        std::thread{[shared = shared_] { readLines(*shared); }}.detach();
+    }
+
+    enum class Result { Line, Timeout, EndOfInput };
+
+    // Waits up to the timeout for the next line.
+    Result getNextLine(std::string& line, std::chrono::milliseconds timeout) {
+        std::unique_lock lock{shared_->mutex};
+        shared_->changed.wait_for(lock, timeout, [&] { return !shared_->lines.empty() || shared_->isEnded; });
+        if (!shared_->lines.empty()) {
+            line = std::move(shared_->lines.front());
+            shared_->lines.pop_front();
+            return Result::Line;
+        }
+        return shared_->isEnded ? Result::EndOfInput : Result::Timeout;
+    }
+
+private:
+    struct Shared {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<std::string> lines;
+        bool isEnded = false;
+    };
+
+    static void pushLine(Shared& shared, std::string line) {
+        {
+            std::lock_guard lock{shared.mutex};
+            shared.lines.push_back(std::move(line));
+        }
+        shared.changed.notify_all();
+    }
+
+    static void readLines(Shared& shared) {
+        std::string pendingText;
+        char buffer[4096];
+        while (true) {
+#ifdef _WIN32
+            const int count = ::_read(0, buffer, sizeof(buffer));
+#else
+            const ssize_t count = ::read(STDIN_FILENO, buffer, sizeof(buffer));
+#endif
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) break;
+            pendingText.append(buffer, static_cast<std::size_t>(count));
+            std::size_t lineEnd;
+            while ((lineEnd = pendingText.find('\n')) != std::string::npos) {
+                pushLine(shared, pendingText.substr(0, lineEnd));
+                pendingText.erase(0, lineEnd + 1);
+            }
+        }
+        if (!pendingText.empty()) pushLine(shared, std::move(pendingText));
+        {
+            std::lock_guard lock{shared.mutex};
+            shared.isEnded = true;
+        }
+        shared.changed.notify_all();
+    }
+
+    std::shared_ptr<Shared> shared_;
+};
 
 } // namespace
 
@@ -343,18 +431,15 @@ int main(int argc, char** argv) {
         app.printLine("client " + settings.id + " -> " + settings.serverHost + ":" + std::to_string(settings.serverPort) +
                       " (type help for commands)");
 
-        bool isReadingInput = true;
+        StdinLineReader inputReader;
         bool isRunning = true;
         std::string line;
         while (isRunning && !g_quit.load(std::memory_order_relaxed)) {
-            if (!isReadingInput) {
+            const auto result = inputReader.getNextLine(line, std::chrono::milliseconds{100});
+            if (result == StdinLineReader::Result::EndOfInput) {
+                // No more commands; keep running until a signal.
                 std::this_thread::sleep_for(std::chrono::milliseconds{100});
-                continue;
-            }
-            const ReadResult result = readLine(line);
-            if (result == ReadResult::EndOfInput) {
-                isReadingInput = false;
-            } else if (result == ReadResult::Line) {
+            } else if (result == StdinLineReader::Result::Line) {
                 const CliParseResult parsed = parseCliCommand(line);
                 if (!parsed.command) {
                     app.printLine("[error] " + parsed.error + "\n" + getCliHelpText());
