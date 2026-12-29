@@ -18,10 +18,6 @@ std::optional<SessionKey> findSessionKey(const protocol::Frame& request) {
     return SessionKey{*clientId, *instance};
 }
 
-bool isRegister(const protocol::Frame& request) {
-    return request.commandClass == 1 && request.commandId == 1;
-}
-
 } // namespace
 
 UdpControlServer::UdpControlServer(asio::io_context& ioContext, UdpControlServerConfig config)
@@ -140,7 +136,6 @@ void UdpControlServer::handleRequest(const PeerRef& peer, const protocol::Frame&
     SteadyTime now = getNow();
     std::optional<SessionKey> session = findSessionKey(request);
     CacheOwner cacheOwner = session ? CacheOwner(*session) : CacheOwner(peer);
-    if (session && isRegister(request)) cache_.clearOtherInstances(*session);
     if (std::optional<std::string> cachedResponse = cache_.findResponse(cacheOwner, request.frameId, now)) {
         sendText(peer, std::move(*cachedResponse));
         return;
@@ -226,6 +221,10 @@ std::uint32_t UdpControlServer::getLatestFrameId(RequestHandle requestHandle) co
     auto pendingIt = pendingRequests_.find(requestHandle);
     if (pendingIt == pendingRequests_.end() || pendingIt->second.attempts.empty()) return 0;
     return pendingIt->second.attempts.back().frameId;
+}
+
+void UdpControlServer::acceptSessionInstance(const SessionKey& session) {
+    cache_.acceptInstance(session);
 }
 
 void UdpControlServer::closePeer(const PeerRef& peer) {

@@ -84,6 +84,8 @@ public:
     std::uint32_t getLatestFrameId(RequestHandle requestHandle) const;
     // How many responses were dropped for a wrong command name or a wrong sender.
     std::size_t getIgnoredResponseCount() const { return ignoredResponseCount_; }
+    // The handler calls this once it accepted a REGISTER; a new instance drops the old instances' cached responses.
+    void acceptSessionInstance(const SessionKey& session);
     // Closes a WebSocket peer; UDP peers have nothing to close.
     void closePeer(const PeerRef& peer);
 

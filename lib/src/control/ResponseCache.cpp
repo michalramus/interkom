@@ -21,7 +21,10 @@ void ResponseCache::storeResponse(const CacheOwner& owner, std::uint32_t frameId
     ownerEntries.push_back(Entry{frameId, std::move(responseText), now});
 }
 
-void ResponseCache::clearOtherInstances(const SessionKey& session) {
+void ResponseCache::acceptInstance(const SessionKey& session) {
+    auto currentIt = currentInstanceByClientId_.find(session.clientId);
+    if (currentIt != currentInstanceByClientId_.end() && currentIt->second == session.instance) return;
+    currentInstanceByClientId_[session.clientId] = session.instance;
     for (auto ownerIt = entriesByOwner_.begin(); ownerIt != entriesByOwner_.end();) {
         const auto* ownerSession = std::get_if<SessionKey>(&ownerIt->first);
         bool isOtherInstance = ownerSession != nullptr && ownerSession->clientId == session.clientId && ownerSession->instance != session.instance;

@@ -70,13 +70,18 @@ void testCacheClearsOtherInstances() {
     ResponseCache cache;
     SessionKey restartedSession{kSessionAnna.clientId, "0000000000000001"};
     SessionKey otherClient{"a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01", kSessionAnna.instance};
+    cache.acceptInstance(kSessionAnna);
     cache.storeResponse(kSessionAnna, 1, "old", getTimeAt(0ms));
     cache.storeResponse(otherClient, 1, "other", getTimeAt(0ms));
     cache.storeResponse(restartedSession, 2, "new", getTimeAt(0ms));
-    cache.clearOtherInstances(restartedSession);
+    cache.acceptInstance(restartedSession);
     CHECK(!cache.findResponse(kSessionAnna, 1, getTimeAt(0ms)));
     CHECK(cache.findResponse(restartedSession, 2, getTimeAt(0ms)) == "new");
     CHECK(cache.findResponse(otherClient, 1, getTimeAt(0ms)) == "other");
+
+    // The same instance again keeps its entries.
+    cache.acceptInstance(restartedSession);
+    CHECK(cache.findResponse(restartedSession, 2, getTimeAt(0ms)) == "new");
 }
 
 const std::string kIdsAnna = "~clientId:" + kSessionAnna.clientId + "~instance:" + kSessionAnna.instance;
@@ -90,9 +95,15 @@ struct FakeHandler : PeerHandler {
     std::vector<std::pair<PeerRef, protocol::Frame>> receivedRequests;
     std::map<SessionKey, PeerRef> sessionPeers;
     std::vector<PeerRef> closedPeers;
+    UdpControlServer* server = nullptr;
+    bool isRegisterAccepted = true;
+    int frameIdWrapCount = 0;
 
     std::optional<protocol::Frame> onRequest(const PeerRef& peer, const protocol::Frame& request) override {
         receivedRequests.emplace_back(peer, request);
+        if (request.commandClass == 1 && request.commandId == 1 && isRegisterAccepted) {
+            server->acceptSessionInstance(SessionKey{*request.getArg("clientId"), *request.getArg("instance")});
+        }
         protocol::Frame response = protocol::makeResponse(request, 0);
         response.args.emplace_back("call", std::to_string(receivedRequests.size()));
         return response;
@@ -121,6 +132,7 @@ struct ServerFixture {
     std::thread serverThread;
 
     ServerFixture() : server(serverIo, makeConfig()) {
+        handler.server = &server;
         server.start(handler);
         serverThread = std::thread([this] { serverIo.run(); });
     }
@@ -294,6 +306,21 @@ void testDuplicateAnsweredFromCache() {
     CHECK(client.receiveText() == "RAPTOR:2:8|0~REGISTER-1-1-1~call:4");
     client.sendText(makePing(7));
     CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:5");
+}
+
+void testRejectedRegisterKeepsCache() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    client.sendText(makePing(7));
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:1");
+    fixture.runOnServer([&] {
+        fixture.handler.isRegisterAccepted = false;
+        return true;
+    });
+    client.sendText("RAPTOR:2:8|REGISTER-1-1-2~clientId:" + kSessionAnna.clientId + "~instance:0000000000000001");
+    CHECK(client.receiveText() == "RAPTOR:2:8|0~REGISTER-1-1-1~call:2");
+    client.sendText(makePing(7));
+    CHECK(client.receiveText() == "RAPTOR:2:7|0~PING-1-2-1~call:1");
 }
 
 void testCacheExpiresOnServer() {
@@ -695,6 +722,7 @@ int main() {
     testUdpRequestResponse();
     testBadDatagrams();
     testDuplicateAnsweredFromCache();
+    testRejectedRegisterKeepsCache();
     testCacheExpiresOnServer();
     testResendDelivery();
     testOnceDelivery();

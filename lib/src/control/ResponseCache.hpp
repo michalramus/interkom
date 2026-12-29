@@ -31,8 +31,8 @@ public:
     std::optional<std::string> findResponse(const CacheOwner& owner, std::uint32_t frameId, SteadyTime now);
     // Stores a sent response; the owner's oldest entry goes when it is full.
     void storeResponse(const CacheOwner& owner, std::uint32_t frameId, std::string responseText, SteadyTime now);
-    // Drops the client's entries of every instance but this one.
-    void clearOtherInstances(const SessionKey& session);
+    // Makes this the client's current instance; a different one drops the entries of every other instance.
+    void acceptInstance(const SessionKey& session);
     // Drops expired entries of every owner.
     void dropExpired(SteadyTime now);
     std::size_t getEntryCount() const;
@@ -48,6 +48,7 @@ private:
 
     ResponseCacheConfig config_;
     std::map<CacheOwner, std::deque<Entry>> entriesByOwner_;
+    std::map<std::string, std::string> currentInstanceByClientId_;
 };
 
 } // namespace control
