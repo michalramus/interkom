@@ -22,6 +22,7 @@ constexpr std::int32_t kAlarmAmplitude{8000};
 constexpr double kAlarmLowHz{880.0};
 constexpr double kAlarmHighHz{1320.0};
 constexpr std::uint32_t kAlarmToneMs{250}; // how long each of the two pitches lasts
+constexpr std::uint32_t kAlarmFadeMs{5};
 
 std::int32_t scaleByPercent(std::int32_t sample, std::uint32_t percent) {
     return toInt32(std::int64_t{sample} * percent / 100);
@@ -111,33 +112,41 @@ struct ClientMedia::Streams {
         return playbackChunk.data();
     }
 
-    // Playback thread. Adds the two-tone alarm while it has frames left; the volume does not apply
-    // to it.
+    // Playback thread. Adds the two-tone alarm with a short fade at both ends; the volume does not
+    // apply to it.
     void addAlarm() {
         std::uint64_t remainingFrames =
             controls.alarmRemainingFrames.load(std::memory_order_relaxed);
-        if (remainingFrames == 0) {
-            alarmPlayedFrames = 0;
-            return;
-        }
-        const auto toneFrames = std::uint64_t{config.audio.sampleRate} * kAlarmToneMs / 1000;
-        const auto alarmFrames =
-            static_cast<std::uint16_t>(std::min<std::uint64_t>(remainingFrames, framesPerChunk));
-        for (std::uint16_t frameIndex = 0; frameIndex < alarmFrames; ++frameIndex) {
-            const bool isHighTone =
-                (alarmPlayedFrames / std::max<std::uint64_t>(toneFrames, 1)) % 2 == 1;
+        const std::uint64_t startRemainingFrames = remainingFrames;
+        const auto toneFrames = std::max<std::uint64_t>(
+            std::uint64_t{config.audio.sampleRate} * kAlarmToneMs / 1000, 1);
+        const auto fadeFrames = std::max<std::uint64_t>(
+            std::uint64_t{config.audio.sampleRate} * kAlarmFadeMs / 1000, 1);
+        const double gainStep = 1.0 / static_cast<double>(fadeFrames);
+        for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk; ++frameIndex) {
+            const double targetGain = remainingFrames > fadeFrames ? 1.0 : 0.0;
+            if (targetGain == 0.0 && alarmGain == 0.0) {
+                alarmPhase = 0.0;
+                alarmPlayedFrames = 0;
+                continue;
+            }
+            alarmGain = targetGain > alarmGain ? std::min(alarmGain + gainStep, 1.0)
+                                               : std::max(alarmGain - gainStep, 0.0);
+            const bool isHighTone = (alarmPlayedFrames / toneFrames) % 2 == 1;
             const double toneHz = isHighTone ? kAlarmHighHz : kAlarmLowHz;
             alarmPhase += 2.0 * std::numbers::pi * toneHz / config.audio.sampleRate;
             alarmPhase = std::fmod(alarmPhase, 2.0 * std::numbers::pi);
             const auto toneSample =
-                static_cast<std::int32_t>(kAlarmAmplitude * std::sin(alarmPhase));
+                static_cast<std::int32_t>(alarmGain * kAlarmAmplitude * std::sin(alarmPhase));
             playbackChunk[frameIndex] =
                 toInt32(std::int64_t{playbackChunk[frameIndex]} + toneSample);
             ++alarmPlayedFrames;
+            remainingFrames -= remainingFrames > 0 ? 1 : 0;
         }
         // A new playAlarm() in between wins over this countdown.
+        std::uint64_t expectedRemainingFrames = startRemainingFrames;
         controls.alarmRemainingFrames.compare_exchange_strong(
-            remainingFrames, remainingFrames - alarmFrames, std::memory_order_relaxed);
+            expectedRemainingFrames, remainingFrames, std::memory_order_relaxed);
     }
 
     // Sender thread. Sends each chunk, or a keepalive whenever no packet went out for
@@ -215,6 +224,7 @@ struct ClientMedia::Streams {
     std::array<std::int32_t, kMaxFrames> playbackChunk{};
     std::uint64_t playbackTick = 0;
     double alarmPhase = 0.0;
+    double alarmGain = 0.0; // 0 silent, 1 full tone
     std::uint64_t alarmPlayedFrames = 0;
 };
 

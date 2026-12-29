@@ -246,7 +246,44 @@ void alarmPlaysForItsDurationThenStops() {
     media.playAlarm(1000ms);
     CHECK(!isSilent(device.playChunk()));
     media.playAlarm(0ms);
+    device.playChunk(); // the fade-out of 5 ms
+    device.playChunk();
     CHECK(isSilent(device.playChunk()));
+}
+
+// Plays chunks until frameCount samples are collected.
+std::vector<std::int32_t> playsSamples(FakeAudioDevice& device, std::size_t frameCount) {
+    std::vector<std::int32_t> samples;
+    while (samples.size() < frameCount) {
+        const std::vector<std::int32_t> chunk = device.playChunk();
+        samples.insert(samples.end(), chunk.begin(), chunk.end());
+    }
+    return samples;
+}
+
+void alarmFadesInAndOut() {
+    FakeServer server;
+    FakeAudioDevice device;
+    ClientMedia media{device, makeConfig()};
+    CHECK(media.start(makeEndpoints(server)));
+    constexpr int kFadeFrames = 60; // 5 ms at 12 kHz
+    constexpr int kAlarmFrames = 1200;
+    constexpr double kAmplitude = 8000;
+    for (int alarmIndex = 0; alarmIndex < 2; ++alarmIndex) {
+        media.playAlarm(100ms);
+        const std::vector<std::int32_t> samples = playsSamples(device, 1216);
+        for (int frameIndex = 0; frameIndex < kFadeFrames; ++frameIndex) {
+            CHECK(std::abs(samples[frameIndex]) <= kAmplitude * (frameIndex + 1) / kFadeFrames + 1);
+        }
+        for (int frameIndex = kAlarmFrames - kFadeFrames; frameIndex < kAlarmFrames; ++frameIndex) {
+            CHECK(std::abs(samples[frameIndex]) <=
+                  kAmplitude * (kAlarmFrames - 1 - frameIndex) / kFadeFrames + 1);
+        }
+        CHECK(std::any_of(samples.begin() + 100, samples.begin() + 1000,
+                          [](std::int32_t sample) { return std::abs(sample) > 7000; }));
+        CHECK(std::all_of(samples.begin() + kAlarmFrames, samples.end(),
+                          [](std::int32_t sample) { return sample == 0; }));
+    }
 }
 
 void alarmToneChangesPitch() {
@@ -349,6 +386,7 @@ int main() {
     mutedSendsOnlyKeepalives();
     receivedMixPlaysWithVolume();
     alarmPlaysForItsDurationThenStops();
+    alarmFadesInAndOut();
     alarmToneChangesPitch();
     fullSenderRingKeepsTimestampsOnSampleClock();
     reconfigureRestartsOnSamePort();
