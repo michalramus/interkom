@@ -454,6 +454,153 @@ void testCancelAndDropRequests() {
     CHECK(!client.receiveText(30ms));
 }
 
+// A WebSocket client on the TCP port with the same number.
+struct WebSocketClient {
+    asio::io_context clientIo;
+    asio::ip::tcp::socket socket{clientIo};
+    std::string receivedBytes;
+    bool isClosedByPeer = false;
+
+    explicit WebSocketClient(std::uint16_t port) { socket.connect({asio::ip::make_address("127.0.0.1"), port}); }
+
+    void sendBytes(std::string_view bytes) { asio::write(socket, asio::buffer(bytes.data(), bytes.size())); }
+
+    void upgrade() {
+        sendBytes("GET /raptor HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        while (receivedBytes.find("\r\n\r\n") == std::string::npos) CHECK(readMore(1000ms));
+        CHECK(receivedBytes.rfind("HTTP/1.1 101 ", 0) == 0);
+        receivedBytes.erase(0, receivedBytes.find("\r\n\r\n") + 4);
+    }
+
+    // Sends one masked frame with this first byte.
+    void sendFrame(std::uint8_t firstByte, std::string_view payload) {
+        std::string frame(1, static_cast<char>(firstByte));
+        if (payload.size() <= 125) {
+            frame.push_back(static_cast<char>(0x80 | payload.size()));
+        } else {
+            frame.push_back(static_cast<char>(0x80 | 126));
+            frame.push_back(static_cast<char>(payload.size() >> 8));
+            frame.push_back(static_cast<char>(payload.size() & 0xFF));
+        }
+        const char mask[4] = {0x0A, 0x0B, 0x0C, 0x0D};
+        frame.append(mask, 4);
+        for (std::size_t index = 0; index < payload.size(); ++index) frame.push_back(static_cast<char>(payload[index] ^ mask[index % 4]));
+        sendBytes(frame);
+    }
+
+    void sendText(std::string_view text) { sendFrame(0x81, text); }
+
+    // Reads what arrives within the timeout; false on timeout or close.
+    bool readMore(std::chrono::milliseconds timeout) {
+        std::array<char, 4096> chunk{};
+        std::size_t readCount = 0;
+        bool isDone = false;
+        clientIo.restart();
+        socket.async_read_some(asio::buffer(chunk), [&](asio::error_code readError, std::size_t byteCount) {
+            isDone = true;
+            if (!readError) readCount = byteCount;
+            else if (readError != asio::error::operation_aborted) isClosedByPeer = true;
+        });
+        clientIo.run_for(timeout);
+        if (!isDone) {
+            socket.cancel();
+            clientIo.restart();
+            clientIo.run();
+        }
+        receivedBytes.append(chunk.data(), readCount);
+        return readCount > 0;
+    }
+
+    // The next server frame as opcode and payload, or nothing on timeout or close.
+    std::optional<std::pair<std::uint8_t, std::string>> readFrame(std::chrono::milliseconds timeout = 1000ms) {
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (true) {
+            if (receivedBytes.size() >= 2) {
+                std::size_t payloadLength = static_cast<unsigned char>(receivedBytes[1]) & 0x7F;
+                std::size_t headerLength = 2;
+                if (payloadLength == 126 && receivedBytes.size() >= 4) {
+                    payloadLength = (static_cast<std::size_t>(static_cast<unsigned char>(receivedBytes[2])) << 8) | static_cast<unsigned char>(receivedBytes[3]);
+                    headerLength = 4;
+                }
+                if (payloadLength != 126 && receivedBytes.size() >= headerLength + payloadLength) {
+                    std::uint8_t frameOpcode = static_cast<unsigned char>(receivedBytes[0]) & 0x0F;
+                    std::string payload = receivedBytes.substr(headerLength, payloadLength);
+                    receivedBytes.erase(0, headerLength + payloadLength);
+                    return std::make_pair(frameOpcode, payload);
+                }
+            }
+            if (isClosedByPeer || std::chrono::steady_clock::now() >= deadline) return std::nullopt;
+            readMore(20ms);
+        }
+    }
+
+    std::optional<std::string> readText(std::chrono::milliseconds timeout = 1000ms) {
+        auto frame = readFrame(timeout);
+        if (!frame || frame->first != 0x1) return std::nullopt;
+        return frame->second;
+    }
+};
+
+void testWebSocketRequestReachesHandler() {
+    ServerFixture fixture;
+    WebSocketClient client(fixture.server.getLocalPort());
+    client.upgrade();
+    client.sendText(makePing(1));
+    CHECK(client.readText() == "RAPTOR:2:1|0~PING-1-2-1~call:1");
+    client.sendText(makePing(2) + "\r\n");
+    CHECK(client.readText() == "RAPTOR:2:2|0~PING-1-2-1~call:2");
+    client.sendText(makePing(2));
+    CHECK(client.readText() == "RAPTOR:2:2|0~PING-1-2-1~call:2");
+    client.sendText("RAPTOR:2:3|PING-1-2-1~clientId:a\rb");
+    std::optional<std::string> badFrame = client.readText();
+    CHECK(badFrame && badFrame->find("|400~") != std::string::npos);
+    CHECK(fixture.getRequestCount() == 2);
+    CHECK(fixture.runOnServer([&] { return std::holds_alternative<WebSocketPeer>(fixture.handler.receivedRequests[0].first); }));
+}
+
+void testWebSocketCarriesServerRequests() {
+    ServerFixture fixture;
+    WebSocketClient client(fixture.server.getLocalPort());
+    client.upgrade();
+    client.sendText(makePing(1));
+    CHECK(client.readText().has_value());
+    PeerRef webSocketPeer = fixture.runOnServer([&] { return fixture.handler.receivedRequests[0].first; });
+    fixture.setSessionPeer(kSessionAnna, webSocketPeer);
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), result);
+    std::optional<std::string> request = client.readText();
+    std::uint32_t frameId = getFrameId(request);
+
+    // TCP does not lose frames, so nothing is resent.
+    fixture.advanceClock(1000ms);
+    CHECK(!client.readText(50ms));
+    client.sendText(makeOkText(frameId, "SET-VOLUME-4-1"));
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.hasResponse(result));
+
+    client.sendFrame(0x88, std::string("\x03\xE8", 2));
+    std::optional<std::pair<std::uint8_t, std::string>> closeFrame = client.readFrame();
+    CHECK(closeFrame && closeFrame->first == 0x8);
+    std::this_thread::sleep_for(20ms);
+    CHECK(fixture.runOnServer([&] { return fixture.handler.closedPeers == std::vector<PeerRef>{webSocketPeer}; }));
+}
+
+void testTcpCarriesOnlyWebSocket() {
+    ServerFixture fixture;
+    WebSocketClient rawClient(fixture.server.getLocalPort());
+    rawClient.sendBytes(makePing(1) + "\n");
+    CHECK(!rawClient.readFrame(500ms));
+    CHECK(rawClient.isClosedByPeer && rawClient.receivedBytes.empty());
+    CHECK(fixture.getRequestCount() == 0);
+
+    WebSocketClient client(fixture.server.getLocalPort());
+    client.upgrade();
+    client.sendText(makePing(1) + std::string(9000, 'a'));
+    std::optional<std::pair<std::uint8_t, std::string>> closeFrame = client.readFrame();
+    CHECK(closeFrame && closeFrame->first == 0x8 && closeFrame->second.substr(0, 2) == std::string("\x03\xF1", 2));
+}
+
 } // namespace
 
 int main() {
@@ -472,5 +619,8 @@ int main() {
     testResponsesMatchedByFrameId();
     testRequestsFollowSessionPeer();
     testCancelAndDropRequests();
+    testWebSocketRequestReachesHandler();
+    testWebSocketCarriesServerRequests();
+    testTcpCarriesOnlyWebSocket();
     std::puts("udp_control_test: all passed");
 }
