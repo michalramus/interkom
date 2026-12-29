@@ -3,6 +3,8 @@
 #include "audio/AudioConfig.hpp"
 #include "jitter/JitterBuffer.hpp"
 
+#include <asio/ip/address_v4.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -10,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {

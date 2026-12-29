@@ -94,8 +94,17 @@ bool UdpSocket::open(const std::string& address, std::uint16_t port, int receive
         close();
         return false;
     }
-    localPort_ = socket_.local_endpoint(error).port();
+    const asio::ip::udp::endpoint localEndpoint = socket_.local_endpoint(error);
+    if (error) {
+        std::cerr << "udp: cannot read local endpoint of " << address << ":" << port << "\n";
+        close();
+        return false;
+    }
+    localPort_ = localEndpoint.port();
     socket_.set_option(asio::socket_base::receive_buffer_size(receiveBufferBytes), error);
+    if (error) {
+        std::cerr << "udp: cannot set receive buffer to " << receiveBufferBytes << " bytes\n";
+    }
     asio::socket_base::receive_buffer_size grantedBuffer;
     socket_.get_option(grantedBuffer, error);
     if (error || grantedBuffer.value() < receiveBufferBytes) {
