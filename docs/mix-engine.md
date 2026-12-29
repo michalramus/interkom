@@ -134,7 +134,7 @@ The receiver has 256 stream slots (`2 * Mixer::kMaxInputs`) regardless of the cl
   sequence counter is odd while a callback runs; `unregisterSsrc()` deactivates
   the slot and waits out a dispatch in progress, so after it returns the
   callback is never called again and what it captures may be destroyed.
-- **Socket.** `RtpDemuxConfig` sets the receive buffer (default 4 MiB, a warning if the OS grants less) and the
+- **Socket.** `RtpReceiveConfig` sets the receive buffer (default 4 MiB, a warning if the OS grants less) and the
   receive thread's real-time priority offset. An IPv6 bind is dual-stack: IPv4 clients work, and `sendTo()`
   maps IPv4 endpoints to `::ffff:a.b.c.d`. Datagrams over 2048 bytes are dropped as malformed. `sendTo()` may be
   called from one thread at a time, but not while `stop()` runs. The socket is non-blocking: a send into a

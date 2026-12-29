@@ -57,7 +57,7 @@ bool waitUntil(const std::function<bool()>& condition) {
 }
 
 // The IP sources are accepted from in these tests.
-UdpEndpoint getLoopbackAddress() { return *RtpDemuxReceiver::resolveEndpoint(kLoopback, 0); }
+UdpEndpoint getLoopbackAddress() { return *resolveEndpoint(kLoopback, 0); }
 
 // An RTP packet without payload.
 std::vector<std::uint8_t> buildKeepalive(std::uint32_t ssrc) {
@@ -89,7 +89,7 @@ class Harness {
   public:
     Harness() : server_(16), engine_(server_, MixEngineConfig{}) {
         CHECK(server_.start(kLoopback, 0));
-        auto serverEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, server_.getLocalPort());
+        auto serverEndpoint = resolveEndpoint(kLoopback, server_.getLocalPort());
         CHECK(serverEndpoint.has_value());
         serverEndpoint_ = *serverEndpoint;
         const std::array<std::int16_t, 3> sampleValues{1000, 2000, 4000};
@@ -101,16 +101,15 @@ class Harness {
             CHECK(client.socket.start(kLoopback, 0));
             CHECK(client.socket.registerSsrc(
                 getServerSsrc(clientIndex),
-                [&client](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                          bool isTalkspurtStart, const UdpEndpoint&) {
-                    if (isTalkspurtStart) {
+                [&client](const RtpPacket& packet, const UdpEndpoint&) {
+                    if (packet.isTalkspurtStart) {
                         client.markedCount.fetch_add(1);
                     }
-                    client.lastFirstSample.store(samples[0]);
-                    client.lastLastSample.store(samples[frames - 1]);
-                    client.lastTimestampStep.store(timestamp - client.lastTimestamp.load());
-                    client.lastTimestamp.store(timestamp);
-                    client.receivedFrames.store(frames);
+                    client.lastFirstSample.store(packet.samples[0]);
+                    client.lastLastSample.store(packet.samples[packet.frames - 1]);
+                    client.lastTimestampStep.store(packet.timestamp - client.lastTimestamp.load());
+                    client.lastTimestamp.store(packet.timestamp);
+                    client.receivedFrames.store(packet.frames);
                     client.receivedCount.fetch_add(1);
                 }));
         }
@@ -128,7 +127,7 @@ class Harness {
         for (std::size_t clientIndex = 0; clientIndex < clients_.size(); ++clientIndex) {
             FakeClient& client = *clients_[clientIndex];
             CHECK(engine_.addSource(client.clientId, client.ssrc, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
-            auto clientEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, client.socket.getLocalPort());
+            auto clientEndpoint = resolveEndpoint(kLoopback, client.socket.getLocalPort());
             CHECK(clientEndpoint.has_value());
             CHECK(engine_.addListener(client.clientId, *clientEndpoint, getServerSsrc(clientIndex), OutputDspConfig{}));
         }
@@ -349,7 +348,7 @@ void silentListenerCanBeRoutedAgain() {
     RtpDemuxReceiver server{8};
     CHECK(server.start(kLoopback, 0));
     MixEngine engine(server, MixEngineConfig{});
-    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, 9);
+    auto listenerEndpoint = resolveEndpoint(kLoopback, 9);
     CHECK(listenerEndpoint.has_value());
     CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
     CHECK(engine.addSource("B", 2, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
@@ -371,7 +370,7 @@ void dspOfSilentPartsCanBeUpdated() {
     RtpDemuxReceiver server{8};
     CHECK(server.start(kLoopback, 0));
     MixEngine engine(server, MixEngineConfig{});
-    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, 9);
+    auto listenerEndpoint = resolveEndpoint(kLoopback, 9);
     CHECK(listenerEndpoint.has_value());
     CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
     CHECK(engine.addListener("L", *listenerEndpoint, 100, OutputDspConfig{}));
@@ -397,13 +396,12 @@ void markerSurvivesAFailedSend() {
     CHECK(listenerSocket.start(kLoopback, 0));
     std::atomic<int> receivedCount{0};
     std::atomic<int> markedCount{0};
-    CHECK(listenerSocket.registerSsrc(100, [&](std::uint32_t, const std::int16_t*, std::uint16_t, bool isTalkspurtStart,
-                                                   const UdpEndpoint&) {
-        markedCount.fetch_add(isTalkspurtStart ? 1 : 0);
+    CHECK(listenerSocket.registerSsrc(100, [&](const RtpPacket& packet, const UdpEndpoint&) {
+        markedCount.fetch_add(packet.isTalkspurtStart ? 1 : 0);
         receivedCount.fetch_add(1);
     }));
     MixEngine engine(server, MixEngineConfig{});
-    auto listenerEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, listenerSocket.getLocalPort());
+    auto listenerEndpoint = resolveEndpoint(kLoopback, listenerSocket.getLocalPort());
     CHECK(listenerEndpoint.has_value());
     CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
     CHECK(engine.addListener("L", *listenerEndpoint, 100, OutputDspConfig{}));
@@ -431,7 +429,7 @@ void listenerEndpointCanBeSetLater() {
     CHECK(hasSteadySample(harness.getClient(1), 1000 + 4000));
     CHECK(harness.getClient(0).receivedCount.load() == 0);
     CHECK(engine.getSentPacketCount("A") == 0);
-    auto clientEndpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, harness.getClient(0).socket.getLocalPort());
+    auto clientEndpoint = resolveEndpoint(kLoopback, harness.getClient(0).socket.getLocalPort());
     CHECK(engine.setListenerEndpoint("A", *clientEndpoint));
     CHECK(hasSteadySample(harness.getClient(0), 2000 + 4000));
     CHECK(!engine.setListenerEndpoint("Z", *clientEndpoint));
@@ -446,10 +444,10 @@ void keepaliveTeachesSourceEndpoint() {
     CHECK(!engine.getSourceEndpoint("A").has_value());
     RtpDemuxReceiver clientSocket{1};
     CHECK(clientSocket.start(kLoopback, 0));
-    const UdpEndpoint serverEndpoint = *RtpDemuxReceiver::resolveEndpoint(kLoopback, server.getLocalPort());
+    const UdpEndpoint serverEndpoint = *resolveEndpoint(kLoopback, server.getLocalPort());
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getSourceEndpoint("A").has_value(); }));
-    CHECK(RtpDemuxReceiver::getPort(*engine.getSourceEndpoint("A")) == clientSocket.getLocalPort());
+    CHECK(getEndpointPort(*engine.getSourceEndpoint("A")) == clientSocket.getLocalPort());
     engine.tick();
     CHECK(engine.getJitterStats("A")->received == 0);
     CHECK(clientSocket.sendTo(serverEndpoint, buildPacket(1, 0, 0, 100)));
@@ -465,10 +463,10 @@ void otherSourceIpIsRejected() {
     RtpDemuxReceiver server{4};
     CHECK(server.start(kLoopback, 0));
     MixEngine engine(server, MixEngineConfig{});
-    CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, *RtpDemuxReceiver::resolveEndpoint("10.9.9.9", 0)));
+    CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, *resolveEndpoint("10.9.9.9", 0)));
     RtpDemuxReceiver clientSocket{1};
     CHECK(clientSocket.start(kLoopback, 0));
-    const UdpEndpoint serverEndpoint = *RtpDemuxReceiver::resolveEndpoint(kLoopback, server.getLocalPort());
+    const UdpEndpoint serverEndpoint = *resolveEndpoint(kLoopback, server.getLocalPort());
     CHECK(clientSocket.sendTo(serverEndpoint, buildPacket(1, 0, 0, 100)));
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getRejectedPacketCount("A") == 2; }));

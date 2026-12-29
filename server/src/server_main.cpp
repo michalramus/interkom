@@ -83,7 +83,7 @@ void printStats(const ServerCore& core, const MixEngine& engine, const RtpDemuxR
         }
         const auto listenerEndpoint = core.getListenerEndpoint(clientId);
         std::cout << " sent " << engine.getSentPacketCount(clientId) << " to "
-                  << (listenerEndpoint ? RtpDemuxReceiver::formatEndpoint(*listenerEndpoint) : "none")
+                  << (listenerEndpoint ? formatEndpoint(*listenerEndpoint) : "none")
                   << " rejected-source " << engine.getRejectedPacketCount(clientId) << " unknown-ssrc "
                   << engine.getUnknownSsrcCount() << " dropped-sends " << receiver.getSendDroppedCount() << "\n";
     }
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
     const int rtPriorityOffset = static_cast<int>(settings.server.rtPriorityOffset);
     // Receiver slots follow the mixer's structural input limit, so a reload never outgrows them.
     RtpDemuxReceiver receiver{2 * static_cast<std::size_t>(Mixer::kMaxInputs)};
-    const RtpDemuxConfig receiverConfig{.rtPriorityOffset = rtPriorityOffset,
+    const RtpReceiveConfig receiverConfig{.rtPriorityOffset = rtPriorityOffset,
                                         .chunkPeriodNs = getChunkPeriodNs(settings.audio)};
     if (!receiver.start(settings.server.bindAddress, static_cast<std::uint16_t>(settings.server.rtpPort),
                         receiverConfig)) {

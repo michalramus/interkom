@@ -36,15 +36,15 @@ struct ReceivedRecord {
 };
 
 ClientRtpSocket::Callback makeRecorder(ReceivedRecord& record) {
-    return [&record](std::uint32_t, const std::int16_t* samples, std::uint16_t frames, bool isTalkspurtStart) {
-        record.firstSample.store(frames > 0 ? samples[0] : 0);
-        record.lastIsTalkspurtStart.store(isTalkspurtStart);
+    return [&record](const RtpPacket& packet) {
+        record.firstSample.store(packet.frames > 0 ? packet.samples[0] : 0);
+        record.lastIsTalkspurtStart.store(packet.isTalkspurtStart);
         record.packetCount.fetch_add(1);
     };
 }
 
 UdpEndpoint getClientEndpoint(const ClientRtpSocket& clientSocket) {
-    return *RtpDemuxReceiver::resolveEndpoint(kLoopback, clientSocket.getLocalPort());
+    return *resolveEndpoint(kLoopback, clientSocket.getLocalPort());
 }
 
 std::vector<std::int32_t> makeSamples(std::int32_t sampleValue) { return std::vector<std::int32_t>(4, sampleValue); }
@@ -54,9 +54,8 @@ void sendsAndReceivesOnOnePort() {
     CHECK(server.start(kLoopback, 0));
     std::atomic<int> serverPacketCount{0};
     std::atomic<int> serverSourcePort{0};
-    CHECK(server.registerSsrc(42, [&](std::uint32_t, const std::int16_t*, std::uint16_t, bool,
-                                      const UdpEndpoint& sourceEndpoint) {
-        serverSourcePort.store(RtpDemuxReceiver::getPort(sourceEndpoint));
+    CHECK(server.registerSsrc(42, [&](const RtpPacket&, const UdpEndpoint& sourceEndpoint) {
+        serverSourcePort.store(getEndpointPort(sourceEndpoint));
         serverPacketCount.fetch_add(1);
     }));
     ReceivedRecord record;
@@ -79,8 +78,8 @@ void sendsAndReceivesOnOnePort() {
 void ignoresOtherEndpoints() {
     RtpDemuxReceiver server(1);
     CHECK(server.start(kLoopback, 0));
-    RtpDemuxReceiver stranger(1);
-    CHECK(stranger.start(kLoopback, 0));
+    UdpSocket stranger;
+    CHECK(stranger.open(kLoopback, 0));
     ReceivedRecord record;
     ClientRtpSocket clientSocket{makeRecorder(record)};
     CHECK(clientSocket.start(kLoopback, 0, kLoopback, server.getLocalPort()));

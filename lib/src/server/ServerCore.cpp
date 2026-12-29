@@ -176,7 +176,7 @@ void ServerCore::updateListenerEndpoints() {
         if (!isRejectedLogged) {
             if (const auto rejectedEndpoint = audioGraph_.getRejectedSourceEndpoint(clientId)) {
                 loggedRejectedGenerations_[clientId] = wantedClient.generation;
-                options_.writeLog("client " + clientId + ": RTP from " + RtpDemuxReceiver::formatEndpoint(*rejectedEndpoint) +
+                options_.writeLog("client " + clientId + ": RTP from " + formatEndpoint(*rejectedEndpoint) +
                                   " rejected, expected " + session.peerAddress);
             }
         }
@@ -188,16 +188,16 @@ void ServerCore::updateListenerEndpoints() {
             continue;
         }
         const auto knownIt = listenerEndpoints_.find(clientId);
-        if (knownIt != listenerEndpoints_.end() && RtpDemuxReceiver::isSameEndpoint(knownIt->second, *sourceEndpoint)) {
+        if (knownIt != listenerEndpoints_.end() && isSameEndpoint(knownIt->second, *sourceEndpoint)) {
             continue;
         }
-        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, 0);
-        if (!peerEndpoint || !RtpDemuxReceiver::isSameAddress(*peerEndpoint, *sourceEndpoint)) {
+        const auto peerEndpoint = resolveEndpoint(session.peerAddress, 0);
+        if (!peerEndpoint || !isSameAddress(*peerEndpoint, *sourceEndpoint)) {
             continue;
         }
         if (audioGraph_.setListenerEndpoint(clientId, *sourceEndpoint)) {
             listenerEndpoints_[clientId] = *sourceEndpoint;
-            options_.writeLog("client " + clientId + " rtp from " + RtpDemuxReceiver::formatEndpoint(*sourceEndpoint));
+            options_.writeLog("client " + clientId + " rtp from " + formatEndpoint(*sourceEndpoint));
         }
     }
 }
@@ -308,7 +308,7 @@ void ServerCore::applyChanges() {
             (failedIt != failedClientGenerations_.end() && failedIt->second == wantedClient.generation)) {
             continue;
         }
-        const auto peerEndpoint = RtpDemuxReceiver::resolveEndpoint(session.peerAddress, session.rtpPort.value_or(0));
+        const auto peerEndpoint = resolveEndpoint(session.peerAddress, session.rtpPort.value_or(0));
         if (!peerEndpoint) {
             options_.writeLog("bad address " + session.peerAddress);
             failedClientGenerations_[clientId] = wantedClient.generation;

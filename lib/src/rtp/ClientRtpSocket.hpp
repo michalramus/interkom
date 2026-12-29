@@ -1,6 +1,7 @@
 #pragma once
 
-#include "rtp/RtpDemuxReceiver.hpp"
+#include "rtp/RtpPacket.hpp"
+#include "rtp/UdpSocket.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <thread>
 
 // The client's one UDP socket: sends to the server and receives the server's mix on the same port.
 // Takes packets only from the server's IP and port, and follows one SSRC at a time;
@@ -17,9 +19,8 @@
 // Threads: one control thread starts and stops; one thread sends; the callback runs on the receive thread.
 class ClientRtpSocket {
   public:
-    // Receive thread. samples are valid only for the call; frames is 0 for a keepalive.
-    using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                                        bool isTalkspurtStart)>;
+    // Receive thread. packet is valid only for the call; a new stream always comes as a talkspurt start.
+    using Callback = std::function<void(const RtpPacket& packet)>;
 
     explicit ClientRtpSocket(Callback callback);
     ~ClientRtpSocket();
@@ -28,26 +29,28 @@ class ClientRtpSocket {
 
     // Binds localAddress:localPort (port 0 picks a free one) and sends to serverAddress:serverPort.
     bool start(const std::string& localAddress, std::uint16_t localPort, const std::string& serverAddress,
-               std::uint16_t serverPort, const RtpDemuxConfig& config = {});
+               std::uint16_t serverPort, const RtpReceiveConfig& config = {});
     void stop();
 
     // The bound port, 0 before start().
-    std::uint16_t getLocalPort() const;
+    std::uint16_t getLocalPort() const { return socket_.getLocalPort(); }
 
     // Sends one datagram to the server without waiting; false if not started or the send failed.
-    bool send(std::span<const std::uint8_t> packet);
+    bool send(std::span<const std::uint8_t> packet) { return socket_.sendTo(serverEndpoint_, packet); }
 
     // Packets dropped because they came from another endpoint or another SSRC.
     std::uint64_t getForeignPacketCount() const { return foreignPacketCount_.load(std::memory_order_relaxed); }
 
   private:
-    // Receive thread.
-    void receivePacket(std::uint32_t ssrc, std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                       bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint);
+    void runReceiveLoop(RtpReceiveConfig config);
+    // Receive thread. Takes over to a new stream if due; false if the packet is not from the followed one.
+    bool acceptPacket(RtpPacket& packet, const UdpEndpoint& sourceEndpoint);
 
     Callback callback_;
-    RtpDemuxReceiver receiver_;
+    UdpSocket socket_;
     UdpEndpoint serverEndpoint_;
+    std::thread receiveThread_;
+    std::atomic<bool> isStopping_{false};
     std::atomic<std::uint64_t> foreignPacketCount_{0};
     // Receive thread only; reset by start() before the thread runs.
     std::uint32_t lockedSsrc_ = 0;

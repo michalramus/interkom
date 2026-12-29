@@ -23,16 +23,15 @@ struct MixEngine::Source {
         : jitter(audio, jitterConfig), dsp(jitter, audio.sampleRate), ssrc(sourceSsrc), peerAddress(sourcePeerAddress) {}
 
     // Receive thread. Drops packets from other IPs, learns the endpoint, feeds audio unless it is a keepalive.
-    void receivePacket(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames, bool isTalkspurtStart,
-                       const UdpEndpoint& sourceEndpoint) {
-        if (!RtpDemuxReceiver::isSameAddress(sourceEndpoint, peerAddress)) {
+    void receivePacket(const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
+        if (!isSameAddress(sourceEndpoint, peerAddress)) {
             rejectedEndpoint.store(sourceEndpoint);
             rejectedPacketCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         latestEndpoint.store(sourceEndpoint);
-        if (frames > 0) {
-            jitter.add(timestamp, samples, frames, isTalkspurtStart);
+        if (packet.frames > 0) {
+            jitter.add(packet.timestamp, packet.samples.data(), packet.frames, packet.isTalkspurtStart);
         }
     }
 
@@ -83,10 +82,8 @@ bool MixEngine::addSource(const std::string& clientId, std::uint32_t ssrc, const
     auto source = std::make_unique<Source>(config_.audio, jitterConfig, ssrc, peerAddress);
     source->dsp.setConfig(inputDsp); // a fresh chain always has free slots
     Source* receivingSource = source.get();
-    if (!receiver_.registerSsrc(ssrc, [receivingSource](std::uint32_t timestamp, const std::int16_t* samples,
-                                                        std::uint16_t frames, bool isTalkspurtStart,
-                                                        const UdpEndpoint& sourceEndpoint) {
-            receivingSource->receivePacket(timestamp, samples, frames, isTalkspurtStart, sourceEndpoint);
+    if (!receiver_.registerSsrc(ssrc, [receivingSource](const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
+            receivingSource->receivePacket(packet, sourceEndpoint);
         })) {
         return false;
     }
