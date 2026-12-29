@@ -48,7 +48,10 @@ TrayMenuModel buildTrayMenuModel(const ClientAppState& state, bool isExclusiveTa
     TrayMenuModel model;
 
     const std::string clientName = state.name.empty() ? "interkom" : state.name;
-    if (!isConnected) {
+    if (state.isAudioFailed) {
+        model.iconKind = TrayIconKind::Disconnected;
+        model.statusText = clientName + ": audio device lost";
+    } else if (!isConnected) {
         model.iconKind = TrayIconKind::Disconnected;
         model.statusText = clientName + ": " + getConnectionName(state.connectionState);
     } else if (isTalking) {

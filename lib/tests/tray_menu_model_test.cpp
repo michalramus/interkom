@@ -125,9 +125,18 @@ void unnamedClientShowsInterkom() {
     CHECK(buildTrayMenuModel(state, false).statusText == "interkom: connected");
 }
 
+void audioFailureShowsDisconnectedIconAndStatus() {
+    ClientAppState state = makeConnectedState();
+    state.isAudioFailed = true;
+    const TrayMenuModel model = buildTrayMenuModel(state, false);
+    CHECK(model.iconKind == TrayIconKind::Disconnected);
+    CHECK(model.statusText == "beltpack: audio device lost");
+}
+
 } // namespace
 
 int main() {
+    audioFailureShowsDisconnectedIconAndStatus();
     groupMenusShowMuteAndDeaf();
     allEntriesAreCheckedOnlyWhenEveryGroupIs();
     talkItemsListGroupsThenClients();
