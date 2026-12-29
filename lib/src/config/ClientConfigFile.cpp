@@ -109,6 +109,7 @@ std::optional<std::string> ClientConfigFile::saveAttribute(std::string_view name
 }
 
 std::optional<std::string> ClientConfigFile::ensureClientId() {
+    std::lock_guard lock{*saveMutex_};
     if (!settings_.id.empty()) {
         return std::nullopt;
     }
@@ -120,6 +121,7 @@ std::optional<std::string> ClientConfigFile::ensureClientId() {
 
 std::optional<std::string> ClientConfigFile::saveVolume(std::uint32_t volumePercent) {
     if (volumePercent > 200) return "volume must be 0..200";
+    std::lock_guard lock{*saveMutex_};
     if (auto error = saveAttribute("volume", std::int64_t{volumePercent})) return error;
     settings_.volume = volumePercent;
     return std::nullopt;
@@ -127,6 +129,7 @@ std::optional<std::string> ClientConfigFile::saveVolume(std::uint32_t volumePerc
 
 std::optional<std::string> ClientConfigFile::saveGain(std::uint32_t gainPercent) {
     if (gainPercent > 200) return "gain must be 0..200";
+    std::lock_guard lock{*saveMutex_};
     if (auto error = saveAttribute("gain", std::int64_t{gainPercent})) return error;
     settings_.gain = gainPercent;
     return std::nullopt;

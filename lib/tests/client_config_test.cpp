@@ -8,6 +8,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -184,6 +185,25 @@ void saveRejectsOutOfRangeValues() {
     CHECK(!file.saveVolume(200).has_value() && !file.saveGain(0).has_value());
 }
 
+void concurrentSavesLeaveAValidFile() {
+    const std::string path = getTempPath("concurrent.hcl");
+    writeFile(path, "client {\n  volume = 100\n}\n");
+    ClientConfigFile file = loadFileOk(path);
+    std::thread volumeThread{[&] {
+        for (int i = 0; i < 50; ++i) CHECK(!file.saveVolume(i % 2 == 0 ? 30 : 40));
+    }};
+    std::thread gainThread{[&] {
+        for (int i = 0; i < 50; ++i) CHECK(!file.saveGain(i % 2 == 0 ? 50 : 60));
+    }};
+    volumeThread.join();
+    gainThread.join();
+    ClientConfigFile reloaded = loadFileOk(path);
+    const std::uint32_t volume = reloaded.getSettings().volume;
+    const std::uint32_t gain = reloaded.getSettings().gain;
+    CHECK(volume == 30 || volume == 40);
+    CHECK(gain == 50 || gain == 60);
+}
+
 void clientIdIsLowercased() {
     const ClientSettings settings =
         loadOk("client {\n  id = \"7B0C3A52-6F1E-4D2A-9C58-3E1D0A4B9F10\"\n}\n").getSettings();
@@ -227,6 +247,7 @@ int main() {
     saveVolumeAndGainKeepComments();
     saveRejectsOutOfRangeValues();
     clientIdIsLowercased();
+    concurrentSavesLeaveAValidFile();
     saveWithoutFileFails();
     fixedRtpPortNeedsAPort();
     exampleFileLoadsAndValidates();

@@ -35,7 +35,7 @@ target_compile_options(server_config_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_config COMMAND server_config_test)
 
 add_executable(client_config_test client_config_test.cpp)
-target_link_libraries(client_config_test PRIVATE interkom_core)
+target_link_libraries(client_config_test PRIVATE interkom_core Threads::Threads)
 target_compile_definitions(client_config_test PRIVATE INTERKOM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_compile_options(client_config_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME client_config COMMAND client_config_test)

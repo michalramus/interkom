@@ -5,6 +5,8 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -36,6 +38,7 @@ public:
 
     const ClientSettings& getSettings() const { return settings_; }
     // Writes a new random UUID v4 as the id if there is none; does nothing otherwise.
+    // ensureClientId, saveVolume and saveGain may be called from different threads.
     std::optional<std::string> ensureClientId();
     std::optional<std::string> saveVolume(std::uint32_t volumePercent);
     std::optional<std::string> saveGain(std::uint32_t gainPercent);
@@ -46,6 +49,7 @@ private:
     static LoadResult makeLoadResult(hcl::ParseResult parsed, std::string sourceName, std::string path);
     std::optional<std::string> saveAttribute(std::string_view name, const hcl::Value& value);
 
+    std::unique_ptr<std::mutex> saveMutex_ = std::make_unique<std::mutex>(); // one save at a time; pointer keeps the file movable
     hcl::HclDocument document_;
     ClientSettings settings_;
     std::string path_; // empty if parsed from text
