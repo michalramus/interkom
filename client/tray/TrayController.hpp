@@ -43,7 +43,6 @@ private:
     std::unique_ptr<ClientApp> app_;
     QSystemTrayIcon trayIcon_;
     QMenu* menu_ = nullptr; // owned by the controller, replaced on every rebuild
-    bool isMenuOpen_ = false;
     bool isMenuDirty_ = false;
     QString statusText_;
     ClientAppState latestState_;

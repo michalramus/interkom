@@ -60,7 +60,7 @@ void TrayController::applyState(const ClientAppState& state) {
 }
 
 void TrayController::requestMenuRebuild() {
-    if (isMenuOpen_) isMenuDirty_ = true;
+    if (menu_ != nullptr && menu_->isVisible()) isMenuDirty_ = true;
     else rebuildMenu();
 }
 
@@ -74,17 +74,16 @@ void TrayController::rebuildMenu() {
     const TrayMenuModel model = buildTrayMenuModel(latestState_, isExclusiveTalk_);
     trayIcon_.setIcon(makeTrayIcon(model.iconKind));
     statusText_ = toQString(model.statusText);
+    if (latestState_.connectionState == ClientConnectionState::Registered) latestErrorText_.clear();
     updateToolTip();
 
     auto* nextMenu = new QMenu;
-    connect(nextMenu, &QMenu::aboutToShow, this, [this] { isMenuOpen_ = true; });
     connect(nextMenu, &QMenu::aboutToHide, this, [this] {
-        isMenuOpen_ = false;
         if (!isMenuDirty_) return;
         // Queued: the menu being hidden must not be replaced inside its own signal.
         QMetaObject::invokeMethod(
             this, [this] {
-                if (!isMenuOpen_ && isMenuDirty_) rebuildMenu();
+                if (isMenuDirty_ && (menu_ == nullptr || !menu_->isVisible())) rebuildMenu();
             },
             Qt::QueuedConnection);
     });
