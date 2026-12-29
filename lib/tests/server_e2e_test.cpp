@@ -112,7 +112,7 @@ struct Server {
         v2::ServerLoadResult configLoadResult = v2::ServerConfigFile::loadFile(configDir.configPath);
         if (!configLoadResult.isOk()) std::cerr << *configLoadResult.error << "\n";
         CHECK(configLoadResult.isOk());
-        settings = std::move(*loaded.settings);
+        settings = std::move(*configLoadResult.settings);
         v2::KeyStateLoadResult keyStateLoadResult = v2::KeyStateDb::loadFile(settings.getDbPath());
         CHECK(keyStateLoadResult.isOk());
         keyStateDb.emplace(std::move(*keyStateLoadResult.db));
