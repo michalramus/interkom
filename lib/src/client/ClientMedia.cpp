@@ -15,7 +15,7 @@
 
 namespace {
 
-// 64 chunks is 171 ms at the defaults: room for a device that hands over a whole period at once.
+// How many chunks the capture thread can queue for the sender.
 constexpr std::uint32_t kSenderSlots{64};
 constexpr std::uint32_t kMaxPercent{200};
 constexpr std::int32_t kAlarmAmplitude{8000};
@@ -47,6 +47,11 @@ struct ClientMedia::Streams {
 
     ~Streams() {
         stopSender();
+    }
+
+    std::uint32_t getChunkPeriodNs() const {
+        return static_cast<std::uint32_t>(std::uint64_t{1'000'000'000} * framesPerChunk /
+                                          config.audio.sampleRate);
     }
 
     void startSender() {
@@ -133,9 +138,7 @@ struct ClientMedia::Streams {
     // Sender thread. Sends each chunk, or a keepalive whenever no packet went out for
     // keepaliveInterval.
     void runSender() {
-        const auto chunkPeriodNs = static_cast<std::uint32_t>(
-            std::uint64_t{1'000'000'000} * framesPerChunk / config.audio.sampleRate);
-        raiseThreadPriority(config.rtPriorityOffset, chunkPeriodNs);
+        raiseThreadPriority(config.rtPriorityOffset, getChunkPeriodNs());
         socket.send(packetizer.buildKeepalive());
         auto lastPacketTime = std::chrono::steady_clock::now();
         while (true) {
@@ -209,8 +212,11 @@ ClientMedia::~ClientMedia() {
 bool ClientMedia::start(const ClientMediaEndpoints& endpoints) {
     stop();
     auto streams = std::make_unique<Streams>(config_, endpoints.ssrc, controls_);
+    RtpDemuxConfig socketConfig;
+    socketConfig.rtPriorityOffset = config_.rtPriorityOffset;
+    socketConfig.chunkPeriodNs = streams->getChunkPeriodNs();
     if (!streams->socket.start(endpoints.localAddress, endpoints.localPort, endpoints.serverAddress,
-                               endpoints.serverRtpPort)) {
+                               endpoints.serverRtpPort, socketConfig)) {
         return false;
     }
     Streams* runningStreams = streams.get();

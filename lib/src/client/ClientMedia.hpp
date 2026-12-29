@@ -69,9 +69,9 @@ class ClientMedia {
     // The jitter buffer's numbers, all zero when stopped.
     JitterBuffer::Stats getJitterStats() const;
 
-    struct Streams; // public so the source file can define it
-
   private:
+    struct Streams;
+
     // What the control thread sets and the audio threads read.
     struct Controls {
         std::atomic<bool> isMuted{false};
