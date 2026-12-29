@@ -24,12 +24,15 @@ struct ServerCommandsV2Options {
     std::uint16_t serverRtpPort = 0;    // 0 means the config's rtpPort
     // Runs a task after the current request was answered; empty runs it at once.
     std::function<void(std::function<void()> task)> post;
+    std::string configPath; // server.hcl, for RELOAD, ADD-KEY and REMOVE-KEY
+    std::function<void()> markConfigSeen; // after a RELOAD or key edit, so the file watch skips that file; may be empty
 };
 
-// Handles v2 requests from clients: sessions, key state commands and TALKERS. Control thread only.
+// Handles v2 requests from clients: sessions, key state, config and alarms. Control thread only.
+// Reloads replace the settings in place; never keep references into them across a reload.
 class ServerCommandsV2 : public control::PeerHandler {
 public:
-    ServerCommandsV2(const ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
+    ServerCommandsV2(ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
                      ServerCommandsV2Options options = {});
 
     std::optional<protocol::Frame> onRequest(const control::PeerRef& peer, const protocol::Frame& request) override;
@@ -43,11 +46,16 @@ public:
     RoutingV2 buildRouting() const;
     // Called after anything that may change the mix: sessions, key state, online state.
     void setRoutingChangedCallback(std::function<void()> onRoutingChanged) { onRoutingChanged_ = std::move(onRoutingChanged); }
+    // Loads and validates the config file; on success applies it and sends CONF-CHG to every session. Returns the error if invalid.
+    std::optional<std::string> reloadSettings();
 
 private:
     using Args = std::vector<std::pair<std::string, std::string>>;
 
     protocol::Frame handleRegister(const control::PeerRef& peer, const protocol::Frame& request);
+    using KeysByClientId = std::map<std::string, std::vector<ClientKey>>;
+
+    protocol::Frame handleReload(const protocol::Frame& request);
     protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
     void endSession(const SessionV2& session);
@@ -56,8 +64,15 @@ private:
     // Sends TALKERS to every session whose list changed, or to this one in any case.
     void sendChangedTalkers(const std::string& forcedClientId = {});
     void notifyRoutingChanged();
+    // The key state of every session's client right now.
+    KeysByClientId getSessionKeys() const;
+    // Replaces the settings, cleans up the state, raises keysRev where keys changed and sends CONF-CHG to every session.
+    void applySettings(ServerSettings newSettings, const KeysByClientId& previousKeys);
+    // Logs every restart-only field that differs and keeps its old value in the new settings.
+    void keepRestartOnlyFields(ServerSettings& newSettings) const;
+    void sendConfChg(const SessionV2& session);
 
-    const ServerSettings& settings_;
+    ServerSettings& settings_;
     KeyStateDb& keyStateDb_;
     control::RequestSender& requestSender_;
     ServerCommandsV2Options options_;

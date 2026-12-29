@@ -3,6 +3,7 @@
 #include "check.hpp"
 #include "server/v2/ServerCommandsV2.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -99,11 +100,14 @@ struct Fixture {
     FakeRequestSender sender;
     SteadyTime now = SteadyTime{} + 1000s;
     std::optional<v2::ServerCommandsV2> server;
+    std::vector<std::string> logLines;
+    int configSeenCount = 0;
     PeerRef annaPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.1"), 40000);
     PeerRef benPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.2"), 40000);
 
     Fixture() {
         std::ofstream(dir.path / "state.hcl") << "client \"Anna\" {\n  key \"FOH\" {\n    volume = 80\n  }\n}\n";
+        writeConfig(kConfigText);
         v2::ServerLoadResult loaded = v2::ServerConfigFile::parse(kConfigText, (dir.path / "server.hcl").string());
         if (!loaded.isOk()) std::cerr << *loaded.error << "\n";
         CHECK(loaded.isOk());
@@ -113,8 +117,30 @@ struct Fixture {
         keyStateDb.emplace(std::move(*state.db));
         v2::ServerCommandsV2Options options;
         options.getNow = [this] { return now; };
-        options.writeLog = [](const std::string&) {};
+        options.writeLog = [this](const std::string& line) { logLines.push_back(line); };
+        options.configPath = getConfigPath();
+        options.markConfigSeen = [this] { ++configSeenCount; };
         server.emplace(settings, *keyStateDb, sender, options);
+    }
+
+    std::string getConfigPath() const { return (dir.path / "server.hcl").string(); }
+    void writeConfig(const std::string& configText) const { std::ofstream(getConfigPath()) << configText; }
+    std::string readConfig() const {
+        std::ifstream configFile(getConfigPath());
+        return {std::istreambuf_iterator<char>(configFile), {}};
+    }
+    bool hasLogLine(const std::string& text) const {
+        return std::ranges::any_of(logLines, [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    }
+    // Requests sent to one client with one command, oldest first.
+    std::vector<std::string> getSentTexts(const std::string& clientId, const std::string& command) const {
+        std::vector<std::string> sentTexts;
+        for (const auto& sentRequest : sender.sentRequests) {
+            if (sentRequest.session.clientId == clientId && sentRequest.request.command == command) {
+                sentTexts.push_back(protocol::encodeV2(sentRequest.request));
+            }
+        }
+        return sentTexts;
     }
 
     // The response text to a request text from a peer.
@@ -228,6 +254,43 @@ void testByeAndTimeoutEndSessions() {
     CHECK(!fixture.server->getSessionPeer({kBenId, "b1"}));
 }
 
+void testReloadAppliesConfigAndSendsConfChg() {
+    Fixture fixture;
+    fixture.registerAnna();
+    std::string reloadedText = kConfigText;
+    reloadedText.replace(reloadedText.find("  key \"Ben\" {}\n"), 15, "");
+    reloadedText = "server {\n  rtpPort = 6000\n}\n" + reloadedText;
+    fixture.writeConfig(reloadedText);
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:18|RELOAD-3-2-0") == "RAPTOR:2:18|0~RELOAD-3-2-0");
+    std::vector<std::string> confChgTexts = fixture.getSentTexts(kAnnaId, "CONF-CHG");
+    CHECK(confChgTexts.size() == 1);
+    CHECK(confChgTexts[0].ends_with("|CONF-CHG-3-1-41~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000" +
+                                    kJitterArgs + "~keysRev:2~keys:2" + kStageKey + kFohKey + "~groups:Stage,FOH,Cam~clients:Ben,Cleo"));
+    CHECK(fixture.sender.sentRequests.back().delivery == protocol::Delivery::Latest);
+    CHECK(fixture.settings.server.rtpPort == 5004);
+    CHECK(fixture.hasLogLine("server.rtpPort requires restart"));
+    CHECK(fixture.configSeenCount == 1);
+}
+
+void testReloadInvalidConfigKeepsOld() {
+    Fixture fixture;
+    fixture.registerAnna();
+    std::size_t sentCount = fixture.sender.sentRequests.size();
+    fixture.writeConfig("grp \"x\" {}\n");
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:18|RELOAD-3-2-0").starts_with("RAPTOR:2:18|460~RELOAD-3-2-1~error:"));
+    CHECK(fixture.sender.sentRequests.size() == sentCount);
+    CHECK(fixture.settings.findClient("Anna") != nullptr);
+}
+
+void testReloadFromUnknownClientForbidden() {
+    Fixture fixture;
+    fixture.send(fixture.benPeer, "RAPTOR:2:1|REGISTER-1-1-6~type:hardware~clientId:" + kUnknownId + "~ssrc:5~link:wifi~appVersion:2.0.0~instance:u1");
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:2|RELOAD-3-2-2~clientId:" + kUnknownId + "~instance:u1") ==
+          "RAPTOR:2:2|403~RELOAD-3-2-1~error:unknown client");
+    // Not a live session: handled as sessionless.
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:3|RELOAD-3-2-2~clientId:" + kUnknownId + "~instance:other") == "RAPTOR:2:3|0~RELOAD-3-2-0");
+}
+
 } // namespace
 
 int main() {
@@ -238,5 +301,8 @@ int main() {
     testTalkStopAllAndOlderCommandsSkipped();
     testTalkersFollowGroupTalk();
     testByeAndTimeoutEndSessions();
+    testReloadAppliesConfigAndSendsConfChg();
+    testReloadInvalidConfigKeepsOld();
+    testReloadFromUnknownClientForbidden();
     std::puts("server_v2_test: all passed");
 }

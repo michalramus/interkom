@@ -1,5 +1,6 @@
 #include "server/v2/ServerCommandsV2.hpp"
 
+#include "config/ConfigCommon.hpp"
 #include "config/ConfigReader.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@ namespace {
 
 constexpr std::uint32_t kClassSession = 1;
 constexpr std::uint32_t kClassKeys = 2;
+constexpr std::uint32_t kClassConfig = 3;
 
 const char* getFlagText(bool isSet) {
     return isSet ? "1" : "0";
@@ -79,12 +81,13 @@ StateCommand getStateCommand(std::uint32_t commandId) {
 
 } // namespace
 
-ServerCommandsV2::ServerCommandsV2(const ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
+ServerCommandsV2::ServerCommandsV2(ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
                                    ServerCommandsV2Options options)
     : settings_(settings), keyStateDb_(keyStateDb), requestSender_(requestSender), options_(fillDefaultOptions(std::move(options))) {}
 
 std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRef& peer, const protocol::Frame& request) {
     if (request.commandClass == kClassSession && request.commandId == 1) return handleRegister(peer, request);
+    if (request.commandClass == kClassConfig && request.commandId == 2) return handleReload(request);
     const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
     bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5);
     if (commandInfo == nullptr || !commandInfo->isSessionRequired || !isImplemented) {
@@ -153,6 +156,103 @@ protocol::Frame ServerCommandsV2::handleRegister(const control::PeerRef& peer, c
         notifyRoutingChanged();
     });
     return response;
+}
+
+protocol::Frame ServerCommandsV2::handleReload(const protocol::Frame& request) {
+    const std::string* clientId = request.getArg("clientId");
+    const std::string* instance = request.getArg("instance");
+    const SessionV2* session = clientId != nullptr && instance != nullptr ? sessionTable_.findSession({*clientId, *instance}) : nullptr;
+    if (session != nullptr && !session->isKnown) return makeErrorResponse(request, protocol::code::kForbidden, "unknown client");
+    std::optional<std::string> error = reloadSettings();
+    if (options_.markConfigSeen) options_.markConfigSeen();
+    if (error) return makeErrorResponse(request, protocol::code::kConfigInvalid, *error);
+    return protocol::makeResponse(request, protocol::code::kOk);
+}
+
+std::optional<std::string> ServerCommandsV2::reloadSettings() {
+    ServerLoadResult loaded = ServerConfigFile::loadFile(options_.configPath);
+    std::optional<std::string> error = loaded.isOk() ? validate(*loaded.settings) : loaded.error;
+    if (error) {
+        options_.writeLog("config: reload failed: " + *error);
+        return error;
+    }
+    applySettings(std::move(*loaded.settings), getSessionKeys());
+    return std::nullopt;
+}
+
+ServerCommandsV2::KeysByClientId ServerCommandsV2::getSessionKeys() const {
+    KeysByClientId keysByClientId;
+    for (const SessionV2& session : sessionTable_.getSessions()) {
+        if (session.isKnown) keysByClientId[session.key.clientId] = keyStateDb_.getKeys(settings_, session.name);
+    }
+    return keysByClientId;
+}
+
+void ServerCommandsV2::keepRestartOnlyFields(ServerSettings& newSettings) const {
+    const auto& writeLog = options_.writeLog;
+    ServerBlock& newServer = newSettings.server;
+    const ServerBlock& oldServer = settings_.server;
+    keepRestartOnlyField("server.domainId", oldServer.domainId, newServer.domainId, writeLog);
+    keepRestartOnlyField("server.bindAddress", oldServer.bindAddress, newServer.bindAddress, writeLog);
+    keepRestartOnlyField("server.controlPort", oldServer.controlPort, newServer.controlPort, writeLog);
+    keepRestartOnlyField("server.rtpPort", oldServer.rtpPort, newServer.rtpPort, writeLog);
+    keepRestartOnlyField("server.dbPath", oldServer.dbPath, newServer.dbPath, writeLog);
+    keepRestartOnlyField("server.sessionTimeoutS", oldServer.sessionTimeoutS, newServer.sessionTimeoutS, writeLog);
+    keepRestartOnlyField("server.statsIntervalS", oldServer.statsIntervalS, newServer.statsIntervalS, writeLog);
+    keepRestartOnlyField("server.rtPriorityOffset", oldServer.rtPriorityOffset, newServer.rtPriorityOffset, writeLog);
+    keepRestartOnlyField("audio.sampleRate", settings_.audio.sampleRate, newSettings.audio.sampleRate, writeLog);
+    keepRestartOnlyField("audio.framesPerChunk", settings_.audio.framesPerChunk, newSettings.audio.framesPerChunk, writeLog);
+}
+
+void ServerCommandsV2::applySettings(ServerSettings newSettings, const KeysByClientId& previousKeys) {
+    keepRestartOnlyFields(newSettings);
+    // Not a whole assignment: the mix thread reads audio and the startup copies of server fields.
+    settings_.sourceName = std::move(newSettings.sourceName);
+    settings_.configDir = std::move(newSettings.configDir);
+    settings_.server.pingIntervalMs = newSettings.server.pingIntervalMs;
+    settings_.server.dimDb = newSettings.server.dimDb;
+    settings_.jitterProfiles = std::move(newSettings.jitterProfiles);
+    settings_.dsp = std::move(newSettings.dsp);
+    settings_.groups = std::move(newSettings.groups);
+    settings_.clients = std::move(newSettings.clients);
+    settings_.lines = std::move(newSettings.lines);
+    if (auto error = keyStateDb_.cleanUp(settings_)) options_.writeLog("state: " + *error);
+    for (const SessionV2& session : sessionTable_.getSessions()) {
+        const ClientEntry* client = settings_.findClientById(session.key.clientId);
+        sessionTable_.setClientName(session.key.clientId, client != nullptr ? client->name : "");
+        if (client == nullptr && session.isKnown) {
+            if (auto error = keyStateDb_.recordUnknownClient(session.key.clientId, session.link, session.type, options_.getStateNow())) {
+                options_.writeLog("state: " + *error);
+            }
+        }
+    }
+    KeysByClientId nextKeys = getSessionKeys();
+    const auto getClientKeys = [](const KeysByClientId& keysByClientId, const std::string& clientId) {
+        auto keysIt = keysByClientId.find(clientId);
+        return keysIt == keysByClientId.end() ? std::vector<ClientKey>{} : keysIt->second;
+    };
+    for (const SessionV2& session : sessionTable_.getSessions()) {
+        const std::string& clientId = session.key.clientId;
+        if (getClientKeys(previousKeys, clientId) != getClientKeys(nextKeys, clientId)) sessionTable_.increaseKeysRev(clientId);
+    }
+    for (const SessionV2& session : sessionTable_.getSessions()) sendConfChg(session);
+    options_.writeLog("config: reloaded " + settings_.sourceName);
+    sendChangedTalkers();
+    notifyRoutingChanged();
+}
+
+void ServerCommandsV2::sendConfChg(const SessionV2& session) {
+    protocol::Frame request;
+    request.command = "CONF-CHG";
+    request.commandClass = kClassConfig;
+    request.commandId = 1;
+    request.args = getClientConfigArgs(session);
+    requestSender_.sendRequest(session.key, std::move(request), protocol::Delivery::Latest,
+                               [this, clientId = session.key.clientId](std::optional<protocol::Frame> response) {
+                                   if (!response || response->responseCode == protocol::code::kOk) return;
+                                   options_.writeLog("client " + clientId + " refused CONF-CHG: " +
+                                                     std::to_string(response->responseCode.value_or(0)));
+                               });
 }
 
 protocol::Frame ServerCommandsV2::handleBye(const SessionV2& session, const protocol::Frame& request) {
