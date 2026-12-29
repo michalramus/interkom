@@ -618,9 +618,18 @@ one io_context thread. Limits live in `ControlServerConfig`:
 - **Deadlines.** First bytes within `sniffDeadline`; a raw connection without a session
   (never registered, or after BYE or expiry) is closed after `registerDeadline`. Checked on each tick.
 - **Write queue.** A connection with more than `maxQueuedWriteBytes` queued (a client that does not read) is dropped.
+- **WebSocket.** A `GET ` connection must send its whole header (max 8 KiB) within `sniffDeadline`;
+  after the upgrade it follows the raw rules (session within `registerDeadline`, write cap).
 - **Stop.** After `stop()` pending timer and accept handlers do nothing.
 - **Frame ids.** `SessionRegistry` keeps a client's highest frame ids only while its session lives
   (kept across a re-register, dropped on BYE and expiry).
+
+### Web clients
+
+Browsers connect to `ws://host:controlPort/raptor` (same port as raw TCP) and send one
+protocol frame per text message, without the trailing LF. Sessions behave exactly as on raw TCP.
+`tools/ws-test.html` is a small page to try it: open it, connect, send a line, read the replies.
+The WebSocket code is `lib/src/control/WebSocket.{hpp,cpp}`; the rules are in `docs/protocol/README.md`.
 
 `ServerCommands` (`lib/src/server/ServerCommands.hpp`) answers MUTE/UNMUTE/DEAF/UNDEAF,
 SEND-TO/SEND-STOP and ALARM and sends the server's own requests:

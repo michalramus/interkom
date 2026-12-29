@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>interkom ws test</title>
+<style>body{font:14px monospace;margin:1em}input[type=text]{width:40em}pre{background:#eee;padding:.5em;height:20em;overflow:auto}</style>
+<p>
+  <input id="url" type="text" value="ws://127.0.0.1:7000/raptor">
+  <button id="connect">Connect</button>
+  <button id="disconnect">Disconnect</button>
+</p>
+<p>
+  <input id="line" type="text" value="RAPTOR:1:1|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13">
+  <button id="send">Send</button>
+</p>
+<pre id="log"></pre>
+<script>
+let socket = null;
+const logElement = document.getElementById("log");
+function log(text) { logElement.textContent += text + "\n"; logElement.scrollTop = logElement.scrollHeight; }
+document.getElementById("connect").onclick = () => {
+  socket = new WebSocket(document.getElementById("url").value);
+  socket.onopen = () => log("# open");
+  socket.onmessage = (event) => log("< " + event.data);
+  socket.onclose = (event) => log("# close " + event.code);
+  socket.onerror = () => log("# error");
+};
+document.getElementById("disconnect").onclick = () => { if (socket) socket.close(); };
+document.getElementById("send").onclick = () => {
+  if (!socket || socket.readyState !== WebSocket.OPEN) { log("# not connected"); return; }
+  const line = document.getElementById("line").value;
+  socket.send(line);
+  log("> " + line);
+};
+</script>
