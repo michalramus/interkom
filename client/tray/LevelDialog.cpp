@@ -26,6 +26,7 @@ std::optional<std::uint32_t> askLevelPercent(const QString& title, std::uint32_t
     layout->addWidget(percentLabel);
     layout->addWidget(levelSlider);
     layout->addWidget(buttonBox);
+    dialog.show();
     dialog.raise();
     dialog.activateWindow();
     if (dialog.exec() != QDialog::Accepted) return std::nullopt;

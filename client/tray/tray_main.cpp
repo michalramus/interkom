@@ -48,8 +48,7 @@ int main(int argc, char** argv) {
 
     const std::optional<QString> configPath = getConfigPath(QApplication::arguments());
     if (!configPath) {
-        std::cerr << "usage: " << argv[0] << " [--config <file>]\n";
-        return EXIT_FAILURE;
+        return failStartup(QString{"usage: "} + argv[0] + " [--config <file>]");
     }
     const std::string configPathText = configPath->toStdString();
     if (const auto error = ClientConfigFile::createDefaultFile(configPathText)) {
