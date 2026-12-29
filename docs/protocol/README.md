@@ -249,7 +249,7 @@ it by its hundreds: 4xx = the request was wrong, 5xx = the receiver failed.
 | 0 | OK | done |
 | 400 | Bad frame | grammar, escaping, argc, duplicate key, invalid UTF-8, CR/LF inside, known class/id with another name |
 | 403 | Forbidden | an unknown client used a command that needs a name (JOIN, LEAVE, TALK, TALK-STOP, SET-LISTEN-VOLUME, ADD-KEY, REMOVE-KEY, ALARM, RELOAD) |
-| 404 | Not found | `target` is no group or client name; SET-LISTEN-VOLUME or REMOVE-KEY on a target that is not one of the client's keys |
+| 404 | Not found | `target` is no group or client name; SET-LISTEN-VOLUME on a target that is not a key; REMOVE-KEY on a target that is not a configured key |
 | 409 | Conflict | REGISTER: the SSRC is used by a session of another client; ADD-KEY: already a configured key |
 | 413 | Frame too long | frame over 8192 bytes |
 | 422 | Invalid argument | required arg missing, wrong type, out of range, target is the sender, target of the wrong kind |

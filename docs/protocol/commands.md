@@ -1,153 +1,354 @@
 # Commands
 
-Contents: [Client config keys](#client-config-keys), [Class 1: session](#class-1-session), [Class 2: audio state](#class-2-audio-state), [Class 3: config](#class-3-config), [Class 4: talk and attention](#class-4-talk-and-attention), [Errors](#errors-on-any-command).
-Framing, types, codes and retries: [README.md](README.md). Every request may
-also get 400, 413, 500, 501 or 505; only the codes specific to a command are
-listed. Commands marked "session" get 440 without a registered session.
+Contents: [Client config keys](#client-config-keys), [Class 1: session](#class-1-session), [Class 2: keys](#class-2-keys), [Class 3: config](#class-3-config), [Class 4: device](#class-4-device), [Errors](#errors-on-any-command).
+Framing, types, codes, delivery and state rules: [README.md](README.md). Every
+request may also get 400, 413, 500, 501 or 505; only the codes specific to a
+command are listed. Commands marked "session" get 440 without a session at the
+sender's peer address.
 
-Ids in the examples: this client `3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13`
-(Anna), other clients `a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01` (Ben) and
-`7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f` (Cleo); groups `stage` and `foh`.
+Names in the examples: this client Anna (`clientId`
+`3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13`), other clients Ben and Cleo, groups
+Stage, FOH and Cam. Anna's configured keys: Stage, FOH, Ben.
 
 ## Client config keys
 
 Sent in the REGISTER response and in CONF-CHG: the full effective config of
-this client, resolved by the server (globals, link profile, client overrides).
+this client, resolved by the server (globals, link profile, client overrides),
+plus its key state.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `known` | bool | 1 = the client id is in the server config; 0 = unknown client |
-| `name` | text | display name of this client; empty if unknown |
+| `name` | name | this client's name; empty if unknown |
 | `audio.sampleRate` | uint | Hz |
 | `audio.framesPerChunk` | uint | samples per RTP packet |
 | `ping.intervalMs` | uint | PING period, ms |
 | `jitter.<field>` | uint or list | every `JitterConfig` field (see [Configuration](../configuration.md#jitterconfig-libsrcjitterjitterbufferhpp)), e.g. `jitter.storeChunks`, `jitter.depthLevelsChunks` |
-| `groups` | list of gid | groups this client is a member of, in display order; empty if unknown |
-| `groups.<gid>.name` | text | display name of the group |
-| `groups.<gid>.mute` | bool | this client is muted in the group |
-| `groups.<gid>.deaf` | bool | this client is deaf in the group |
-| `groups.<gid>.volume` | percent | how loud this client hears the group |
-| `clients` | list of uuid | other known clients (targets for SEND-TO and ALARM), without this client; empty if unknown |
-| `clients.<uuid>.name` | text | display name of that client |
+| `keys` | uint | number of key records; empty list = `keys:0` |
+| `groups` | list of name | every group in the config, in config order (targets to join or talk to) |
+| `clients` | list of name | every known client except this one, in config order |
 
-An unknown client (id not in the server config) gets `known:0`, an empty `name`,
-empty `groups` and empty `clients`.
+The **key state** is the `keys` count plus, for each key n (1-based, display
+order: configured keys in config order, then adhoc keys in the order they were
+created):
 
-The client applies all values, except mute/deaf values of groups with a pending
-slot (see [Retried commands](README.md#retried-commands)). A change of `audio.*` or `jitter.*` MAY restart
-its audio streams.
+| Key | Type | Meaning |
+|---|---|---|
+| `keys.<n>.target` | name | the group or client |
+| `keys.<n>.type` | enum `group` `client` | kind of the target |
+| `keys.<n>.hear` | bool | hear on (JOIN/LEAVE) |
+| `keys.<n>.talk` | bool | talk on (TALK/TALK-STOP) |
+| `keys.<n>.volume` | percent | how loud this client hears the target (SET-LISTEN-VOLUME) |
+| `keys.<n>.adhoc` | bool | 1 = not in the config: created by JOIN or TALK |
+| `keys.<n>.autoJoin` | bool | config start value of `hear`; 0 for adhoc keys |
+| `keys.<n>.autoTalk` | bool | config start value of `talk`; 0 for adhoc keys |
+
+Every response to a state command and to ADD-KEY/REMOVE-KEY carries the same
+key state (see [State commands](README.md#state-commands)).
+
+An unknown client gets `known:0`, an empty `name`, `keys:0`, empty `groups` and
+empty `clients`.
+
+The client applies all values, except key fields with a pending slot (pending
+state wins). A change of `audio.*` or `jitter.*` MAY restart its audio streams.
 
 ## Class 1: session
 
-### REGISTER (1-1), C→S
+### REGISTER (1-1), C→S, resend
 
-Opens a session on this connection. Sent first on every connection; may be sent
-again to re-register.
+Opens a session at the sender's peer address. Sent first; sent again after 440
+or an S→C BYE.
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
 | `type` | enum `desktop` `hardware` `web` | yes | client kind |
-| `clientId` | uuid | yes | generated on the client's first start and saved in its config |
-| `rtpPort` | uint 1..65535 | no | fixed client UDP port the server sends the mix to, at the TCP peer IP; without it the server learns address and port from the client's RTP (see [RTP rules](README.md#where-the-server-sends-a-clients-mix)) |
-| `ssrc` | uint | yes | random 32-bit RTP SSRC, picked anew for every REGISTER |
+| `clientId` | uuid | yes | generated on the client's first start and saved in its config; binds the device to a configured client |
+| `rtpPort` | uint 1..65535 | no | fixed client UDP port the server sends the mix to, at the peer address IP; without it the server learns address and port from the client's RTP (see [RTP rules](README.md#where-the-server-sends-a-clients-mix)) |
+| `ssrc` | uint | yes | random 32-bit RTP SSRC, picked anew for every new REGISTER (not for resends) |
 | `link` | enum `ethernet` `wifi` | yes | selects the jitter link profile (a client override may force another) |
 | `appVersion` | text | yes | client application version |
-| `instance` | text | yes | random value (e.g. 16 hex digits) the client picks once per process start and keeps over reconnects |
+| `instance` | text | yes | random value (e.g. 16 hex digits) the client picks once per process start |
 
 Response 0 args: `serverRtpPort` (uint, the server's single UDP RTP port),
 `versions` (list of uint, see [Versions](README.md#versions)) plus every
-[client config key](#client-config-keys). The prefix version is the server's
-highest supported one; the client MUST accept it.
+[client config key](#client-config-keys) and the key state. The client resets
+its last applied TALKERS and CONF-CHG frame ids. Right after the response the
+server sends TALKERS (also when empty).
 
 | Code | When |
 |---|---|
 | 409 | `ssrc` is held by a session of another client id; no session is created; pick a new SSRC and register again |
-| 505 | version not supported; carries `versions`; the client retries every 60 s |
 | 422 | arg missing or invalid |
+| 505 | version not supported; carries `versions`; the client retries every 60 s |
 
 An unknown client id still gets 0 (see the config keys). The server logs it and
-records it in the DB. An unknown client has no groups: its mute/deaf commands
-are answered 0 without effect on the mixes, and SEND-TO, ALARM and RELOAD from
-it get 403.
+records it in the state file.
 
-A REGISTER with the client id of an existing session replaces that session and
-closes its old connection. That session never counts as "another session" for
-the `ssrc` check, so the same client id may register again with the same SSRC.
-
-The server keeps the `instance` per client id in memory. A REGISTER with a
-different `instance` than the stored one (client restarted) clears the client's
-stored mute/deaf frame ids (see [Frame ids](README.md#frame-ids)).
-
-A client sends `rtpPort` only with client.hcl `fixedRtpPort = true`. Without
-it the server sends that client nothing until the client's first RTP packet
-(audio or [keepalive](README.md#keepalive)) arrives.
-
-Learned port (default), then the same client with a fixed port:
+A REGISTER for the client id of an existing session replaces that session (see
+[Session lifecycle](README.md#session-lifecycle)); that session never counts as
+"another" for the `ssrc` check. A different `instance` than the stored one
+clears the client's stored frame ids and the response cache of its peer address.
 
 ```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
-RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
-```
-
-Both get the same answer:
-
-```
-RAPTOR:1:1|0~REGISTER-1-1-35~serverRtpPort:5004~versions:1~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage,foh~groups.stage.name:Stage\c left\pright~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~groups.foh.name:FOH~groups.foh.mute:1~groups.foh.deaf:0~groups.foh.volume:80~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01,7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben~clients.7d9e0f12-3a4b-4c5d-8e6f-1a2b3c4d5e6f.name:Cleo
+RAPTOR:2:1|REGISTER-1-1-6~type:hardware~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
+RAPTOR:2:1|REGISTER-1-1-7~type:desktop~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~rtpPort:40000~ssrc:2864434397~link:ethernet~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
+RAPTOR:2:1|0~REGISTER-1-1-50~serverRtpPort:5004~versions:2~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0~groups:Stage,FOH,Cam~clients:Ben,Cleo
 ```
 
 Unknown client, and an SSRC conflict:
 
 ```
-RAPTOR:1:1|0~REGISTER-1-1-25~serverRtpPort:5004~versions:1~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:~clients:
-RAPTOR:1:1|409~REGISTER-1-1-1~error:ssrc in use
+RAPTOR:2:1|0~REGISTER-1-1-26~serverRtpPort:5004~versions:2~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~keys:0~groups:~clients:
+RAPTOR:2:1|409~REGISTER-1-1-1~error:ssrc in use
 ```
 
-### PING (1-2), C→S, session
+### PING (1-2), C→S, session, once
 
-Keep-alive, every `ping.intervalMs`, forever.
+Keep-alive, every `ping.intervalMs`, forever, also while offline.
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `clientId` | uuid | yes | MUST be the id of this connection's session, otherwise 440 |
+| `clientId` | uuid | yes | MUST be the client id of the session at this peer address, otherwise 440 |
 
-Response 0: no args. 440: reconnect and register.
-
-A connection that sends PING without a session of its own (it never registered,
-or its session ended) gets 440; a `clientId` that is not its session's gets 440
-too.
+Response 0: no args. 440: register again.
 
 ```
-RAPTOR:1:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
-RAPTOR:1:2|0~PING-1-2-0
-RAPTOR:1:2|440~PING-1-2-1~error:no session for this connection
+RAPTOR:2:2|PING-1-2-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
+RAPTOR:2:2|0~PING-1-2-0
+RAPTOR:2:2|440~PING-1-2-1~error:no session for this address
 ```
 
-### BYE (1-3), both, session
+### BYE (1-3), both, session, resend
 
-Ends the session. The receiver answers, then the sender closes the connection.
+Ends the session. The receiver answers; the server drops the session when it
+gets or sends a BYE (RTP reset). Hear and talk stay in the state file.
 
-- C→S: the server drops the session at once (RTP reset). Without BYE the
-  session outlives the TCP connection (see
-  [Connection lifecycle](README.md#connection-lifecycle)).
-- S→C: e.g. server shutdown. The client reconnects every 1 s as usual.
+- C→S: client shutdown.
+- S→C: e.g. server shutdown. The client registers again (resend every 1 s,
+  forever).
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `clientId` | uuid | yes | the session's client id |
+| `clientId` | uuid | C→S yes | the session's client id |
 | `reason` | text | no | why, for logs |
 
 Response 0: no args.
 
 ```
-RAPTOR:1:9|BYE-1-3-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
-RAPTOR:1:9|0~BYE-1-3-0
-RAPTOR:1:4|BYE-1-3-2~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~reason:shutdown
-RAPTOR:1:4|0~BYE-1-3-0
+RAPTOR:2:9|BYE-1-3-1~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13
+RAPTOR:2:9|0~BYE-1-3-0
+RAPTOR:2:4|BYE-1-3-1~reason:shutdown
+RAPTOR:2:4|0~BYE-1-3-0
 ```
 
-## Class 2: audio state
+## Class 2: keys
 
-### SET-VOLUME (2-1), S→C
+### State commands (2-1 .. 2-5), both, session, state
+
+JOIN, LEAVE, TALK, TALK-STOP and SET-LISTEN-VOLUME set one field of one key of
+this client. Delivery, slots and crossing: [State commands](README.md#state-commands).
+
+| Command | Sets | Args | Target not a key |
+|---|---|---|---|
+| JOIN (2-1) | `hear:1` | `target` | new adhoc key: hear 1, talk 0, volume 100 |
+| LEAVE (2-2) | `hear:0` | `target` | 0, no change |
+| TALK (2-3) | `talk:1` | `target` | new adhoc key: hear 0, talk 1, volume 100 |
+| TALK-STOP (2-4) | `talk:0` | `target` optional; absent = every key | 0, no change |
+| SET-LISTEN-VOLUME (2-5) | `volume` | `target`, `volume` (percent) | 404 |
+
+| Arg | Type | Meaning |
+|---|---|---|
+| `target` | name | a group or client, see [Names and targets](README.md#names-and-targets) |
+| `volume` | percent | SET-LISTEN-VOLUME only |
+
+- An adhoc key with hear 0 and talk 0 is removed (its volume is lost).
+- C→S response, for 0 and for every error code once the session and known
+  client checks passed: the client's full key state (`keys` records). Error
+  codes add `error`.
+- S→C (admin): the server already changed its state. Args: `target` as above
+  (absent on TALK-STOP for every key, `volume` on SET-LISTEN-VOLUME) plus the
+  client's full key state after the change. The client adopts it for every
+  target its own pending slots do not cover. Response 0: no args.
+
+| Code | When |
+|---|---|
+| 403 | the sender is an unknown client |
+| 404 | `target` is no group or client name; SET-LISTEN-VOLUME on a target that is not a key |
+| 422 | `target` is the sender itself; `volume` out of range |
+
+```
+RAPTOR:2:3|JOIN-2-1-1~target:Cam
+RAPTOR:2:3|0~JOIN-2-1-33~keys:4~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0~keys.4.target:Cam~keys.4.type:group~keys.4.hear:1~keys.4.talk:0~keys.4.volume:100~keys.4.adhoc:1~keys.4.autoJoin:0~keys.4.autoTalk:0
+RAPTOR:2:4|JOIN-2-1-1~target:Monitors
+RAPTOR:2:4|404~JOIN-2-1-26~error:unknown target~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+RAPTOR:2:5|JOIN-2-1-1~target:Stage\c left\pright
+RAPTOR:2:6|LEAVE-2-2-1~target:FOH
+RAPTOR:2:6|0~LEAVE-2-2-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:0~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+```
+
+TALK to a group, then directly to Cleo (not a key: adhoc), then to itself:
+
+```
+RAPTOR:2:7|TALK-2-3-1~target:Stage
+RAPTOR:2:7|0~TALK-2-3-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:1~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+RAPTOR:2:8|TALK-2-3-1~target:Cleo
+RAPTOR:2:8|0~TALK-2-3-33~keys:4~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:1~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0~keys.4.target:Cleo~keys.4.type:client~keys.4.hear:0~keys.4.talk:1~keys.4.volume:100~keys.4.adhoc:1~keys.4.autoJoin:0~keys.4.autoTalk:0
+RAPTOR:2:9|TALK-2-3-1~target:Anna
+RAPTOR:2:9|422~TALK-2-3-34~error:target is the sender~keys:4~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:1~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0~keys.4.target:Cleo~keys.4.type:client~keys.4.hear:0~keys.4.talk:1~keys.4.volume:100~keys.4.adhoc:1~keys.4.autoJoin:0~keys.4.autoTalk:0
+```
+
+TALK-STOP for one key, then for every key (the adhoc key Cleo goes away):
+
+```
+RAPTOR:2:10|TALK-STOP-2-4-1~target:Stage
+RAPTOR:2:11|TALK-STOP-2-4-0
+RAPTOR:2:11|0~TALK-STOP-2-4-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+```
+
+SET-LISTEN-VOLUME on a key, and on a target that is not a key:
+
+```
+RAPTOR:2:13|SET-LISTEN-VOLUME-2-5-2~target:FOH~volume:60
+RAPTOR:2:13|0~SET-LISTEN-VOLUME-2-5-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:60~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+RAPTOR:2:14|SET-LISTEN-VOLUME-2-5-2~target:Cleo~volume:60
+RAPTOR:2:14|404~SET-LISTEN-VOLUME-2-5-26~error:not a key~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+```
+
+S→C (admin): LEAVE Stage, then TALK-STOP for every key:
+
+```
+RAPTOR:2:21|LEAVE-2-2-26~target:Stage~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:0~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+RAPTOR:2:21|0~LEAVE-2-2-0
+RAPTOR:2:22|TALK-STOP-2-4-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+RAPTOR:2:22|0~TALK-STOP-2-4-0
+```
+
+### TALKERS (2-6), S→C, latest
+
+Who this client hears right now by the [Mix rules](README.md#mix-rules): every
+client with a session whose talk reaches it. Sent after every REGISTER response
+and on every change of the list.
+
+| Arg | Type | Meaning |
+|---|---|---|
+| `talkers` | uint | number of records; `talkers:0` = nobody |
+| `talkers.<n>.name` | name | the talking client |
+| `talkers.<n>.via` | enum `direct` `group` | `direct` if it talks to this client directly (wins over a group) |
+| `talkers.<n>.group` | name | only with `via:group`: the first group in this client's key order it is heard through |
+
+Records are ordered direct first, then by name. Response 0: no args. The client
+applies a TALKERS only if its frame id is higher than the last applied one.
+
+```
+RAPTOR:2:30|TALKERS-2-6-6~talkers:2~talkers.1.name:Ben~talkers.1.via:direct~talkers.2.name:Cleo~talkers.2.via:group~talkers.2.group:Stage
+RAPTOR:2:30|0~TALKERS-2-6-0
+RAPTOR:2:31|TALKERS-2-6-1~talkers:0
+```
+
+## Class 3: config
+
+### CONF-CHG (3-1), S→C, latest
+
+Sent to every client with a session after a successful reload (file change,
+RELOAD, ADD-KEY, REMOVE-KEY).
+
+Args: every [client config key](#client-config-keys) and the key state (no
+`serverRtpPort`, no `versions`). The client replaces its whole config, except
+key fields with a pending slot. Response 0: no args. 422: invalid audio or
+jitter config; the client keeps its previous config.
+
+```
+RAPTOR:2:12|CONF-CHG-3-1-48~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Cleo~keys.3.type:client~keys.3.hear:0~keys.3.talk:1~keys.3.volume:100~keys.3.adhoc:1~keys.3.autoJoin:0~keys.3.autoTalk:0~groups:Stage,FOH~clients:Ben,Cleo
+RAPTOR:2:12|0~CONF-CHG-3-1-0
+```
+
+### RELOAD (3-2), C→S, resend
+
+Reloads the server config file, as a file change does. Accepted without a
+session (for admin tools); a sender whose session belongs to an unknown client
+gets 403. Valid config: the server applies it, drops state of groups and
+clients no longer in the config, sends CONF-CHG to every client with a session,
+then answers 0. Invalid config: the old config stays, nothing is sent, the error
+is logged and returned.
+
+No args. Response 0: no args.
+
+| Code | When |
+|---|---|
+| 403 | the session's client is unknown |
+| 460 | the config does not load or validate (also: a CONF frame for some client would exceed 8192 bytes); `error` is `<file>:<line>: <message>` |
+
+```
+RAPTOR:2:18|RELOAD-3-2-0
+RAPTOR:2:18|0~RELOAD-3-2-0
+RAPTOR:2:18|460~RELOAD-3-2-1~error:server.hcl\c12\c unknown block "grp"
+```
+
+### ADD-KEY (3-3), C→S, session, resend
+
+Adds a configured key to this client: the server adds a `key "<target>"` block
+to the client's block in server.hcl (comments kept, atomic write), then reloads
+as RELOAD does (CONF-CHG to every client with a session, this one included).
+
+| Arg | Type | Required | Meaning |
+|---|---|---|---|
+| `target` | name | yes | group or client |
+| `position` | uint | no | 1-based place among the configured keys, 1..count+1; absent = last |
+
+The new key has no `autoJoin`/`autoTalk` in the file (config defaults). If the
+target was an adhoc key, its hear, talk and volume are kept and it is no longer
+adhoc; otherwise hear and talk start from the config defaults, volume 100.
+
+Response 0 and every error code after the session checks: the client's full key
+state.
+
+| Code | When |
+|---|---|
+| 403 | the sender is an unknown client |
+| 404 | `target` is no group or client name |
+| 409 | `target` is already a configured key |
+| 422 | `target` is the sender; `position` out of range |
+| 460 | the edited config does not validate; the file is not changed |
+| 500 | writing the file failed; nothing changed |
+
+```
+RAPTOR:2:15|ADD-KEY-3-3-2~target:Cam~position:2
+RAPTOR:2:15|0~ADD-KEY-3-3-33~keys:4~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:Cam~keys.2.type:group~keys.2.hear:0~keys.2.talk:0~keys.2.volume:100~keys.2.adhoc:0~keys.2.autoJoin:0~keys.2.autoTalk:0~keys.3.target:FOH~keys.3.type:group~keys.3.hear:1~keys.3.talk:0~keys.3.volume:80~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0~keys.4.target:Ben~keys.4.type:client~keys.4.hear:1~keys.4.talk:0~keys.4.volume:100~keys.4.adhoc:0~keys.4.autoJoin:1~keys.4.autoTalk:0
+RAPTOR:2:16|ADD-KEY-3-3-1~target:Ben
+RAPTOR:2:16|409~ADD-KEY-3-3-26~error:already a key~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+```
+
+### REMOVE-KEY (3-4), C→S, session, resend
+
+Removes a configured key: the server deletes the `key` block from server.hcl
+and reloads as ADD-KEY does. If the key had hear or talk on, it stays as an
+adhoc key with its state; otherwise its state is dropped.
+
+| Arg | Type | Required | Meaning |
+|---|---|---|---|
+| `target` | name | yes | a configured key of this client |
+
+Response 0 and every error code after the session checks: the client's full key
+state.
+
+| Code | When |
+|---|---|
+| 403 | the sender is an unknown client |
+| 404 | `target` is not a configured key of this client (adhoc keys go away with LEAVE and TALK-STOP) |
+| 460 | the edited config does not validate; the file is not changed |
+| 500 | writing the file failed; nothing changed |
+
+FOH had hear on, so it stays as an adhoc key at the end; then a failed write:
+
+```
+RAPTOR:2:17|REMOVE-KEY-3-4-1~target:FOH
+RAPTOR:2:17|0~REMOVE-KEY-3-4-25~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:Ben~keys.2.type:client~keys.2.hear:1~keys.2.talk:0~keys.2.volume:100~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:FOH~keys.3.type:group~keys.3.hear:1~keys.3.talk:0~keys.3.volume:80~keys.3.adhoc:1~keys.3.autoJoin:0~keys.3.autoTalk:0
+RAPTOR:2:17|500~REMOVE-KEY-3-4-26~error:server.hcl\c write failed~keys:3~keys.1.target:Stage~keys.1.type:group~keys.1.hear:1~keys.1.talk:0~keys.1.volume:100~keys.1.adhoc:0~keys.1.autoJoin:1~keys.1.autoTalk:0~keys.2.target:FOH~keys.2.type:group~keys.2.hear:1~keys.2.talk:0~keys.2.volume:80~keys.2.adhoc:0~keys.2.autoJoin:1~keys.2.autoTalk:0~keys.3.target:Ben~keys.3.type:client~keys.3.hear:1~keys.3.talk:0~keys.3.volume:100~keys.3.adhoc:0~keys.3.autoJoin:1~keys.3.autoTalk:0
+```
+
+## Class 4: device
+
+### SET-VOLUME (4-1), S→C, resend
 
 The client sets its output volume and saves it to its config file.
 
@@ -158,11 +359,11 @@ The client sets its output volume and saves it to its config file.
 Response 0: no args. 422: out of range. 500: saving failed; the value is applied in memory.
 
 ```
-RAPTOR:1:5|SET-VOLUME-2-1-1~volume:80
-RAPTOR:1:5|0~SET-VOLUME-2-1-0
+RAPTOR:2:5|SET-VOLUME-4-1-1~volume:80
+RAPTOR:2:5|0~SET-VOLUME-4-1-0
 ```
 
-### SET-GAIN (2-2), S→C
+### SET-GAIN (4-2), S→C, resend
 
 The client sets its microphone gain and saves it to its config file.
 
@@ -173,202 +374,71 @@ The client sets its microphone gain and saves it to its config file.
 Response 0: no args. 422: out of range. 500: saving failed; the value is applied in memory.
 
 ```
-RAPTOR:1:6|SET-GAIN-2-2-1~gain:120
-RAPTOR:1:6|0~SET-GAIN-2-2-0
+RAPTOR:2:6|SET-GAIN-4-2-1~gain:120
+RAPTOR:2:6|0~SET-GAIN-4-2-0
 ```
 
-### MUTE (2-5), UNMUTE (2-6), DEAF (2-7), UNDEAF (2-8), both, session, retried
+### ALARM (4-3), C→S→C, session, resend
 
-Set this client's mute or deaf state, per group or in all its groups.
-
-- C→S: the server stores the state in the DB and updates the mix.
-- S→C: the server changed the state (later: admin panel); the client updates
-  its state and UI.
-- Muted: the client's audio is not mixed into that group. Deaf: the client
-  hears nothing from that group. See [RTP rules](README.md#rtp-rules).
-
-| Arg | Type | Required | Meaning |
-|---|---|---|---|
-| `group` | gid | no | the group; absent = all groups of the client |
-
-C→S response, for 0 and for every error code once a session exists: the
-server's resulting state of this kind (`mute` for MUTE/UNMUTE, `deaf` for
-DEAF/UNDEAF) for all the client's groups, as in REGISTER: `groups` plus
-`groups.<gid>.mute` or `groups.<gid>.deaf`. Error codes add `error`. The client
-adopts it (see
-[Client and server commands that cross](README.md#client-and-server-commands-that-cross)).
-S→C response 0: no args.
-
-404: group not in the config, or the client is not a member. An unknown client
-gets 0 with an empty `groups` and no effect on the mixes.
-
-The server applies a C→S command unless its frame id is lower than the stored
-highest one of a group it covers (see
-[Frame ids](README.md#frame-ids)); it answers either way, and drops its own
-pending S→C slot that overlaps the groups it applied. A client that gets an S→C command applies it for the
-groups its own pending slot does not cover and answers 0.
-
-```
-RAPTOR:1:3|MUTE-2-5-1~group:stage
-RAPTOR:1:3|0~MUTE-2-5-3~groups:stage,foh~groups.stage.mute:1~groups.foh.mute:1
-RAPTOR:1:4|UNMUTE-2-6-0
-RAPTOR:1:4|0~UNMUTE-2-6-3~groups:stage,foh~groups.stage.mute:0~groups.foh.mute:0
-RAPTOR:1:7|DEAF-2-7-1~group:foh
-RAPTOR:1:7|0~DEAF-2-7-3~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:1
-RAPTOR:1:8|UNDEAF-2-8-1~group:monitors
-RAPTOR:1:8|404~UNDEAF-2-8-4~error:unknown group~groups:stage,foh~groups.stage.deaf:0~groups.foh.deaf:1
-```
-
-## Class 3: config
-
-### CONF-CHG (3-1), S→C
-
-Sent to every registered client after a successful reload. Not retried: a client
-that loses the connection gets the config in its next REGISTER response.
-
-Args: every [client config key](#client-config-keys) (no `serverRtpPort`, no
-`versions`). The client replaces its whole config, including its mute/deaf
-state, except groups with a pending slot (pending state wins). Response 0: no
-args. 422: invalid audio or jitter config; the client keeps its previous config.
-
-```
-RAPTOR:1:12|CONF-CHG-3-1-28~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage~groups.stage.name:Stage~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben
-RAPTOR:1:12|0~CONF-CHG-3-1-0
-```
-
-### RELOAD (3-2), C→S
-
-Reloads the server config file, as a file change does. Accepted without a
-session (for admin tools); a connection whose session belongs to an unknown
-client gets 403. Valid config: the server applies it, cleans clients
-removed from the config out of the DB, sends CONF-CHG to every registered
-client, then answers 0. Invalid config: the old config stays, nothing is sent,
-the error is logged and returned.
-
-No args. Response 0: no args.
-
-| Code | When |
-|---|---|
-| 403 | the session's client is unknown |
-| 460 | the config does not load or validate; `error` is `<file>:<line>: <message>` |
-
-```
-RAPTOR:1:6|RELOAD-3-2-0
-RAPTOR:1:6|0~RELOAD-3-2-0
-RAPTOR:1:6|460~RELOAD-3-2-1~error:server.hcl\c12\c unknown block "grp"
-```
-
-## Class 4: talk and attention
-
-Target args, used by SEND-TO: exactly one of `client` and `group`,
-otherwise 422.
-
-| Arg | Type | Meaning |
-|---|---|---|
-| `client` | uuid | one client |
-| `group` | gid | every member of the group |
-
-### SEND-TO (4-1), C→S, session, retried
-
-Starts talking to a target. At most one SEND-TO per client is active; a new one
-replaces it. Re-registration drops it (the server forgets the talk state with
-the session); the client sends it again if its user still holds it.
-
-| Arg | Type | Required | Meaning |
-|---|---|---|---|
-| `client` or `group` | | yes | the target |
-| `exclusive` | bool | yes | 1 = only the target hears me; 0 = the target and my groups (by my mute state) |
-
-| Code | When |
-|---|---|
-| 403 | the sender is an unknown client |
-| 404 | client or group not in the config; the client clears its talk state and shows it |
-
-Response 0: no args. The target does not need to be online.
-
-Deaf: a SEND-TO aimed directly at a client is heard even if that client is
-deaf. A SEND-TO aimed at a group is not heard by members deaf in that group.
-
-```
-RAPTOR:1:10|SEND-TO-4-1-2~group:foh~exclusive:1
-RAPTOR:1:10|0~SEND-TO-4-1-0
-RAPTOR:1:11|SEND-TO-4-1-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~exclusive:0
-RAPTOR:1:11|0~SEND-TO-4-1-0
-RAPTOR:1:13|SEND-TO-4-1-3~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~group:foh~exclusive:0
-RAPTOR:1:13|422~SEND-TO-4-1-1~error:client and group both given
-```
-
-### SEND-STOP (4-2), C→S, session, retried
-
-Stops the active SEND-TO. Answers 0 also when none is active, and also to an
-unknown client.
-
-No args. Response 0: no args.
-
-```
-RAPTOR:1:14|SEND-STOP-4-2-0
-RAPTOR:1:14|0~SEND-STOP-4-2-0
-```
-
-### ALARM (4-3), C→S→C, session
-
-Information for one client: the server forwards it to the target, which
-signals it on its own hardware (a tone on a desktop client, a buzzer on
-dedicated hardware). There is no group alarm. `duration:0` stops a playing
-alarm; it is a normal ALARM. Not retried.
+Information for one client: the server forwards it to the target, which signals
+it on its own hardware (a tone on a desktop client, a buzzer on dedicated
+hardware). There is no group alarm. `duration:0` stops a playing alarm.
 
 C→S:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `client` | uuid | yes | the target; may be the sender itself |
+| `target` | name | yes | a client; may be the sender itself |
 | `duration` | uint 0..60 | yes | seconds |
 
-The server sends ALARM S→C to the target if it is connected, then answers 0
+The server sends ALARM S→C to the target if it has a session, then answers 0
 without waiting for the target's response.
 
 | Code | When |
 |---|---|
 | 403 | the sender is an unknown client |
-| 404 | client not in the config |
-| 480 | the target is not connected: offline or never connected |
+| 404 | `target` is no group or client name |
+| 422 | `target` is a group; `duration` out of range |
+| 480 | the target has no session |
 
 S→C:
 
 | Arg | Type | Required | Meaning |
 |---|---|---|---|
-| `from` | uuid | yes | the client that raised the alarm |
+| `from` | name | yes | the client that raised the alarm |
 | `duration` | uint 0..60 | yes | seconds; a new alarm replaces a playing one |
 
 Response 0: no args.
 
 ```
-RAPTOR:1:15|ALARM-4-3-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:5
-RAPTOR:1:15|0~ALARM-4-3-0
-RAPTOR:1:7|ALARM-4-3-2~from:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~duration:5
-RAPTOR:1:7|0~ALARM-4-3-0
-RAPTOR:1:16|ALARM-4-3-2~client:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~duration:10
-RAPTOR:1:16|480~ALARM-4-3-1~error:target not connected
+RAPTOR:2:19|ALARM-4-3-2~target:Ben~duration:5
+RAPTOR:2:19|0~ALARM-4-3-0
+RAPTOR:2:7|ALARM-4-3-2~from:Anna~duration:5
+RAPTOR:2:7|0~ALARM-4-3-0
+RAPTOR:2:20|ALARM-4-3-2~target:Stage~duration:5
+RAPTOR:2:20|422~ALARM-4-3-1~error:target is a group
+RAPTOR:2:21|ALARM-4-3-2~target:Cleo~duration:10
+RAPTOR:2:21|480~ALARM-4-3-1~error:target not connected
 ```
 
 ## Errors on any command
 
 The requests below are wrong on purpose: argc does not match, name does not
 match a known class and id, unknown class/id, unparsable name, unsupported
-version. A class/id pair that is not a command is 501, even with a known class;
-400 is only for a known pair with a wrong name or argc.
+version (a v1 frame). A class/id pair that is not a command is 501, even with a
+known class; 400 is only for a known pair with a wrong name or argc.
 
 ```
-RAPTOR:1:17|MUTE-2-5-2~group:stage
-RAPTOR:1:17|400~MUTE-2-5-1~error:argc 2 but 1 args
-RAPTOR:1:18|UNMUTE-2-5-0
-RAPTOR:1:18|400~UNMUTE-2-5-1~error:name does not match class and id
-RAPTOR:1:19|MUTE-2-9-0
-RAPTOR:1:19|501~MUTE-2-9-1~error:unknown command
-RAPTOR:1:22|FOO-7-1-0
-RAPTOR:1:22|501~FOO-7-1-1~error:unknown command
-RAPTOR:1:20|mute
-RAPTOR:1:20|400~ERROR-0-0-1~error:bad name
-RAPTOR:2:21|PING-1-2-0
-RAPTOR:1:21|505~PING-1-2-2~error:version 1 only~versions:1
+RAPTOR:2:30|JOIN-2-1-2~target:Stage
+RAPTOR:2:30|400~JOIN-2-1-1~error:argc 2 but 1 args
+RAPTOR:2:31|LEAVE-2-1-1~target:Stage
+RAPTOR:2:31|400~LEAVE-2-1-1~error:name does not match class and id
+RAPTOR:2:32|JOIN-2-9-0
+RAPTOR:2:32|501~JOIN-2-9-1~error:unknown command
+RAPTOR:2:33|TALKERS-2-6-1~talkers:0
+RAPTOR:2:33|501~TALKERS-2-6-1~error:not accepted in this direction
+RAPTOR:2:34|join
+RAPTOR:2:34|400~ERROR-0-0-1~error:bad name
+RAPTOR:1:35|MUTE-2-5-1~group:stage
+RAPTOR:2:35|505~MUTE-2-5-2~error:version 2 only~versions:2
 ```
