@@ -21,6 +21,19 @@ a wrong type or a bad value is an error `config: <file>:<line>: <message>` and t
 - `--check-config <file>` (server and CLI) validates the file, prints a summary and
   exits 0, or prints the error and exits 1.
 
+## Reload
+
+The server polls `server.hcl` once per second by size, mtime and content hash and reloads
+when the file has changed and stayed the same over two polls. The RELOAD command
+([commands.md](protocol/commands.md)) does the same on demand.
+
+- An invalid file logs `config: <file>:<line>: <message>`, the old config stays and RELOAD answers `460`.
+- Restart-only settings: the `server` block fields except `pingIntervalMs`, and `audio.*`.
+  A changed value is logged as `requires restart, keeping the old value` and ignored.
+- A client added to the file gets its audio at once; a removed one becomes unknown.
+- `state.hcl` is read at start and cleaned against the config, and cleaned again on every reload.
+- Connected clients get the new config in a CONF-CHG request.
+
 ## State DB
 
 The server keeps live state in a separate HCL file, `server.dbPath` (example:

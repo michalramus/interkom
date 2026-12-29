@@ -121,6 +121,7 @@ port for all clients. A receive thread reads each datagram, decodes L16 and
 calls the callback registered for its SSRC; unknown SSRCs and malformed
 packets are dropped and counted. `sendTo()` sends from the same socket, so
 clients (and their NATs) see one server address and port.
+The receiver has 256 stream slots (`2 * Mixer::kMaxInputs`) regardless of the client count.
 
 - **Why not uvgRTP multiplexing.** uvgRTP does share one local port between
   several media streams with `RCC_REMOTE_SSRC`, but a spike showed that with
