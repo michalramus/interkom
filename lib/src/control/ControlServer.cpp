@@ -1,5 +1,7 @@
 #include "control/ControlServer.hpp"
 
+#include "control/WebSocket.hpp"
+
 #include <array>
 #include <deque>
 #include <iostream>
@@ -12,8 +14,7 @@ namespace {
 
 constexpr std::string_view kRawPrefix = "RAPTOR:";
 constexpr std::string_view kHttpPrefix = "GET ";
-constexpr std::string_view kHttpNotImplemented =
-    "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+constexpr std::string_view kWebSocketPath = "/raptor";
 
 // True if text is the start of prefix or prefix itself.
 bool isPrefixStart(std::string_view text, std::string_view prefix) {
@@ -23,7 +24,7 @@ bool isPrefixStart(std::string_view text, std::string_view prefix) {
 } // namespace
 
 struct ControlServer::Connection {
-    enum class Mode { Sniffing, Raw, Http };
+    enum class Mode { Sniffing, Raw, Http, WebSocket };
 
     struct PendingRequest {
         ResponseCallback onResponse;
@@ -40,6 +41,7 @@ struct ControlServer::Connection {
     Mode mode = Mode::Sniffing;
     std::string sniffedBytes;
     protocol::LineSplitter lineSplitter;
+    websocket::FrameParser frameParser;
     std::array<char, 4096> readBuffer{};
     std::deque<std::string> writeQueue;
     std::size_t queuedWriteBytes = 0;
@@ -133,9 +135,9 @@ void ControlServer::dropIdleConnections() {
     auto now = std::chrono::steady_clock::now();
     std::vector<std::shared_ptr<Connection>> idleConnections;
     for (auto& [connectionId, connection] : connections_) {
-        if (connection->mode != Connection::Mode::Raw) {
+        if (connection->mode == Connection::Mode::Sniffing || connection->mode == Connection::Mode::Http) {
             if (now - connection->acceptedTime > config_.sniffDeadline) idleConnections.push_back(connection);
-        } else if (connection->mode == Connection::Mode::Raw) {
+        } else {
             if (handler_ == nullptr || handler_->hasSession(connectionId)) connection->lastSessionTime = now;
             else if (now - connection->lastSessionTime > config_.registerDeadline) idleConnections.push_back(connection);
         }
@@ -165,6 +167,10 @@ void ControlServer::handleBytes(const std::shared_ptr<Connection>& connection, s
         feedRaw(connection, bytes);
         break;
     case Connection::Mode::Http:
+        feedHttp(connection, bytes);
+        break;
+    case Connection::Mode::WebSocket:
+        feedWebSocket(connection, bytes);
         break;
     }
 }
@@ -180,16 +186,64 @@ void ControlServer::sniffPrefix(const std::shared_ptr<Connection>& connection, s
     }
     if (sniffedBytes.size() >= kHttpPrefix.size() && sniffedBytes.compare(0, kHttpPrefix.size(), kHttpPrefix) == 0) {
         connection->mode = Connection::Mode::Http;
-        startHttp(connection);
+        std::string bufferedBytes = std::move(connection->sniffedBytes);
+        feedHttp(connection, bufferedBytes);
         return;
     }
     if (!isPrefixStart(sniffedBytes, kRawPrefix) && !isPrefixStart(sniffedBytes, kHttpPrefix)) dropConnection(connection);
 }
 
-void ControlServer::startHttp(const std::shared_ptr<Connection>& connection) {
-    // WebSocket upgrade comes later; until then every HTTP request gets 501.
-    queueWrite(connection, std::string(kHttpNotImplemented));
-    closeAfterWrites(connection);
+void ControlServer::feedHttp(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
+    connection->sniffedBytes.append(bytes);
+    websocket::UpgradeRequest request = websocket::parseUpgradeRequest(connection->sniffedBytes, kWebSocketPath);
+    switch (request.status) {
+    case websocket::UpgradeRequest::Status::Incomplete:
+        return;
+    case websocket::UpgradeRequest::Status::BadRequest:
+        queueWrite(connection, websocket::buildHttpError(400));
+        closeAfterWrites(connection);
+        return;
+    case websocket::UpgradeRequest::Status::NotFound:
+        queueWrite(connection, websocket::buildHttpError(404));
+        closeAfterWrites(connection);
+        return;
+    case websocket::UpgradeRequest::Status::Ok:
+        break;
+    }
+    connection->mode = Connection::Mode::WebSocket;
+    connection->lastSessionTime = std::chrono::steady_clock::now();
+    queueWrite(connection, websocket::buildUpgradeResponse(request.clientKey));
+    std::string leftoverBytes = connection->sniffedBytes.substr(request.headerBytes);
+    connection->sniffedBytes.clear();
+    if (!leftoverBytes.empty()) feedWebSocket(connection, leftoverBytes);
+}
+
+void ControlServer::feedWebSocket(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
+    std::vector<websocket::Message> messages = connection->frameParser.feed(bytes);
+    for (websocket::Message& message : messages) {
+        if (connection->isDropped || connection->isClosing) return;
+        switch (message.opcode) {
+        case websocket::opcode::kText: {
+            if (!message.payload.empty() && message.payload.back() == '\n') message.payload.pop_back();
+            handleLine(connection, protocol::LineSplitter::Line{std::move(message.payload), false});
+            break;
+        }
+        case websocket::opcode::kPing:
+            queueWrite(connection, websocket::buildFrame(websocket::opcode::kPong, message.payload));
+            break;
+        case websocket::opcode::kClose:
+            queueWrite(connection, websocket::buildFrame(websocket::opcode::kClose, message.payload.substr(0, 2)));
+            closeAfterWrites(connection);
+            break;
+        default:
+            break;
+        }
+    }
+    if (connection->isDropped || connection->isClosing) return;
+    if (connection->frameParser.getErrorCode() != 0) {
+        queueWrite(connection, websocket::buildCloseFrame(connection->frameParser.getErrorCode()));
+        closeAfterWrites(connection);
+    }
 }
 
 void ControlServer::feedRaw(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
@@ -201,13 +255,13 @@ void ControlServer::feedRaw(const std::shared_ptr<Connection>& connection, std::
 
 void ControlServer::handleLine(const std::shared_ptr<Connection>& connection, const protocol::LineSplitter::Line& line) {
     if (line.isTooLong) {
-        queueWrite(connection, protocol::encode(protocol::makeErrorResponse(0, protocol::code::kFrameTooLong, "frame too long")));
+        queueFrame(connection, protocol::encode(protocol::makeErrorResponse(0, protocol::code::kFrameTooLong, "frame too long")));
         return;
     }
     protocol::DecodeResult decoded = protocol::decode(line.text);
     if (!decoded.isOk()) {
         if (!decoded.error->isAnswerable()) return;
-        queueWrite(connection, protocol::encode(protocol::makeErrorResponse(*decoded.error)));
+        queueFrame(connection, protocol::encode(protocol::makeErrorResponse(*decoded.error)));
         if (decoded.error->code == protocol::code::kVersionNotSupported) closeAfterWrites(connection);
         return;
     }
@@ -220,11 +274,11 @@ void ControlServer::handleLine(const std::shared_ptr<Connection>& connection, co
     if (commandInfo == nullptr || !commandInfo->isAcceptedFrom(protocol::Side::Client)) {
         protocol::Frame response = protocol::makeResponse(frame, protocol::code::kUnknownCommand);
         response.args.emplace_back("error", "not accepted from a client");
-        queueWrite(connection, protocol::encode(response));
+        queueFrame(connection, protocol::encode(response));
         return;
     }
     std::optional<protocol::Frame> response = handler_->onRequest(connection->connectionId, frame);
-    if (response && !connection->isDropped) queueWrite(connection, protocol::encode(*response));
+    if (response && !connection->isDropped) queueFrame(connection, protocol::encode(*response));
 }
 
 void ControlServer::handleResponse(const std::shared_ptr<Connection>& connection, protocol::Frame response) {
@@ -260,17 +314,31 @@ void ControlServer::sendRequest(ConnectionId connectionId, protocol::Frame reque
         timedOutCallback(std::nullopt);
     });
     connection->pendingRequests[frameId] = std::move(pendingRequest);
-    queueWrite(connection, protocol::encode(request));
+    queueFrame(connection, protocol::encode(request));
 }
 
 void ControlServer::closeConnection(ConnectionId connectionId) {
     auto connectionIt = connections_.find(connectionId);
-    if (connectionIt != connections_.end()) closeAfterWrites(connectionIt->second);
+    if (connectionIt == connections_.end()) return;
+    std::shared_ptr<Connection> connection = connectionIt->second;
+    if (connection->mode == Connection::Mode::WebSocket && !connection->isClosing) {
+        queueWrite(connection, websocket::buildCloseFrame(websocket::closecode::kNormal));
+    }
+    closeAfterWrites(connection);
 }
 
 std::string ControlServer::getPeerAddress(ConnectionId connectionId) const {
     auto connectionIt = connections_.find(connectionId);
     return connectionIt == connections_.end() ? std::string() : connectionIt->second->peerAddress;
+}
+
+void ControlServer::queueFrame(const std::shared_ptr<Connection>& connection, std::string encodedFrame) {
+    if (connection->mode != Connection::Mode::WebSocket) {
+        queueWrite(connection, std::move(encodedFrame));
+        return;
+    }
+    if (!encodedFrame.empty() && encodedFrame.back() == '\n') encodedFrame.pop_back();
+    queueWrite(connection, websocket::buildFrame(websocket::opcode::kText, encodedFrame));
 }
 
 void ControlServer::queueWrite(const std::shared_ptr<Connection>& connection, std::string bytes) {

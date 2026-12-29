@@ -4,9 +4,11 @@
 #include "control/ControlServer.hpp"
 #include "control/ServerProtocol.hpp"
 #include "control/SessionRegistry.hpp"
+#include "control/WebSocket.hpp"
 
 #include <asio.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -225,13 +227,230 @@ void testPrefixArrivingInPieces() {
     CHECK(client.readLine() == "RAPTOR:1:1|440~PING-1-2-1~error:no session for this connection");
 }
 
-void testHttpGetGets501() {
+const std::string kUpgradeRequest =
+    "GET /raptor HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+// A masked client frame; the payload may be of any length.
+std::string makeMaskedFrame(std::uint8_t firstByte, const std::string& payload) {
+    std::string frame;
+    frame.push_back(static_cast<char>(firstByte));
+    if (payload.size() <= 125) {
+        frame.push_back(static_cast<char>(0x80 | payload.size()));
+    } else {
+        frame.push_back(static_cast<char>(0x80 | 126));
+        frame.push_back(static_cast<char>(payload.size() >> 8));
+        frame.push_back(static_cast<char>(payload.size() & 0xFF));
+    }
+    const char mask[4] = {0x0A, 0x0B, 0x0C, 0x0D};
+    frame.append(mask, 4);
+    for (std::size_t i = 0; i < payload.size(); ++i) frame.push_back(static_cast<char>(payload[i] ^ mask[i % 4]));
+    return frame;
+}
+
+std::string makeTextMessage(const std::string& text) { return makeMaskedFrame(0x81, text); }
+
+// Reads one unmasked server frame; nothing on timeout or close.
+std::optional<websocket::Message> readWsFrame(TestClient& client, std::chrono::milliseconds timeout = 2000ms) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::string& bytes = client.receivedBytes;
+        if (bytes.size() >= 2) {
+            std::size_t length = static_cast<unsigned char>(bytes[1]) & 0x7F;
+            std::size_t headerLength = 2;
+            if (length == 126 && bytes.size() >= 4) {
+                length = (static_cast<unsigned char>(bytes[2]) << 8) | static_cast<unsigned char>(bytes[3]);
+                headerLength = 4;
+            }
+            if (!(length == 126 && headerLength == 2) && bytes.size() >= headerLength + length) {
+                websocket::Message message;
+                message.opcode = static_cast<unsigned char>(bytes[0]) & 0x0F;
+                message.payload = bytes.substr(headerLength, length);
+                bytes.erase(0, headerLength + length);
+                return message;
+            }
+        }
+        std::array<char, 1024> chunk{};
+        client.clientIo.restart();
+        std::size_t readCount = 0;
+        bool isDone = false;
+        client.socket.async_read_some(asio::buffer(chunk), [&](asio::error_code readError, std::size_t count) {
+            isDone = true;
+            if (readError) client.isClosedByPeer = true;
+            else readCount = count;
+        });
+        client.clientIo.run_for(50ms);
+        if (!isDone) {
+            client.socket.cancel();
+            client.clientIo.restart();
+            client.clientIo.run();
+        }
+        client.receivedBytes.append(chunk.data(), readCount);
+        if (client.isClosedByPeer) return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::uint16_t getCloseCode(const websocket::Message& message) {
+    CHECK(message.opcode == websocket::opcode::kClose && message.payload.size() >= 2);
+    return static_cast<std::uint16_t>((static_cast<unsigned char>(message.payload[0]) << 8) | static_cast<unsigned char>(message.payload[1]));
+}
+
+// Upgrades the connection and checks the 101 reply.
+void upgradeClient(TestClient& client) {
+    client.sendText(kUpgradeRequest);
+    std::string& bytes = client.receivedBytes;
+    while (bytes.find("\r\n\r\n") == std::string::npos) {
+        std::array<char, 1024> chunk{};
+        asio::error_code readError;
+        client.socket.non_blocking(false);
+        std::size_t count = client.socket.read_some(asio::buffer(chunk), readError);
+        CHECK(!readError);
+        bytes.append(chunk.data(), count);
+    }
+    CHECK(bytes.rfind("HTTP/1.1 101 ", 0) == 0);
+    CHECK(bytes.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);
+    bytes.erase(0, bytes.find("\r\n\r\n") + 4);
+}
+
+void testWebSocketRegisterAndPing() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    std::string registerLine = makeRegisterLine(1, kUuidAnna, 2864434397u);
+    registerLine.pop_back();
+    client.sendText(makeTextMessage(registerLine));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && response->opcode == websocket::opcode::kText);
+    CHECK(response->payload == "RAPTOR:1:1|0~REGISTER-1-1-4~serverRtpPort:5004~versions:1~known:1~name:Anna\\c stage\\pleft");
+    CHECK(fixture.runOnServer([&] { return fixture.hooks.startedClients == std::vector<std::string>{kUuidAnna}; }));
+    // A trailing LF in a message is tolerated.
+    client.sendText(makeTextMessage(makePingLine(2, kUuidAnna)));
+    response = readWsFrame(client);
+    CHECK(response && response->payload == "RAPTOR:1:2|0~PING-1-2-0");
+}
+
+void testWebSocketPingGetsPong() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeMaskedFrame(0x89, "beat"));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && response->opcode == websocket::opcode::kPong && response->payload == "beat");
+}
+
+void testWebSocketCloseIsEchoed() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeMaskedFrame(0x88, std::string("\x03\xE8", 2)));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1000);
+    CHECK(client.readUntilClosed().has_value());
+}
+
+void testWebSocketWrongPathGets404() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    std::string request = kUpgradeRequest;
+    request.replace(request.find("/raptor"), 7, "/other");
+    client.sendText(request);
+    std::optional<std::string> reply = client.readUntilClosed();
+    CHECK(reply && reply->rfind("HTTP/1.1 404 ", 0) == 0);
+}
+
+void testWebSocketBadUpgradeGets400() {
     ServerFixture fixture;
     TestClient client(fixture.server.getLocalPort());
     client.sendText("GET /raptor HTTP/1.1\r\nHost: x\r\n\r\n");
     std::optional<std::string> reply = client.readUntilClosed();
-    CHECK(reply.has_value());
-    CHECK(reply->rfind("HTTP/1.1 501 ", 0) == 0);
+    CHECK(reply && reply->rfind("HTTP/1.1 400 ", 0) == 0);
+}
+
+void testWebSocketFragmentedClosesWith1003() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeMaskedFrame(0x01, "RAPTOR:1:1|PI"));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1003);
+    CHECK(client.readUntilClosed().has_value());
+}
+
+void testWebSocketBinaryClosesWith1003() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeMaskedFrame(0x82, "x"));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1003);
+}
+
+void testWebSocketOversizedClosesWith1009() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    std::string header = makeTextMessage("").substr(0, 2);
+    header[1] = static_cast<char>(0x80 | 127);
+    header.append(std::string("\0\0\0\0\0\x01\0\x01", 8)); // 65537 bytes
+    client.sendText(header);
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1009);
+}
+
+void testWebSocketUnmaskedClosesWith1002() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(std::string("\x81\x02hi", 4));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1002);
+}
+
+void testWebSocketServerCloseSendsNormalClose() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeTextMessage(makeRegisterLine(1, kUuidAnna, 77).substr(0, makeRegisterLine(1, kUuidAnna, 77).size() - 1)));
+    CHECK(readWsFrame(client).has_value());
+    fixture.runOnServer([&] {
+        fixture.server.closeConnection(*fixture.registry.findSession(kUuidAnna)->connectionId);
+        return 0;
+    });
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1000);
+    CHECK(client.readUntilClosed().has_value());
+}
+
+void testWebSocketHeaderOverLimitGets400() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    client.sendText("GET /raptor HTTP/1.1\r\nX-Pad: " + std::string(9000, 'a'));
+    std::optional<std::string> reply = client.readUntilClosed();
+    CHECK(reply && reply->rfind("HTTP/1.1 400 ", 0) == 0);
+}
+
+void testWebSocketServerRequestIsTextFrame() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeTextMessage(makeRegisterLine(1, kUuidAnna, 77).substr(0, makeRegisterLine(1, kUuidAnna, 77).size() - 1)));
+    CHECK(readWsFrame(client).has_value());
+    fixture.runOnServer([&] {
+        protocol::Frame request;
+            request.command = "MUTE";
+        request.commandClass = 2;
+        request.commandId = 5;
+        request.args.emplace_back("group", "stage");
+        request.args.emplace_back("muted", "1");
+        ConnectionId connectionId = *fixture.registry.findSession(kUuidAnna)->connectionId;
+        fixture.server.sendRequest(connectionId, request, [](std::optional<protocol::Frame>) {});
+        return 0;
+    });
+    std::optional<websocket::Message> pushed = readWsFrame(client);
+    CHECK(pushed && pushed->opcode == websocket::opcode::kText);
+    CHECK(pushed->payload.rfind("RAPTOR:1:1|MUTE-", 0) == 0);
+    CHECK(pushed->payload.back() != '\n');
 }
 
 void testMalformedFrames() {
@@ -536,7 +755,18 @@ int main() {
     testPing();
     testGarbageClosesSilently();
     testPrefixArrivingInPieces();
-    testHttpGetGets501();
+    testWebSocketRegisterAndPing();
+    testWebSocketPingGetsPong();
+    testWebSocketCloseIsEchoed();
+    testWebSocketWrongPathGets404();
+    testWebSocketBadUpgradeGets400();
+    testWebSocketHeaderOverLimitGets400();
+    testWebSocketFragmentedClosesWith1003();
+    testWebSocketBinaryClosesWith1003();
+    testWebSocketOversizedClosesWith1009();
+    testWebSocketUnmaskedClosesWith1002();
+    testWebSocketServerCloseSendsNormalClose();
+    testWebSocketServerRequestIsTextFrame();
     testMalformedFrames();
     testUnsupportedVersionCloses();
     testTooLongLineThenResync();
