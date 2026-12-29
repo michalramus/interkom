@@ -75,8 +75,7 @@ control::Session makeSession(const std::string& clientId, std::uint32_t ssrc, co
 bool isSameEndpoint(const UdpEndpoint& endpoint, const std::string& address, std::uint16_t port) {
     const auto expectedEndpoint = resolveEndpoint(address, port);
     CHECK(expectedEndpoint.has_value());
-    return endpoint.length == expectedEndpoint->length &&
-           std::memcmp(endpoint.storage.data(), expectedEndpoint->storage.data(), endpoint.length) == 0;
+    return endpoint == *expectedEndpoint;
 }
 
 std::vector<std::string> getMixIds(const FakeGraph& graph, const std::string& listenerId) {

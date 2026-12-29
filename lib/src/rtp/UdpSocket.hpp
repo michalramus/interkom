@@ -1,6 +1,8 @@
 #pragma once
 
-#include <array>
+#include <asio/io_context.hpp>
+#include <asio/ip/udp.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -8,29 +10,34 @@
 #include <span>
 #include <string>
 
-// A UDP address and port: a sockaddr_in or sockaddr_in6.
+// An IPv4 address and port, both in host byte order.
 struct UdpEndpoint {
-    alignas(8) std::array<std::byte, 32> storage{};
-    std::uint32_t length = 0;
+    std::uint32_t ip = 0;
+    std::uint16_t port = 0;
+
+    bool operator==(const UdpEndpoint&) const = default;
 };
 
-// A numeric address and port; an IPv4 one works on a dual-stack socket too.
+// A numeric IPv4 address; empty for anything else.
 std::optional<UdpEndpoint> resolveEndpoint(const std::string& address, std::uint16_t port);
-// Whether both have the same IP, ports ignored; an IPv4-mapped IPv6 address equals its IPv4 address.
+// Same IP, ports ignored.
 bool isSameAddress(const UdpEndpoint& left, const UdpEndpoint& right);
 // Same IP and port.
 bool isSameEndpoint(const UdpEndpoint& left, const UdpEndpoint& right);
 std::uint16_t getEndpointPort(const UdpEndpoint& endpoint);
-// "ip:port", "[ip6]:port" for IPv6.
+// "ip:port".
 std::string formatEndpoint(const UdpEndpoint& endpoint);
+// The endpoint in one word for an atomic; 0 stands for none.
+std::uint64_t packEndpoint(const UdpEndpoint& endpoint);
+std::optional<UdpEndpoint> unpackEndpoint(std::uint64_t packedEndpoint);
 
-// One bound, non-blocking UDP socket; bound to an IPv6 address it serves IPv4 peers too.
+// One bound, non-blocking IPv4 UDP socket.
 //
 // Threads: one thread opens and closes; one thread may send and one receive, but not during close().
 class UdpSocket {
   public:
-    UdpSocket() = default;
-    ~UdpSocket();
+    UdpSocket() : socket_(ioContext_) {}
+    ~UdpSocket() { close(); }
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
 
@@ -52,8 +59,8 @@ class UdpSocket {
     std::uint64_t getSendDroppedCount() const { return sendDroppedCount_.load(std::memory_order_relaxed); }
 
   private:
-    std::intptr_t socket_ = -1;
-    bool isIpv6_ = false;
+    asio::io_context ioContext_;
+    asio::ip::udp::socket socket_;
     std::uint16_t localPort_ = 0;
     std::atomic<std::uint64_t> sendDroppedCount_{0};
 };

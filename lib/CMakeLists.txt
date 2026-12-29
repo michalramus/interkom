@@ -79,7 +79,7 @@ target_compile_options(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:GNU,Clang,
 target_compile_definitions(interkom_tree_sitter PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 target_link_libraries(interkom_core PRIVATE interkom_tree_sitter)
 
-# Standalone asio (header-only) for the TCP control channel.
+# Standalone asio (header-only) for the TCP control channel and UDP.
 FetchContent_Declare(asio
     GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
     GIT_TAG asio-1-36-0

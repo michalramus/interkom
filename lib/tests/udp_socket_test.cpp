@@ -1,4 +1,4 @@
-// One bound UDP socket: endpoint helpers, send and receive on one port, IPv4 peers on a dual-stack socket.
+// One bound UDP socket: endpoint helpers, send and receive on one port, IPv4 only.
 
 #include "check.hpp"
 #include "rtp/UdpSocket.hpp"
@@ -14,24 +14,31 @@ const char* const kLoopback = "127.0.0.1";
 constexpr int kTimeoutMs{1000};
 
 void endpointHelpersCompareAndFormat() {
-    const UdpEndpoint ipv4Endpoint = *resolveEndpoint("127.0.0.1", 5004);
-    const UdpEndpoint mappedEndpoint = *resolveEndpoint("::ffff:127.0.0.1", 6000);
-    const UdpEndpoint otherEndpoint = *resolveEndpoint("127.0.0.2", 5004);
-    CHECK(isSameAddress(ipv4Endpoint, mappedEndpoint));
-    CHECK(!isSameAddress(ipv4Endpoint, otherEndpoint));
-    CHECK(isSameEndpoint(ipv4Endpoint, *resolveEndpoint("::ffff:127.0.0.1", 5004)));
-    CHECK(!isSameEndpoint(ipv4Endpoint, mappedEndpoint));
-    CHECK(getEndpointPort(mappedEndpoint) == 6000);
-    CHECK(formatEndpoint(ipv4Endpoint) == "127.0.0.1:5004");
-    CHECK(formatEndpoint(mappedEndpoint) == "127.0.0.1:6000");
-    CHECK(formatEndpoint(*resolveEndpoint("::1", 7)) == "[::1]:7");
+    const UdpEndpoint firstEndpoint = *resolveEndpoint("127.0.0.1", 5004);
+    const UdpEndpoint otherPortEndpoint = *resolveEndpoint("127.0.0.1", 6000);
+    const UdpEndpoint otherAddressEndpoint = *resolveEndpoint("127.0.0.2", 5004);
+    CHECK(isSameAddress(firstEndpoint, otherPortEndpoint));
+    CHECK(!isSameAddress(firstEndpoint, otherAddressEndpoint));
+    CHECK(isSameEndpoint(firstEndpoint, *resolveEndpoint("127.0.0.1", 5004)));
+    CHECK(!isSameEndpoint(firstEndpoint, otherPortEndpoint));
+    CHECK(getEndpointPort(otherPortEndpoint) == 6000);
+    CHECK(formatEndpoint(firstEndpoint) == "127.0.0.1:5004");
     CHECK(!resolveEndpoint("not-an-ip", 7).has_value());
+    CHECK(!resolveEndpoint("::1", 7).has_value());
+    CHECK(!resolveEndpoint("::ffff:127.0.0.1", 7).has_value());
+}
+
+void packedEndpointRoundTrips() {
+    const UdpEndpoint endpoint = *resolveEndpoint("10.1.2.3", 65535);
+    CHECK(unpackEndpoint(packEndpoint(endpoint)) == endpoint);
+    CHECK(packEndpoint(endpoint) != 0);
+    CHECK(!unpackEndpoint(0).has_value());
 }
 
 // A datagram sent to the receiver arrives whole, from the sender's bound port, with nothing dropped.
-void checkSendAndReceive(const char* receiverAddress) {
+void sendsAndReceivesOnOnePort() {
     UdpSocket receiver;
-    CHECK(receiver.open(receiverAddress, 0));
+    CHECK(receiver.open(kLoopback, 0));
     CHECK(receiver.getLocalPort() != 0);
     UdpSocket sender;
     CHECK(sender.open(kLoopback, 0));
@@ -55,19 +62,6 @@ void checkSendAndReceive(const char* receiverAddress) {
     CHECK(getEndpointPort(sourceEndpoint) == receiver.getLocalPort());
 }
 
-void sendsAndReceivesOnOnePort() { checkSendAndReceive(kLoopback); }
-
-// A dual-stack socket takes IPv4 senders and sends to IPv4 endpoints; skipped without IPv6.
-void dualStackSocketServesIpv4Peers() {
-    UdpSocket probe;
-    if (!probe.open("::", 0)) {
-        std::cout << "udp_socket: no IPv6, dual-stack test skipped\n";
-        return;
-    }
-    probe.close();
-    checkSendAndReceive("::");
-}
-
 void receiveTimesOutAndClosedSocketFails() {
     UdpSocket socket;
     std::array<std::uint8_t, 8> buffer{};
@@ -80,14 +74,15 @@ void receiveTimesOutAndClosedSocketFails() {
     socket.close();
     CHECK(socket.getLocalPort() == 0);
     CHECK(!socket.open("not-an-ip", 0));
+    CHECK(!socket.open("::", 0));
 }
 
 } // namespace
 
 int main() {
     endpointHelpersCompareAndFormat();
+    packedEndpointRoundTrips();
     sendsAndReceivesOnOnePort();
-    dualStackSocketServesIpv4Peers();
     receiveTimesOutAndClosedSocketFails();
     std::cout << "udp_socket: ok\n";
     return 0;
