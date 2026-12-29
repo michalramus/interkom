@@ -25,9 +25,8 @@ ctest --test-dir build/debug --output-on-failure
 
 Binaries land in `build/debug/server/` and `build/debug/client/`.
 
-- Fetched by CMake at configure time: uvgRTP (v4.0.1, without Crypto++; an installed
-  copy found by `find_package(uvgrtp)` is used instead), standalone asio, tree-sitter and
-  tree-sitter-hcl.
+- Fetched by CMake at configure time: standalone asio, tree-sitter and tree-sitter-hcl.
+  RTP is our own small code on plain UDP sockets, no RTP library.
 - `interkom-server` is always built.
 - `interkom-client-cli` is built when an audio backend is found: CoreAudio on macOS,
   libpulse on Linux (`libpulse-dev`; PipeWire works through its pulse layer).
@@ -176,7 +175,7 @@ Each gets a `0~...` response; the ALARM needs the second client registered in an
 | `lib/src/jitter/` | `JitterBuffer`, `Playout` |
 | `lib/src/mix/` | `Routing` (who hears whom), `MixEngine` (per-listener mix) |
 | `lib/src/Mixer.*`, `Input.*`, `Subtractor.*` | the `Input` pull graph |
-| `lib/src/rtp/` | uvgRTP sender/receiver, `RtpDemuxReceiver` (server: one port, SSRC demux), `ClientRtpSocket` |
+| `lib/src/rtp/` | `UdpSocket`, RTP header parse and `RtpPacketizer`, `RtpDemuxReceiver` (server: one port, SSRC demux), `ClientRtpSocket` |
 | `lib/src/dsp/` | int32 fixed-point `Biquad`, `Eq`, `Compressor`, `Limiter`, `DspChain` |
 | `lib/src/control/`, `lib/src/protocol/` | `ControlServer` (TCP + WebSocket), RAPTOR frame codec |
 | `lib/src/server/`, `lib/src/client/` | server core and commands; client session, media, app, tray menu model |
