@@ -239,6 +239,12 @@ template <typename Condition> bool waitFor(Condition condition) {
     return condition();
 }
 
+// Waits for the real session's own state report, then fakes the registration.
+void registerApp(ClientApp& app, const RecordingEvents& events) {
+    CHECK(waitFor([&] { return std::find(events.logLines.begin(), events.logLines.end(), "[conn] reconnecting") != events.logLines.end(); }));
+    app.onConnectionState(ClientConnectionState::Registered);
+}
+
 void audioFailureStopsMediaAndReportsOnce() {
     ClientConfigFile configFile = loadConfig("audio_fail.hcl");
     FakeAudioDevice device;
@@ -263,6 +269,7 @@ void audioRecoveryRestartsMedia() {
     RecordingEvents events;
     ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
     app.start();
+    registerApp(app, events);
     app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
     device.isFailed = true;
     device.isStartRefused = true;
@@ -278,11 +285,70 @@ void audioRecoveryRestartsMedia() {
     app.stop();
 }
 
+void failedFirstStartIsRetried() {
+    ClientConfigFile configFile = loadConfig("audio_first_fail.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    registerApp(app, events);
+    device.isStartRefused = true;
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    CHECK(app.getState().isAudioFailed);
+    CHECK(!app.getState().isMediaRunning);
+    device.isStartRefused = false;
+    CHECK(waitFor([&] { return app.getState().isMediaRunning; }));
+    CHECK(!app.getState().isAudioFailed);
+    app.stop();
+}
+
+void noRetryWhileNotRegistered() {
+    ClientConfigFile configFile = loadConfig("audio_unregistered.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{10}, std::chrono::milliseconds{50}}};
+    app.start();
+    registerApp(app, events);
+    device.isStartRefused = true;
+    app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+    app.onConnectionState(ClientConnectionState::Connecting);
+    device.isStartRefused = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    CHECK(!app.getState().isMediaRunning);
+    CHECK(!device.isRunning);
+    app.stop();
+}
+
+void stopLeavesNoMediaRunning() {
+    for (int round = 0; round < 20; ++round) {
+        ClientConfigFile configFile = loadConfig("audio_stop_race.hcl");
+        FakeAudioDevice device;
+        RecordingEvents events;
+        ClientApp app{configFile, device, events, ClientAppTiming{std::chrono::milliseconds{1}, std::chrono::milliseconds{1}}};
+        app.start();
+        registerApp(app, events);
+        app.onRtpTarget(RtpTarget{.serverIp = "127.0.0.1", .serverRtpPort = 40999, .ssrc = 7, .localIp = "127.0.0.1"});
+        device.isFailed = true;
+        device.isStartRefused = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds{3});
+        device.isFailed = false;
+        device.isStartRefused = false;
+        app.stop();
+        const int startsAtStop = device.startCount;
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        CHECK(device.startCount == startsAtStop);
+        CHECK(!device.isRunning);
+    }
+}
+
 } // namespace
 
 int main() {
     audioFailureStopsMediaAndReportsOnce();
     audioRecoveryRestartsMedia();
+    failedFirstStartIsRetried();
+    noRetryWhileNotRegistered();
+    stopLeavesNoMediaRunning();
     groupStateUpdatesSnapshot();
     configSetsNameGroupsAndClients();
     connectionAndTalkStateAreTracked();

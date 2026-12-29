@@ -137,5 +137,6 @@ private:
     ClientAppState state_;
     std::optional<RtpTarget> latestRtpTarget_;
     std::chrono::steady_clock::time_point nextRetryTime_;
+    bool isStopping_ = false;
     bool isRtpTargetPending_ = false; // registered, onRtpTarget will restart the media
 };

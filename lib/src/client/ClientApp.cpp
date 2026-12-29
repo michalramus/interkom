@@ -47,6 +47,7 @@ void ClientApp::start() {
     {
         std::lock_guard lock{mutex_};
         state_.connectionState = ClientConnectionState::Connecting;
+        isStopping_ = false;
     }
     ioContext_.restart();
     workGuard_.emplace(asio::make_work_guard(ioContext_));
@@ -58,6 +59,10 @@ void ClientApp::start() {
 }
 
 void ClientApp::stop(std::chrono::milliseconds timeout) {
+    {
+        std::lock_guard lock{mutex_};
+        isStopping_ = true;
+    }
     if (session_ != nullptr) {
         devicePollTimer_.cancel();
         session_->stop();
@@ -79,6 +84,7 @@ void ClientApp::stop(std::chrono::milliseconds timeout) {
         workGuard_.reset();
         ioContext_.stop();
         ioThread_.join();
+        devicePollTimer_.cancel();
         session_.reset();
     }
     if (isMediaStopped) notifyStateChanged();
@@ -125,6 +131,7 @@ void ClientApp::onConnectionState(ClientConnectionState state) {
         if (state == ClientConnectionState::Registered && state_.connectionState != ClientConnectionState::Registered) {
             isRtpTargetPending_ = true;
         }
+        if (state != ClientConnectionState::Registered) latestRtpTarget_.reset();
         state_.connectionState = state;
     }
     stateChanged_.notify_all();
@@ -219,12 +226,14 @@ void ClientApp::onRtpTarget(const RtpTarget& target) {
     bool isRestored = false;
     {
         std::lock_guard lock{mutex_};
+        if (isStopping_) return;
         isRtpTargetPending_ = false;
         latestRtpTarget_ = target;
         isStarted = startMedia(target, line);
         // A fresh target while the device was lost counts as the retry.
         isRestored = isStarted && state_.isAudioFailed;
-        if (isRestored) state_.isAudioFailed = false;
+        state_.isAudioFailed = !isStarted;
+        if (!isStarted) nextRetryTime_ = std::chrono::steady_clock::now() + timing_.deviceRetryInterval;
         state_.isMediaRunning = isStarted;
     }
     if (isStarted) events_.onLog(line);
@@ -236,6 +245,7 @@ void ClientApp::onRtpTarget(const RtpTarget& target) {
 // Replaces the media with a new one aimed at target; false if it did not start.
 // Gotcha: call it only with mutex_ locked.
 bool ClientApp::startMedia(const RtpTarget& target, std::string& logLine) {
+    if (isStopping_) return false;
     if (media_ != nullptr) media_->stop();
     ClientMediaConfig mediaConfig;
     mediaConfig.audio = config_.audio;
@@ -275,6 +285,7 @@ void ClientApp::pollDevice() {
     std::string line;
     {
         std::lock_guard lock{mutex_};
+        if (isStopping_) return;
         const auto nowTime = std::chrono::steady_clock::now();
         if (!state_.isAudioFailed) {
             if (media_ == nullptr || !media_->isRunning() || !device_.hasFailed()) return;
@@ -284,7 +295,8 @@ void ClientApp::pollDevice() {
             state_.isAudioFailed = true;
             nextRetryTime_ = nowTime + timing_.deviceRetryInterval;
             isLost = true;
-        } else if (latestRtpTarget_ && !isRtpTargetPending_ && nowTime >= nextRetryTime_) {
+        } else if (state_.connectionState == ClientConnectionState::Registered && latestRtpTarget_ &&
+                   !isRtpTargetPending_ && nowTime >= nextRetryTime_) {
             nextRetryTime_ = nowTime + timing_.deviceRetryInterval;
             if (startMedia(*latestRtpTarget_, line)) {
                 state_.isMediaRunning = true;
