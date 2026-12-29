@@ -853,6 +853,15 @@ std::optional<HclError> HclDocument::addBlockBefore(const BlockPath& siblingPath
     if (!sibling) {
         return makeNotFoundError("block");
     }
+    const BlockPath parentPath(siblingPath.begin(), siblingPath.end() - 1);
+    const Block* parent = findBlock(parentPath);
+    if (parent && text_.find('\n', parent->bodyStartByte) >= sibling->range.startByte) {
+        // The sibling shares a line with its parent's header, so the parent goes multi-line first.
+        if (auto error = applyText(insertLines(text_, parent, *findBody(parentPath), {}))) {
+            return error;
+        }
+        sibling = findBlock(siblingPath);
+    }
     std::size_t insertByte = getLineStart(text_, sibling->range.startByte);
     while (insertByte > 0) {
         std::size_t previousLineStart = getLineStart(text_, insertByte - 1);

@@ -238,6 +238,12 @@ void addBlockBeforeSibling() {
     CHECK(missingError && missingError->kind == HclError::Kind::NotFound);
 }
 
+void addBlockBeforeOneLineParent() {
+    HclDocument document = parseOk("client \"Anna\" { key \"Ben\" {} }\n");
+    CHECK(!document.addBlockBefore({{"client", {"Anna"}}, {"key", {"Ben"}}}, "key", {"Cam"}));
+    CHECK(document.toString() == "client \"Anna\" {\n  key \"Cam\" {\n  }\n  key \"Ben\" {}\n}\n");
+}
+
 void addToInlineEmptyBlock() {
     HclDocument document = parseOk("a {\n  b {}\n}\n");
     CHECK(!document.setAttribute({{"a", {}}, {"b", {}}}, "x", 1));
@@ -473,6 +479,7 @@ int main() {
     expandSingleLineBlockOnInsert();
     keepCrlfLineEndings();
     addBlockBeforeSibling();
+    addBlockBeforeOneLineParent();
 #ifndef _WIN32
     keepFilePermissionsOnSave();
 #endif
