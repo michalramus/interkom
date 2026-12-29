@@ -1,18 +1,12 @@
 #include "server/ServerReloader.hpp"
 
+#include "config/ConfigCommon.hpp"
+
 #include <utility>
 
 namespace {
 
 constexpr std::uint32_t kConfigInvalid = 460;
-
-// Logs one restart-only field and keeps the old value when the new one differs.
-template <typename Value>
-void keepField(const char* fieldName, const Value& oldValue, Value& newValue, const std::function<void(const std::string&)>& writeLog) {
-    if (oldValue == newValue) return;
-    writeLog(std::string("config: ") + fieldName + " requires restart, keeping the old value");
-    newValue = oldValue;
-}
 
 } // namespace
 
@@ -27,16 +21,16 @@ void ServerReloader::keepRestartOnlyFields(ServerSettings& newSettings) const {
     const auto& writeLog = options_.writeLog;
     ServerBlock& newServer = newSettings.server;
     const ServerBlock& oldServer = settings_.server;
-    keepField("server.domainId", oldServer.domainId, newServer.domainId, writeLog);
-    keepField("server.bindAddress", oldServer.bindAddress, newServer.bindAddress, writeLog);
-    keepField("server.controlPort", oldServer.controlPort, newServer.controlPort, writeLog);
-    keepField("server.rtpPort", oldServer.rtpPort, newServer.rtpPort, writeLog);
-    keepField("server.dbPath", oldServer.dbPath, newServer.dbPath, writeLog);
-    keepField("server.sessionTimeoutS", oldServer.sessionTimeoutS, newServer.sessionTimeoutS, writeLog);
-    keepField("server.statsIntervalS", oldServer.statsIntervalS, newServer.statsIntervalS, writeLog);
-    keepField("server.rtPriorityOffset", oldServer.rtPriorityOffset, newServer.rtPriorityOffset, writeLog);
-    keepField("audio.sampleRate", settings_.audio.sampleRate, newSettings.audio.sampleRate, writeLog);
-    keepField("audio.framesPerChunk", settings_.audio.framesPerChunk, newSettings.audio.framesPerChunk, writeLog);
+    keepRestartOnlyField("server.domainId", oldServer.domainId, newServer.domainId, writeLog);
+    keepRestartOnlyField("server.bindAddress", oldServer.bindAddress, newServer.bindAddress, writeLog);
+    keepRestartOnlyField("server.controlPort", oldServer.controlPort, newServer.controlPort, writeLog);
+    keepRestartOnlyField("server.rtpPort", oldServer.rtpPort, newServer.rtpPort, writeLog);
+    keepRestartOnlyField("server.dbPath", oldServer.dbPath, newServer.dbPath, writeLog);
+    keepRestartOnlyField("server.sessionTimeoutS", oldServer.sessionTimeoutS, newServer.sessionTimeoutS, writeLog);
+    keepRestartOnlyField("server.statsIntervalS", oldServer.statsIntervalS, newServer.statsIntervalS, writeLog);
+    keepRestartOnlyField("server.rtPriorityOffset", oldServer.rtPriorityOffset, newServer.rtPriorityOffset, writeLog);
+    keepRestartOnlyField("audio.sampleRate", settings_.audio.sampleRate, newSettings.audio.sampleRate, writeLog);
+    keepRestartOnlyField("audio.framesPerChunk", settings_.audio.framesPerChunk, newSettings.audio.framesPerChunk, writeLog);
 }
 
 std::optional<std::string> ServerReloader::reload() {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <functional>
 #include <string>
 
 // `<source>:<line>: <message>`; without a line or source only what is known.
@@ -31,4 +32,13 @@ inline bool isUuid(const std::string& text) {
         }
     }
     return true;
+}
+
+// Logs one restart-only field and keeps the old value when the new one differs.
+template <typename Value>
+void keepRestartOnlyField(const char* fieldName, const Value& oldValue, Value& newValue,
+                          const std::function<void(const std::string&)>& writeLog) {
+    if (oldValue == newValue) return;
+    writeLog(std::string("config: ") + fieldName + " requires restart, keeping the old value");
+    newValue = oldValue;
 }
