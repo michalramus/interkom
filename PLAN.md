@@ -55,12 +55,18 @@
 | 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal | done |
 | 15 | WebSocket on the TCP port | normal | done |
 | 16 | README and docs | normal | done |
+| 17 | Audio device failure wired into app/tray (poll `hasFailed`, retry media every 2 s) | normal | review |
+| 18 | Config by names: `client "<name>" { id, link, display = [...] }`, `group "<name>" { members = [names] }`, state.hcl by names; default controlPort 7700 | normal | |
+| 19 | Remove uvgRTP; simplest possible RTP code (one socket, header, packetizer; no extra objects) | normal | |
+| 20 | Protocol v2 spec: control over UDP (own port; WS for web stays on TCP same port number), Bolero model (JOIN/LEAVE, SET-LISTEN-VOLUME, TALK/TALK-STOP, TALKERS, dim on direct talk), names as targets, `display` in CONF; drop MUTE/DEAF/SEND-TO/exclusive | complex | |
+| 21 | Server on protocol v2: UDP control transport, duplicate-request cache, sessions bound to client address, Bolero routing + dim | complex | |
+| 22 | Client on protocol v2: UDP session, ClientApp, CLI (join/leave/talk/stop/reply), tray menu from `display` | complex | |
+| 23 | Docs after v2 | normal | |
 
 ## Known open items
 
-- **Windows port**: the core library uses POSIX headers (`unistd.h`, `sys/socket.h`); the WASAPI backend has never been compiled or run ([docs/windows.md](docs/windows.md)).
-- **Origin allowlist for WebSocket**: the `Origin` header is only logged.
+- **Windows port** (postponed): the core library uses POSIX headers (`unistd.h`, `sys/socket.h`); the WASAPI backend has never been compiled or run ([docs/windows.md](docs/windows.md)).
+- **Origin allowlist for WebSocket**: not wanted for now; the `Origin` header is only logged.
 - **Admin protocol**: config editing over the protocol, and an event for an unknown client registering.
 - **Mix-tree optimisation**: fewer mixer/subtractor operations per sample, see [docs/mix-tree](docs/mix-tree/README.md).
-- **Device failure handling**: `Mic`/`Speaker::hasFailed` is not wired into the app and the tray.
-- **Default controlPort 7000** collides with the macOS AirPlay Receiver; pick another default or document it per platform.
+- **Permissions** (later, admin panel): who may listen/talk where; for now every group member may JOIN and TALK.
