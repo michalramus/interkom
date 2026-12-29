@@ -55,11 +55,11 @@
 | 14 | Qt6 tray client: mute/deaf per group, SEND-TO, ALARM, volume/gain, status | normal | done |
 | 15 | WebSocket on the TCP port | normal | done |
 | 16 | README and docs | normal | done |
-| 17 | Audio device failure wired into app/tray (poll `hasFailed`, retry media every 2 s) | normal | review |
-| 18 | Config by names: `client "<name>" { id, link, display = [...] }`, `group "<name>" { members = [names] }`, state.hcl by names; default controlPort 7700 | normal | |
-| 19 | Remove uvgRTP; simplest possible RTP code (one socket, header, packetizer; no extra objects) | normal | |
-| 20 | Protocol v2 spec: control over UDP (own port; WS for web stays on TCP same port number), Bolero model (JOIN/LEAVE, SET-LISTEN-VOLUME, TALK/TALK-STOP, TALKERS, dim on direct talk), names as targets, `display` in CONF; drop MUTE/DEAF/SEND-TO/exclusive | complex | |
-| 21 | Server on protocol v2: UDP control transport, duplicate-request cache, sessions bound to client address, Bolero routing + dim | complex | |
+| 17 | Audio device failure wired into app/tray (poll `hasFailed`, retry media every 2 s) | normal | done |
+| 18 | Config by names: `client "<name>" { id, link, display = [...] }`, `group "<name>" { members = [names] }`, state.hcl by names; default controlPort 7700 | normal | done (in 21) |
+| 19 | Remove uvgRTP; simplest possible RTP code (one socket, header, packetizer; no extra objects) | normal | done |
+| 20 | Protocol v2 spec: control over UDP (own port; WS for web stays on TCP same port number), Bolero model (JOIN/LEAVE, SET-LISTEN-VOLUME, TALK/TALK-STOP, TALKERS, dim on direct talk), names as targets, `display` in CONF; drop MUTE/DEAF/SEND-TO/exclusive | complex | done |
+| 21 | Server on protocol v2: UDP control transport, duplicate-request cache, sessions bound to client address, Bolero routing + dim | complex | done |
 | 22 | Client on protocol v2: UDP session, ClientApp, CLI (join/leave/talk/stop/reply), tray menu from `display` | complex | |
 | 22b | Tray: Caps Lock as talk key for the active key (tap = latch talk on/off, hold = push-to-talk); active key chosen in the tray menu; global hook: macOS CGEventTap (Accessibility permission), Windows low-level keyboard hook (untested), Linux later; Caps Lock's own function suppressed while enabled; toggle in menu | complex | |
 | 23 | Docs after v2 | normal | |
