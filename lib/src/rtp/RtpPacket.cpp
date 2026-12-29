@@ -18,24 +18,13 @@ std::uint32_t readBigEndian32(const std::uint8_t* bytes) {
 } // namespace
 
 bool parseRtpPacket(std::span<const std::uint8_t> datagram, RtpPacket& packet) {
-    if (datagram.size() < kRtpHeaderBytes || datagram.size() > kMaxDatagramBytes || (datagram[0] >> 6) != 2) {
+    // Version 2 with no padding, extension or CSRCs: the first byte is exactly 0x80.
+    if (datagram.size() < kRtpHeaderBytes || datagram.size() > kMaxDatagramBytes || datagram[0] != 0x80 ||
+        (datagram.size() - kRtpHeaderBytes) % 2 != 0) {
         return false;
     }
-    std::size_t payloadStart = kRtpHeaderBytes + std::size_t{4} * (datagram[0] & 0x0F);
-    if ((datagram[0] & 0x10) != 0) {
-        if (datagram.size() < payloadStart + 4) {
-            return false;
-        }
-        payloadStart += 4 + std::size_t{4} * readBigEndian16(&datagram[payloadStart + 2]);
-    }
-    std::size_t payloadEnd = datagram.size();
-    if ((datagram[0] & 0x20) != 0) {
-        const std::size_t paddingBytes = datagram.back();
-        payloadEnd = paddingBytes <= payloadEnd ? payloadEnd - paddingBytes : 0;
-    }
-    if (payloadEnd < payloadStart || (payloadEnd - payloadStart) % 2 != 0) {
-        return false;
-    }
+    const std::size_t payloadStart = kRtpHeaderBytes;
+    const std::size_t payloadEnd = datagram.size();
     packet.isTalkspurtStart = (datagram[1] & 0x80) != 0;
     packet.timestamp = readBigEndian32(&datagram[4]);
     packet.ssrc = readBigEndian32(&datagram[8]);

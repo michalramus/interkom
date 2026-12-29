@@ -10,7 +10,7 @@ RtpDemuxReceiver::RtpDemuxReceiver(std::size_t maxStreams)
 RtpDemuxReceiver::~RtpDemuxReceiver() { stop(); }
 
 bool RtpDemuxReceiver::start(const std::string& address, std::uint16_t port, const RtpReceiveConfig& config) {
-    if (receiveThread_.joinable() || !socket_.open(address, port, config.receiveBufferBytes)) {
+    if (receiveThread_.joinable() || !socket_.open(address, port)) {
         return false;
     }
     isStopping_ = false;

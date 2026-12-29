@@ -109,17 +109,19 @@ void parsesBuiltPackets() {
     CHECK(packet.frames == 0);
 }
 
-// CSRCs, a header extension and padding are skipped; the payload behind them is read.
-void skipsCsrcsExtensionAndPadding() {
-    std::vector<std::uint8_t> datagram{0xB1, 96, 0, 0, 0, 0, 0, 9, 0, 0, 0, 5}; // padding, extension, one CSRC
-    datagram.insert(datagram.end(), {1, 2, 3, 4});                           // CSRC
-    datagram.insert(datagram.end(), {0xBE, 0xDE, 0, 1, 9, 9, 9, 9});          // extension of one word
-    datagram.insert(datagram.end(), {0x12, 0x34});                           // one sample
-    datagram.insert(datagram.end(), {0, 0, 3});                              // three bytes of padding
+// A packet with a CSRC count, an extension or padding is rejected.
+void rejectsCsrcsExtensionAndPadding() {
+    RtpPacketizer packetizer{7, 96, 4};
+    const std::vector<std::int32_t> samples(4, 0);
+    const auto validSpan = packetizer.buildAudio(samples.data());
+    const std::vector<std::uint8_t> validDatagram(validSpan.begin(), validSpan.end());
     RtpPacket packet;
-    CHECK(parseRtpPacket(datagram, packet));
-    CHECK(packet.ssrc == 5 && packet.timestamp == 9);
-    CHECK(packet.frames == 1 && packet.samples[0] == 0x1234);
+    CHECK(parseRtpPacket(validDatagram, packet));
+    for (const std::uint8_t flags : {0x01, 0x10, 0x20}) {
+        std::vector<std::uint8_t> flaggedDatagram = validDatagram;
+        flaggedDatagram[0] |= flags;
+        CHECK(!parseRtpPacket(flaggedDatagram, packet));
+    }
 }
 
 void rejectsMalformedAndOversized() {
@@ -135,10 +137,6 @@ void rejectsMalformedAndOversized() {
     std::vector<std::uint8_t> oddPayload = validDatagram;
     oddPayload.push_back(0);
     CHECK(!parseRtpPacket(oddPayload, packet));
-    std::vector<std::uint8_t> cutExtension = validDatagram;
-    cutExtension[0] |= 0x10;
-    cutExtension.resize(14);
-    CHECK(!parseRtpPacket(cutExtension, packet));
     std::vector<std::uint8_t> oversized = validDatagram;
     oversized.resize(kMaxDatagramBytes + 2);
     CHECK(!parseRtpPacket(oversized, packet));
@@ -156,7 +154,7 @@ int main() {
     buildsKeepalive();
     keepaliveKeepsSilenceMarker();
     parsesBuiltPackets();
-    skipsCsrcsExtensionAndPadding();
+    rejectsCsrcsExtensionAndPadding();
     rejectsMalformedAndOversized();
     std::cout << "rtp_packet: all tests passed\n";
     return 0;

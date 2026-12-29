@@ -13,7 +13,7 @@ bool ClientRtpSocket::start(const std::string& localAddress, std::uint16_t local
                             std::uint16_t serverPort, const RtpReceiveConfig& config) {
     const std::optional<UdpEndpoint> serverEndpoint = resolveEndpoint(serverAddress, serverPort);
     if (receiveThread_.joinable() || !serverEndpoint ||
-        !socket_.open(localAddress, localPort, config.receiveBufferBytes)) {
+        !socket_.open(localAddress, localPort)) {
         return false;
     }
     serverEndpoint_ = *serverEndpoint;

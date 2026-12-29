@@ -21,12 +21,11 @@ struct RtpPacket {
 };
 
 // Reads an RTP packet with an L16 payload; false if the datagram is not one or is too long.
-// CSRCs, a header extension and padding are skipped.
+// A packet with CSRCs, a header extension or padding is rejected.
 bool parseRtpPacket(std::span<const std::uint8_t> datagram, RtpPacket& packet);
 
 // Settings of a thread that receives RTP.
 struct RtpReceiveConfig {
-    int receiveBufferBytes = 4 * 1024 * 1024; // the OS may grant less
     int rtPriorityOffset = 10;
     std::uint32_t chunkPeriodNs = 2'666'666; // period for the real-time priority on macOS
 };
