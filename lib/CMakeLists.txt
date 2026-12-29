@@ -1,5 +1,7 @@
 add_library(interkom_core STATIC
     src/Config.cpp
+    src/audio/AudioFormat.cpp
+    src/audio/ChunkReader.cpp
     src/config/ConfigReader.cpp
     src/config/DspConfigReader.cpp
     src/config/ServerConfigFile.cpp
