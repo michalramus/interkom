@@ -47,8 +47,8 @@ Three HCL files, with commented examples in [`config/`](config/):
 | [`state.hcl`](config/state.hcl) | server (edited live) | per client and group mute, deaf, volume; unknown clients |
 
 Fields left out keep their defaults; a bad value is reported as `config: <file>:<line>: <message>`.
-The server reloads `server.hcl` on change or on the RELOAD command. Field reference:
-[docs/configuration.md](docs/configuration.md).
+The server reloads `server.hcl` on change or on the RELOAD command (see
+[Reload](docs/configuration.md#reload)). Field reference: [docs/configuration.md](docs/configuration.md).
 
 ## Running
 
@@ -147,6 +147,24 @@ runs the session and media and reports a state snapshot.
 connect to `ws://<host>:<controlPort>/raptor`, send a frame, read the replies. Raw TCP works too:
 `nc <host> <controlPort>` and type frames (examples in [commands.md](docs/protocol/commands.md)). See
 [docs/control-server.md](docs/control-server.md) and [docs/protocol](docs/protocol/README.md).
+
+### Try the protocol with nc
+
+With the server running on `config/server.hcl`, `nc <host> 7000` and type one frame per line
+(client ids are the ones in that file; the group is `stage`):
+
+```
+RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
+RAPTOR:1:2|PING-1-2-1~clientId:7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10
+RAPTOR:1:3|MUTE-2-5-1~group:stage
+RAPTOR:1:4|UNMUTE-2-6-0
+RAPTOR:1:5|SEND-TO-4-1-2~client:c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01~exclusive:0
+RAPTOR:1:6|SEND-STOP-4-2-0
+RAPTOR:1:7|ALARM-4-3-2~client:c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01~duration:5
+```
+
+Each gets a `0~...` response; the ALARM needs the second client registered in another `nc`
+(else `480`). Details in [commands.md](docs/protocol/commands.md).
 
 ## Layout
 
