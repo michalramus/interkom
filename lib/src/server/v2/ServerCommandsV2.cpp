@@ -1,0 +1,313 @@
+#include "server/v2/ServerCommandsV2.hpp"
+
+#include "config/ConfigReader.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <iostream>
+
+namespace v2 {
+
+namespace {
+
+constexpr std::uint32_t kClassSession = 1;
+constexpr std::uint32_t kClassKeys = 2;
+
+const char* getFlagText(bool isSet) {
+    return isSet ? "1" : "0";
+}
+
+// A uint as the grammar writes it: no sign, no leading zeros.
+std::optional<std::uint32_t> parseUint(const std::string* text) {
+    if (text == nullptr || text->empty() || (text->size() > 1 && text->front() == '0')) return std::nullopt;
+    std::uint32_t value = 0;
+    auto [end, error] = std::from_chars(text->data(), text->data() + text->size(), value);
+    if (error != std::errc{} || end != text->data() + text->size()) return std::nullopt;
+    return value;
+}
+
+bool isLowercaseUuid(const std::string& text) {
+    if (text.size() != 36) return false;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        bool isDashPlace = index == 8 || index == 13 || index == 18 || index == 23;
+        char character = text[index];
+        bool isHexDigit = (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+        if (isDashPlace ? character != '-' : !isHexDigit) return false;
+    }
+    return true;
+}
+
+bool isOneOf(const std::string* text, std::initializer_list<const char*> tokens) {
+    return text != nullptr && std::ranges::any_of(tokens, [&](const char* token) { return *text == token; });
+}
+
+std::string joinNames(const std::vector<std::string>& names) {
+    std::string joinedNames;
+    for (const std::string& name : names) joinedNames += (joinedNames.empty() ? "" : ",") + name;
+    return joinedNames;
+}
+
+protocol::Frame makeErrorResponse(const protocol::Frame& request, std::uint32_t responseCode, std::string message) {
+    protocol::Frame response = protocol::makeResponse(request, responseCode);
+    response.args.emplace_back("error", std::move(message));
+    return response;
+}
+
+ServerCommandsV2Options fillDefaultOptions(ServerCommandsV2Options options) {
+    if (!options.getNow) options.getNow = [] { return std::chrono::steady_clock::now(); };
+    if (!options.getStateNow) options.getStateNow = [] { return std::chrono::system_clock::now(); };
+    if (!options.writeLog) options.writeLog = [](const std::string& line) { std::cout << line << "\n"; };
+    if (!options.post) options.post = [](std::function<void()> task) { task(); };
+    return options;
+}
+
+// What a state command sets, by command id.
+struct StateCommand {
+    StateKind kind;
+    bool value;
+};
+
+StateCommand getStateCommand(std::uint32_t commandId) {
+    switch (commandId) {
+    case 1: return {StateKind::Hear, true};
+    case 2: return {StateKind::Hear, false};
+    case 3: return {StateKind::Talk, true};
+    case 4: return {StateKind::Talk, false};
+    default: return {StateKind::Volume, false};
+    }
+}
+
+} // namespace
+
+ServerCommandsV2::ServerCommandsV2(const ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
+                                   ServerCommandsV2Options options)
+    : settings_(settings), keyStateDb_(keyStateDb), requestSender_(requestSender), options_(fillDefaultOptions(std::move(options))) {}
+
+std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRef& peer, const protocol::Frame& request) {
+    if (request.commandClass == kClassSession && request.commandId == 1) return handleRegister(peer, request);
+    const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(request.commandClass, request.commandId);
+    bool isImplemented = request.commandClass == kClassSession || (request.commandClass == kClassKeys && request.commandId <= 5);
+    if (commandInfo == nullptr || !commandInfo->isSessionRequired || !isImplemented) {
+        return makeErrorResponse(request, protocol::code::kUnknownCommand, "not implemented");
+    }
+    const std::string* clientId = request.getArg("clientId");
+    const std::string* instance = request.getArg("instance");
+    const SessionV2* session = clientId != nullptr && instance != nullptr
+                                   ? sessionTable_.touchSession({*clientId, *instance}, peer, request.frameId, options_.getNow())
+                                   : nullptr;
+    if (session == nullptr) return makeErrorResponse(request, protocol::code::kNoSession, "no session for this client and instance");
+    std::optional<protocol::Frame> response;
+    if (request.commandClass == kClassSession && request.commandId == 3) {
+        response = handleBye(*session, request);
+    } else if (request.commandClass == kClassKeys) {
+        response = handleStateCommand(*session, request);
+    } else {
+        response = protocol::makeResponse(request, protocol::code::kOk);
+    }
+    sendChangedTalkers();
+    return response;
+}
+
+protocol::Frame ServerCommandsV2::handleRegister(const control::PeerRef& peer, const protocol::Frame& request) {
+    const std::string* clientId = request.getArg("clientId");
+    const std::string* instance = request.getArg("instance");
+    const std::string* rtpPortText = request.getArg("rtpPort");
+    std::optional<std::uint32_t> ssrc = parseUint(request.getArg("ssrc"));
+    std::optional<std::uint32_t> rtpPort = parseUint(rtpPortText);
+    bool isRtpPortValid = rtpPortText == nullptr || (rtpPort && *rtpPort >= 1 && *rtpPort <= 65535);
+    bool isValid = clientId != nullptr && isLowercaseUuid(*clientId) && instance != nullptr && ssrc && isRtpPortValid &&
+                   isOneOf(request.getArg("type"), {"desktop", "hardware", "web"}) && isOneOf(request.getArg("link"), {"ethernet", "wifi"}) &&
+                   request.getArg("appVersion") != nullptr;
+    if (!isValid) return makeErrorResponse(request, protocol::code::kInvalidArgument, "arg missing or invalid");
+    const ClientEntry* client = settings_.findClientById(*clientId);
+    SessionV2 session;
+    session.key = {*clientId, *instance};
+    session.name = client != nullptr ? client->name : "";
+    session.isKnown = client != nullptr;
+    session.ssrc = *ssrc;
+    session.peer = peer;
+    if (rtpPort) session.rtpPort = static_cast<std::uint16_t>(*rtpPort);
+    session.link = *request.getArg("link");
+    session.type = *request.getArg("type");
+    session.highestFrameId = request.frameId;
+    RegisterOutcome outcome = sessionTable_.registerSession(session, options_.getNow());
+    if (outcome.isSsrcConflict) return makeErrorResponse(request, protocol::code::kConflict, "ssrc in use");
+    for (const SessionV2& endedSession : outcome.endedSessions) {
+        options_.writeLog("client " + endedSession.key.clientId + ": session replaced");
+        endSession(endedSession);
+    }
+    requestSender_.acceptSessionInstance(session.key);
+    if (!session.isKnown) {
+        options_.writeLog("unknown client " + *clientId + " from " + control::describePeer(peer));
+        if (auto error = keyStateDb_.recordUnknownClient(*clientId, session.link, session.type, options_.getStateNow())) {
+            options_.writeLog("state: " + *error);
+        }
+    }
+    protocol::Frame response = protocol::makeResponse(request, protocol::code::kOk);
+    std::uint16_t serverRtpPort = options_.serverRtpPort != 0 ? options_.serverRtpPort : static_cast<std::uint16_t>(settings_.server.rtpPort);
+    response.args = {{"serverRtpPort", std::to_string(serverRtpPort)}, {"versions", "2"}};
+    for (auto& arg : getClientConfigArgs(session)) response.args.push_back(std::move(arg));
+    std::string registeredClientId = *clientId;
+    options_.post([this, registeredClientId] {
+        sendChangedTalkers(registeredClientId);
+        notifyRoutingChanged();
+    });
+    return response;
+}
+
+protocol::Frame ServerCommandsV2::handleBye(const SessionV2& session, const protocol::Frame& request) {
+    std::optional<SessionV2> removedSession = sessionTable_.removeSession(session.key);
+    if (removedSession) endSession(*removedSession);
+    return protocol::makeResponse(request, protocol::code::kOk);
+}
+
+protocol::Frame ServerCommandsV2::handleStateCommand(const SessionV2& session, const protocol::Frame& request) {
+    if (!session.isKnown) return makeErrorResponse(request, protocol::code::kForbidden, "unknown client");
+    const std::string clientId = session.key.clientId;
+    const std::string clientName = session.name;
+    const auto answer = [&](std::uint32_t responseCode, std::string message) {
+        protocol::Frame response = protocol::makeResponse(request, responseCode);
+        if (responseCode != protocol::code::kOk) response.args.emplace_back("error", std::move(message));
+        for (auto& arg : getKeyStateArgs(clientId)) response.args.push_back(std::move(arg));
+        return response;
+    };
+    StateCommand stateCommand = getStateCommand(request.commandId);
+    const std::string* target = request.getArg("target");
+    bool isTalkStopAll = stateCommand.kind == StateKind::Talk && !stateCommand.value && target == nullptr;
+    if (target == nullptr && !isTalkStopAll) return answer(protocol::code::kInvalidArgument, "target missing");
+    if (target != nullptr && !settings_.findTargetKind(*target)) return answer(protocol::code::kNotFound, "unknown target");
+    if (target != nullptr && *target == clientName) return answer(protocol::code::kInvalidArgument, "target is the sender");
+    std::optional<std::uint32_t> volume = parseUint(request.getArg("volume"));
+    if (stateCommand.kind == StateKind::Volume && (!volume || *volume > 200)) {
+        return answer(protocol::code::kInvalidArgument, "volume out of range");
+    }
+    std::vector<ClientKey> previousKeys = keyStateDb_.getKeys(settings_, clientName);
+    std::optional<KeyStateError> stateError;
+    if (isTalkStopAll) {
+        for (const ClientKey& key : previousKeys) {
+            if (!key.talk || !sessionTable_.isFrameIdCurrent(clientId, StateKind::Talk, key.target, request.frameId)) continue;
+            if (!stateError) stateError = keyStateDb_.setTalk(settings_, clientName, key.target, false);
+        }
+        if (sessionTable_.isFrameIdCurrent(clientId, StateKind::Talk, "", request.frameId)) {
+            sessionTable_.storeTalkAllFrameId(clientId, request.frameId);
+        }
+    } else if (sessionTable_.isFrameIdCurrent(clientId, stateCommand.kind, *target, request.frameId)) {
+        if (stateCommand.kind == StateKind::Hear) stateError = keyStateDb_.setHear(settings_, clientName, *target, stateCommand.value);
+        if (stateCommand.kind == StateKind::Talk) stateError = keyStateDb_.setTalk(settings_, clientName, *target, stateCommand.value);
+        if (stateCommand.kind == StateKind::Volume) {
+            stateError = keyStateDb_.setVolume(settings_, clientName, *target, static_cast<int>(*volume));
+        }
+        if (!stateError) sessionTable_.storeFrameId(clientId, stateCommand.kind, *target, request.frameId);
+    }
+    if (keyStateDb_.getKeys(settings_, clientName) != previousKeys) {
+        sessionTable_.increaseKeysRev(clientId);
+        notifyRoutingChanged();
+    }
+    if (stateError && stateError->kind == KeyStateError::Kind::NotFound) return answer(protocol::code::kNotFound, "not a key");
+    if (stateError && stateError->kind == KeyStateError::Kind::WriteFailed) {
+        options_.writeLog("state: " + stateError->message);
+        return answer(protocol::code::kInternalError, "state write failed");
+    }
+    if (stateError) return answer(protocol::code::kInvalidArgument, stateError->message);
+    return answer(protocol::code::kOk, "");
+}
+
+std::optional<control::PeerRef> ServerCommandsV2::getSessionPeer(const control::SessionKey& session) const {
+    const SessionV2* liveSession = sessionTable_.findSession(session);
+    return liveSession == nullptr ? std::nullopt : std::optional<control::PeerRef>(liveSession->peer);
+}
+
+void ServerCommandsV2::onFrameIdsWrapped() {
+    for (const SessionV2& session : sessionTable_.removeAll()) endSession(session);
+}
+
+void ServerCommandsV2::onTick() {
+    std::chrono::milliseconds sessionTimeout = std::chrono::seconds(settings_.server.sessionTimeoutS);
+    for (const SessionV2& session : sessionTable_.removeExpired(options_.getNow(), sessionTimeout, options_.getLastRtpTime)) {
+        options_.writeLog("client " + session.key.clientId + ": session timed out");
+        endSession(session);
+    }
+    sendChangedTalkers();
+    notifyRoutingChanged();
+}
+
+void ServerCommandsV2::endSession(const SessionV2& session) {
+    requestSender_.dropSessionRequests(session.key);
+    sentTalkersByClientId_.erase(session.key.clientId);
+    notifyRoutingChanged();
+}
+
+ServerCommandsV2::Args ServerCommandsV2::getKeyStateArgs(const std::string& clientId) const {
+    const SessionV2* session = sessionTable_.findSessionByClientId(clientId);
+    std::vector<ClientKey> keys = session != nullptr && session->isKnown ? keyStateDb_.getKeys(settings_, session->name) : std::vector<ClientKey>{};
+    Args args{{"keysRev", std::to_string(sessionTable_.getKeysRev(clientId))}, {"keys", std::to_string(keys.size())}};
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        const ClientKey& key = keys[index];
+        std::string prefix = "keys." + std::to_string(index + 1) + ".";
+        args.emplace_back(prefix + "target", key.target);
+        args.emplace_back(prefix + "type", key.kind == TargetKind::Group ? "group" : "client");
+        args.emplace_back(prefix + "hear", getFlagText(key.hear));
+        args.emplace_back(prefix + "talk", getFlagText(key.talk));
+        args.emplace_back(prefix + "volume", std::to_string(key.volume));
+        args.emplace_back(prefix + "adhoc", getFlagText(key.isAdhoc));
+        args.emplace_back(prefix + "autoJoin", getFlagText(key.autoJoin));
+        args.emplace_back(prefix + "autoTalk", getFlagText(key.autoTalk));
+    }
+    return args;
+}
+
+ServerCommandsV2::Args ServerCommandsV2::getClientConfigArgs(const SessionV2& session) const {
+    EffectiveClientConfig clientConfig = resolveClientConfig(settings_, session.key.clientId, session.link);
+    Args args{
+        {"known", getFlagText(clientConfig.isKnown)},
+        {"name", clientConfig.name},
+        {"audio.sampleRate", std::to_string(clientConfig.audio.sampleRate)},
+        {"audio.framesPerChunk", std::to_string(clientConfig.audio.framesPerChunk)},
+        {"ping.intervalMs", std::to_string(clientConfig.pingIntervalMs)},
+    };
+    for (auto& [fieldName, fieldText] : getJitterFieldTexts(clientConfig.jitter)) args.emplace_back("jitter." + fieldName, std::move(fieldText));
+    for (auto& arg : getKeyStateArgs(session.key.clientId)) args.push_back(std::move(arg));
+    args.emplace_back("groups", joinNames(clientConfig.groups));
+    args.emplace_back("clients", joinNames(clientConfig.clients));
+    return args;
+}
+
+RoutingV2 ServerCommandsV2::buildRouting() const {
+    std::vector<RoutingClientV2> routingClients;
+    control::SteadyTime now = options_.getNow();
+    for (const SessionV2& session : sessionTable_.getSessions()) {
+        if (!session.isKnown) continue;
+        routingClients.push_back({session.key.clientId, session.name, sessionTable_.isOnline(session, now, options_.getLastRtpTime),
+                                  keyStateDb_.getKeys(settings_, session.name)});
+    }
+    return RoutingV2(routingClients, settings_.server.dimDb);
+}
+
+void ServerCommandsV2::sendChangedTalkers(const std::string& forcedClientId) {
+    RoutingV2 routing = buildRouting();
+    for (const SessionV2& session : sessionTable_.getSessions()) {
+        std::vector<TalkerRecord> talkers = session.isKnown ? routing.getTalkers(session.name) : std::vector<TalkerRecord>{};
+        auto sentIt = sentTalkersByClientId_.find(session.key.clientId);
+        bool isChanged = sentIt == sentTalkersByClientId_.end() || sentIt->second != talkers;
+        if (!isChanged && session.key.clientId != forcedClientId) continue;
+        protocol::Frame request;
+        request.command = "TALKERS";
+        request.commandClass = kClassKeys;
+        request.commandId = 6;
+        request.args.emplace_back("talkers", std::to_string(talkers.size()));
+        for (std::size_t index = 0; index < talkers.size(); ++index) {
+            std::string prefix = "talkers." + std::to_string(index + 1) + ".";
+            request.args.emplace_back(prefix + "name", talkers[index].name);
+            request.args.emplace_back(prefix + "via", talkers[index].isDirect ? "direct" : "group");
+            if (!talkers[index].isDirect) request.args.emplace_back(prefix + "group", talkers[index].group);
+        }
+        requestSender_.sendRequest(session.key, std::move(request), protocol::Delivery::Latest, [](std::optional<protocol::Frame>) {});
+        sentTalkersByClientId_[session.key.clientId] = std::move(talkers);
+    }
+}
+
+void ServerCommandsV2::notifyRoutingChanged() {
+    if (onRoutingChanged_) onRoutingChanged_();
+}
+
+} // namespace v2

@@ -197,3 +197,8 @@ add_executable(session_table_v2_test session_table_v2_test.cpp)
 target_link_libraries(session_table_v2_test PRIVATE interkom_core)
 target_compile_options(session_table_v2_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME session_table_v2 COMMAND session_table_v2_test)
+
+add_executable(server_v2_test server_v2_test.cpp)
+target_link_libraries(server_v2_test PRIVATE interkom_core)
+target_compile_options(server_v2_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME server_v2 COMMAND server_v2_test)

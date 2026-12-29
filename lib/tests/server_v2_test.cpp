@@ -1,0 +1,242 @@
+// v2 server commands against the commands.md examples: REGISTER, PING, BYE, state commands, TALKERS.
+
+#include "check.hpp"
+#include "server/v2/ServerCommandsV2.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+using control::PeerRef;
+using control::SteadyTime;
+
+const std::string kAnnaId = "3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13";
+const std::string kBenId = "22222222-2222-4222-8222-222222222222";
+const std::string kUnknownId = "33333333-3333-4333-8333-333333333333";
+const std::string kInstance = "9c4e7a1b5d2f8036";
+const std::string kIdsAnna = "~clientId:" + kAnnaId + "~instance:" + kInstance;
+
+const std::string kConfigText = R"(group "Stage" {}
+group "FOH" {}
+group "Cam" {}
+client "Anna" {
+  id = ")" + kAnnaId + R"("
+  key "Stage" {}
+  key "FOH" {}
+  key "Ben" {}
+}
+client "Ben" {
+  id = ")" + kBenId + R"("
+  key "Stage" {}
+}
+client "Cleo" {
+  id = "44444444-4444-4444-8444-444444444444"
+}
+)";
+
+const std::string kJitterArgs =
+    "~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200"
+    "~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1"
+    "~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2"
+    "~jitter.marginFromChunks:10~jitter.maxHoleChunks:8";
+
+std::string makeKeyArgs(int index, const std::string& target, const std::string& type, bool isHearing, bool isTalking, int volume,
+                        bool isAdhoc, bool autoJoin) {
+    std::string prefix = "~keys." + std::to_string(index) + ".";
+    return prefix + "target:" + target + prefix + "type:" + type + prefix + "hear:" + (isHearing ? "1" : "0") + prefix + "talk:" +
+           (isTalking ? "1" : "0") + prefix + "volume:" + std::to_string(volume) + prefix + "adhoc:" + (isAdhoc ? "1" : "0") + prefix +
+           "autoJoin:" + (autoJoin ? "1" : "0") + prefix + "autoTalk:0";
+}
+
+const std::string kStageKey = makeKeyArgs(1, "Stage", "group", true, false, 100, false, true);
+const std::string kFohKey = makeKeyArgs(2, "FOH", "group", true, false, 80, false, true);
+const std::string kBenKey = makeKeyArgs(3, "Ben", "client", true, false, 100, false, true);
+
+// Records the server's requests; the test answers them.
+struct FakeRequestSender : control::RequestSender {
+    struct SentRequest {
+        control::SessionKey session;
+        protocol::Frame request;
+        protocol::Delivery delivery;
+        control::DeliveryCallback onResponse;
+    };
+    std::vector<SentRequest> sentRequests;
+    std::vector<control::SessionKey> droppedSessions;
+    std::vector<control::SessionKey> acceptedInstances;
+    std::uint32_t nextFrameId = 1;
+
+    control::RequestHandle sendRequest(const control::SessionKey& session, protocol::Frame request, protocol::Delivery delivery,
+                                       control::DeliveryCallback onResponse) override {
+        request.frameId = nextFrameId++;
+        sentRequests.push_back({session, std::move(request), delivery, std::move(onResponse)});
+        return sentRequests.size();
+    }
+    void cancelRequest(control::RequestHandle) override {}
+    void dropSessionRequests(const control::SessionKey& session) override { droppedSessions.push_back(session); }
+    void acceptSessionInstance(const control::SessionKey& session) override { acceptedInstances.push_back(session); }
+
+    // The text of the latest request sent.
+    std::string getLatestText() const { return protocol::encodeV2(sentRequests.back().request); }
+};
+
+struct TempDir {
+    fs::path path = fs::temp_directory_path() / ("server_v2_test_" + std::to_string(std::rand()));
+    TempDir() { fs::create_directories(path); }
+    ~TempDir() { fs::remove_all(path); }
+};
+
+struct Fixture {
+    TempDir dir;
+    v2::ServerSettings settings;
+    std::optional<v2::KeyStateDb> keyStateDb;
+    FakeRequestSender sender;
+    SteadyTime now = SteadyTime{} + 1000s;
+    std::optional<v2::ServerCommandsV2> server;
+    PeerRef annaPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.1"), 40000);
+    PeerRef benPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.2"), 40000);
+
+    Fixture() {
+        std::ofstream(dir.path / "state.hcl") << "client \"Anna\" {\n  key \"FOH\" {\n    volume = 80\n  }\n}\n";
+        v2::ServerLoadResult loaded = v2::ServerConfigFile::parse(kConfigText, (dir.path / "server.hcl").string());
+        if (!loaded.isOk()) std::cerr << *loaded.error << "\n";
+        CHECK(loaded.isOk());
+        settings = *loaded.settings;
+        v2::KeyStateLoadResult state = v2::KeyStateDb::loadFile((dir.path / "state.hcl").string());
+        CHECK(state.isOk());
+        keyStateDb.emplace(std::move(*state.db));
+        v2::ServerCommandsV2Options options;
+        options.getNow = [this] { return now; };
+        options.writeLog = [](const std::string&) {};
+        server.emplace(settings, *keyStateDb, sender, options);
+    }
+
+    // The response text to a request text from a peer.
+    std::string send(const PeerRef& peer, const std::string& requestText) {
+        protocol::DecodeResult decoded = protocol::decodeDatagram(requestText);
+        CHECK(decoded.isOk());
+        std::optional<protocol::Frame> response = server->onRequest(peer, *decoded.frame);
+        CHECK(response.has_value());
+        response->frameId = decoded.frame->frameId;
+        return protocol::encodeV2(*response);
+    }
+
+    std::string registerAnna(std::uint32_t frameId = 1, std::uint32_t ssrc = 2864434397u) {
+        return send(annaPeer, "RAPTOR:2:" + std::to_string(frameId) + "|REGISTER-1-1-6~type:hardware~clientId:" + kAnnaId +
+                                  "~ssrc:" + std::to_string(ssrc) + "~link:wifi~appVersion:2.0.0~instance:" + kInstance);
+    }
+    std::string registerBen(std::uint32_t ssrc = 1) {
+        return send(benPeer, "RAPTOR:2:1|REGISTER-1-1-6~type:desktop~clientId:" + kBenId + "~ssrc:" + std::to_string(ssrc) +
+                                 "~link:ethernet~appVersion:2.0.0~instance:b1");
+    }
+};
+
+void testRegisterResponseMatchesExample() {
+    Fixture fixture;
+    CHECK(fixture.registerAnna() == "RAPTOR:2:1|0~REGISTER-1-1-51~serverRtpPort:5004~versions:2~known:1~name:Anna~audio.sampleRate:12000"
+                                    "~audio.framesPerChunk:32~ping.intervalMs:1000" +
+                                        kJitterArgs + "~keysRev:1~keys:3" + kStageKey + kFohKey + kBenKey +
+                                        "~groups:Stage,FOH,Cam~clients:Ben,Cleo");
+    CHECK(fixture.sender.acceptedInstances.size() == 1);
+    // TALKERS follows the response, also when empty.
+    CHECK(fixture.sender.getLatestText() == "RAPTOR:2:1|TALKERS-2-6-1~talkers:0");
+    CHECK(fixture.sender.sentRequests.back().delivery == protocol::Delivery::Latest);
+}
+
+void testUnknownClientAndSsrcConflict() {
+    Fixture fixture;
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:1|REGISTER-1-1-6~type:hardware~clientId:" + kUnknownId +
+                                            "~ssrc:5~link:wifi~appVersion:2.0.0~instance:u1") ==
+          "RAPTOR:2:1|0~REGISTER-1-1-27~serverRtpPort:5004~versions:2~known:0~name:~audio.sampleRate:12000~audio.framesPerChunk:32"
+          "~ping.intervalMs:1000" +
+              kJitterArgs + "~keysRev:1~keys:0~groups:~clients:");
+    CHECK(fixture.keyStateDb->getUnknownClients().contains(kUnknownId));
+    CHECK(fixture.registerAnna(2, 5) == "RAPTOR:2:2|409~REGISTER-1-1-1~error:ssrc in use");
+    CHECK(fixture.send(fixture.benPeer, "RAPTOR:2:2|JOIN-2-1-3~target:Stage~clientId:" + kUnknownId + "~instance:u1") ==
+          "RAPTOR:2:2|403~JOIN-2-1-1~error:unknown client");
+}
+
+void testPingMovesPeerOnlyOnRisingFrameId() {
+    Fixture fixture;
+    fixture.registerAnna();
+    PeerRef movedPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.1"), 50000);
+    CHECK(fixture.send(movedPeer, "RAPTOR:2:5|PING-1-2-2" + kIdsAnna) == "RAPTOR:2:5|0~PING-1-2-0");
+    CHECK(fixture.server->getSessionPeer({kAnnaId, kInstance}) == movedPeer);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:4|PING-1-2-2" + kIdsAnna) == "RAPTOR:2:4|0~PING-1-2-0");
+    CHECK(fixture.server->getSessionPeer({kAnnaId, kInstance}) == movedPeer);
+    CHECK(fixture.send(movedPeer, "RAPTOR:2:6|PING-1-2-2~clientId:" + kAnnaId + "~instance:other") ==
+          "RAPTOR:2:6|440~PING-1-2-1~error:no session for this client and instance");
+}
+
+void testJoinAdhocLifecycle() {
+    Fixture fixture;
+    fixture.registerAnna();
+    std::string camKey = makeKeyArgs(4, "Cam", "group", true, false, 100, true, false);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:3|JOIN-2-1-3~target:Cam" + kIdsAnna) ==
+          "RAPTOR:2:3|0~JOIN-2-1-34~keysRev:2~keys:4" + kStageKey + kFohKey + kBenKey + camKey);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:4|JOIN-2-1-3~target:Monitors" + kIdsAnna) ==
+          "RAPTOR:2:4|404~JOIN-2-1-35~error:unknown target~keysRev:2~keys:4" + kStageKey + kFohKey + kBenKey + camKey);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:5|LEAVE-2-2-3~target:Cam" + kIdsAnna) ==
+          "RAPTOR:2:5|0~LEAVE-2-2-26~keysRev:3~keys:3" + kStageKey + kFohKey + kBenKey);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:6|TALK-2-3-3~target:Anna" + kIdsAnna) ==
+          "RAPTOR:2:6|422~TALK-2-3-27~error:target is the sender~keysRev:3~keys:3" + kStageKey + kFohKey + kBenKey);
+}
+
+void testTalkStopAllAndOlderCommandsSkipped() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.send(fixture.annaPeer, "RAPTOR:2:8|TALK-2-3-3~target:Stage" + kIdsAnna);
+    fixture.send(fixture.annaPeer, "RAPTOR:2:9|TALK-2-3-3~target:FOH" + kIdsAnna);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:12|TALK-STOP-2-4-2" + kIdsAnna) ==
+          "RAPTOR:2:12|0~TALK-STOP-2-4-26~keysRev:4~keys:3" + kStageKey + kFohKey + kBenKey);
+    // A delayed TALK older than the all-targets stop is skipped but answered with the state.
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:10|TALK-2-3-3~target:Stage" + kIdsAnna) ==
+          "RAPTOR:2:10|0~TALK-2-3-26~keysRev:4~keys:3" + kStageKey + kFohKey + kBenKey);
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:14|SET-LISTEN-VOLUME-2-5-4~target:Monitors~volume:60" + kIdsAnna).starts_with(
+        "RAPTOR:2:14|404~SET-LISTEN-VOLUME-2-5-27~error:unknown target~keysRev:4"));
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:15|SET-LISTEN-VOLUME-2-5-4~target:FOH~volume:201" + kIdsAnna).starts_with(
+        "RAPTOR:2:15|422~SET-LISTEN-VOLUME-2-5-27~error:volume out of range~keysRev:4"));
+}
+
+void testTalkersFollowGroupTalk() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.registerBen();
+    fixture.send(fixture.benPeer, "RAPTOR:2:2|TALK-2-3-3~target:Stage~clientId:" + kBenId + "~instance:b1");
+    CHECK(fixture.sender.getLatestText().ends_with("|TALKERS-2-6-4~talkers:1~talkers.1.name:Ben~talkers.1.via:group~talkers.1.group:Stage"));
+    CHECK(fixture.sender.sentRequests.back().session.clientId == kAnnaId);
+    std::size_t sentCount = fixture.sender.sentRequests.size();
+    fixture.server->onTick();
+    CHECK(fixture.sender.sentRequests.size() == sentCount);
+}
+
+void testByeAndTimeoutEndSessions() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.registerBen();
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:9|BYE-1-3-2" + kIdsAnna) == "RAPTOR:2:9|0~BYE-1-3-0");
+    CHECK(!fixture.server->getSessionPeer({kAnnaId, kInstance}));
+    CHECK(fixture.sender.droppedSessions.size() == 1);
+    fixture.now += 300s;
+    fixture.server->onTick();
+    CHECK(!fixture.server->getSessionPeer({kBenId, "b1"}));
+}
+
+} // namespace
+
+int main() {
+    testRegisterResponseMatchesExample();
+    testUnknownClientAndSsrcConflict();
+    testPingMovesPeerOnlyOnRisingFrameId();
+    testJoinAdhocLifecycle();
+    testTalkStopAllAndOlderCommandsSkipped();
+    testTalkersFollowGroupTalk();
+    testByeAndTimeoutEndSessions();
+    std::puts("server_v2_test: all passed");
+}

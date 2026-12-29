@@ -1,0 +1,69 @@
+#pragma once
+
+#include "config/ServerConfigV2.hpp"
+#include "control/RequestSender.hpp"
+#include "control/UdpControlServer.hpp"
+#include "server/v2/RoutingV2.hpp"
+#include "server/v2/SessionTableV2.hpp"
+#include "state/KeyStateDb.hpp"
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace v2 {
+
+// What ServerCommandsV2 needs from the outside world; empty functions get the real ones.
+struct ServerCommandsV2Options {
+    std::function<control::SteadyTime()> getNow;
+    std::function<StateTime()> getStateNow; // unknown client timestamps
+    std::function<void(const std::string& line)> writeLog;
+    LastRtpTimeFunction getLastRtpTime; // when the client's latest accepted RTP packet came in
+    std::uint16_t serverRtpPort = 0;    // 0 means the config's rtpPort
+    // Runs a task after the current request was answered; empty runs it at once.
+    std::function<void(std::function<void()> task)> post;
+};
+
+// Handles v2 requests from clients: sessions, key state commands and TALKERS. Control thread only.
+class ServerCommandsV2 : public control::PeerHandler {
+public:
+    ServerCommandsV2(const ServerSettings& settings, KeyStateDb& keyStateDb, control::RequestSender& requestSender,
+                     ServerCommandsV2Options options = {});
+
+    std::optional<protocol::Frame> onRequest(const control::PeerRef& peer, const protocol::Frame& request) override;
+    std::optional<control::PeerRef> getSessionPeer(const control::SessionKey& session) const override;
+    void onFrameIdsWrapped() override;
+    // Ends expired sessions and sends TALKERS whose list changed with who is online.
+    void onTick() override;
+
+    const SessionTableV2& getSessionTable() const { return sessionTable_; }
+    // The mix rules applied to every session right now.
+    RoutingV2 buildRouting() const;
+    // Called after anything that may change the mix: sessions, key state, online state.
+    void setRoutingChangedCallback(std::function<void()> onRoutingChanged) { onRoutingChanged_ = std::move(onRoutingChanged); }
+
+private:
+    using Args = std::vector<std::pair<std::string, std::string>>;
+
+    protocol::Frame handleRegister(const control::PeerRef& peer, const protocol::Frame& request);
+    protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
+    protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
+    void endSession(const SessionV2& session);
+    Args getKeyStateArgs(const std::string& clientId) const;
+    Args getClientConfigArgs(const SessionV2& session) const;
+    // Sends TALKERS to every session whose list changed, or to this one in any case.
+    void sendChangedTalkers(const std::string& forcedClientId = {});
+    void notifyRoutingChanged();
+
+    const ServerSettings& settings_;
+    KeyStateDb& keyStateDb_;
+    control::RequestSender& requestSender_;
+    ServerCommandsV2Options options_;
+    SessionTableV2 sessionTable_;
+    std::map<std::string, std::vector<TalkerRecord>> sentTalkersByClientId_;
+    std::function<void()> onRoutingChanged_;
+};
+
+} // namespace v2
