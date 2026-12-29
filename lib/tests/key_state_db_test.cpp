@@ -245,6 +245,55 @@ void demoteKeepsChangedState() {
     CHECK(reloaded.getKeys(reducedSettings, "Anna") == keys);
 }
 
+void missingAttributesFallBack() {
+    TempFile file;
+    writeText(file.path, R"(client "Anna" {
+  key "Stage" {
+    volume = 90
+  }
+  key "Ben" {
+    hear = false
+  }
+  key "Cam" {
+    adhoc = true
+  }
+  key "Cleo" {
+    adhoc = true
+    volume = 50
+  }
+}
+)");
+    const ServerSettings settings = parseSettings(R"(group "Stage" {}
+group "Cam" {}
+client "Anna" {
+  id = "11111111-1111-4111-8111-111111111111"
+  key "Stage" {
+    autoTalk = true
+  }
+  key "Ben" {
+    autoTalk = true
+  }
+}
+client "Ben" {
+  id = "22222222-2222-4222-8222-222222222222"
+}
+client "Cleo" {
+  id = "44444444-4444-4444-8444-444444444444"
+}
+)");
+    KeyStateDb db = loadOk(file.str());
+    const std::vector<ClientKey> keys = db.getKeys(settings, "Anna");
+    CHECK(keys.size() == 4);
+    CHECK(keys[0] == makeKey("Stage", TargetKind::Group, true, true, 90, false, true, true));
+    CHECK(keys[1] == makeKey("Ben", TargetKind::Client, false, true, 100, false, true, true));
+    CHECK(keys[2] == makeKey("Cam", TargetKind::Group, false, false, 100, true));
+    CHECK(keys[3] == makeKey("Cleo", TargetKind::Client, true, false, 50, true));
+    // A change keeps the other attribute's fallback.
+    CHECK(!db.setHear(settings, "Anna", "Stage", false));
+    CHECK(db.getKeys(settings, "Anna")[0].talk);
+    CHECK(hasText(readText(file.path), "key \"Stage\" {\n    volume = 90\n    hear = false\n"));
+}
+
 void cleanUpFollowsConfig() {
     TempFile file;
     writeText(file.path, std::string(R"(# kept comment
@@ -384,6 +433,7 @@ int main() {
     stopAllTalkCoversEveryKey();
     invalidRequestsChangeNothing();
     demoteKeepsChangedState();
+    missingAttributesFallBack();
     cleanUpFollowsConfig();
     strictParseErrors();
     saveFailureKeepsMemory();

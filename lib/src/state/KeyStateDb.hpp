@@ -19,6 +19,8 @@ struct KeyState {
     bool talk = false;
     int volume = 100; // percent, 0..200
     bool isAdhoc = false;
+    bool hasHear = true; // false while the file has no hear attribute; the key's start value applies
+    bool hasTalk = true;
 
     bool operator==(const KeyState& other) const = default;
 };

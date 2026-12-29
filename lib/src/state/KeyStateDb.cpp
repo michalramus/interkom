@@ -48,6 +48,8 @@ std::optional<std::string> readKeyBlock(const std::string& sourceName, const std
     }
     KeyState state;
     ConfigReader reader(sourceName, block.body, clientContext + " " + formatLabeled("key", target));
+    state.hasHear = block.body.findAttribute("hear") != nullptr;
+    state.hasTalk = block.body.findAttribute("talk") != nullptr;
     reader.readBool("hear", state.hear);
     reader.readBool("talk", state.talk);
     reader.readBool("adhoc", state.isAdhoc);
@@ -65,10 +67,10 @@ std::optional<std::string> readKeyBlock(const std::string& sourceName, const std
 // Writes a key entry; only attributes that differ from the old state, or all for a new entry.
 std::optional<std::string> writeKey(hcl::HclDocument& document, const BlockPath& keyPath, const KeyState& nextState,
                                     const KeyState* previousState) {
-    if (previousState == nullptr || previousState->hear != nextState.hear) {
+    if (previousState == nullptr || !previousState->hasHear || previousState->hear != nextState.hear) {
         if (auto error = toError(document.setAttribute(keyPath, "hear", hcl::Value(nextState.hear)))) return error;
     }
-    if (previousState == nullptr || previousState->talk != nextState.talk) {
+    if (previousState == nullptr || !previousState->hasTalk || previousState->talk != nextState.talk) {
         if (auto error = toError(document.setAttribute(keyPath, "talk", hcl::Value(nextState.talk)))) return error;
     }
     if (previousState == nullptr || previousState->volume != nextState.volume) {
@@ -121,6 +123,24 @@ bool isLiveAdhocEntry(const ServerSettings& settings, const ClientEntry& client,
 }
 
 using ClientEntries = std::vector<std::pair<std::string, KeyState>>;
+
+// The stored state with a missing hear or talk filled from the key's start value, or the adhoc default.
+KeyState getResolvedState(const ServerSettings& settings, const ClientEntry& client, const std::string& target,
+                          KeyState state) {
+    if (state.hasHear && state.hasTalk) {
+        return state;
+    }
+    KeyState startState = getAdhocDefault(settings.findTargetKind(target).value_or(TargetKind::Group));
+    if (const KeyEntry* configKey = client.findKey(target)) {
+        startState.hear = configKey->autoJoin;
+        startState.talk = configKey->autoTalk;
+    }
+    if (!state.hasHear) state.hear = startState.hear;
+    if (!state.hasTalk) state.talk = startState.talk;
+    state.hasHear = true;
+    state.hasTalk = true;
+    return state;
+}
 
 // Targets present in both lists, in the order of the first.
 std::vector<std::string> getCommonTargets(const ClientEntries& orderedEntries, const ClientEntries& otherEntries) {
@@ -252,14 +272,16 @@ std::vector<ClientKey> KeyStateDb::getKeys(const ServerSettings& settings, const
                       100, false, configKey.autoJoin, configKey.autoTalk};
         const auto entry = findEntry(entries, configKey.target);
         if (entry != entries.end()) {
-            key.hear = entry->second.hear;
-            key.talk = entry->second.talk;
-            key.volume = entry->second.volume;
+            const KeyState state = getResolvedState(settings, *client, configKey.target, entry->second);
+            key.hear = state.hear;
+            key.talk = state.talk;
+            key.volume = state.volume;
         }
         keys.push_back(std::move(key));
     }
-    for (const auto& [target, state] : entries) {
-        if (isLiveAdhocEntry(settings, *client, target, state)) {
+    for (const auto& [target, storedState] : entries) {
+        if (isLiveAdhocEntry(settings, *client, target, storedState)) {
+            const KeyState state = getResolvedState(settings, *client, target, storedState);
             keys.push_back({target, *settings.findTargetKind(target), state.hear, state.talk, state.volume, true, false, false});
         }
     }
@@ -295,7 +317,8 @@ std::optional<KeyStateError> KeyStateDb::changeKey(const ServerSettings& setting
     ClientEntries& entries = nextSnapshot.clients[clientName];
     const auto entry = findEntry(entries, target);
     if (const KeyEntry* configKey = client->findKey(target)) {
-        KeyState state = entry != entries.end() ? entry->second : KeyState{configKey->autoJoin, configKey->autoTalk, 100, false};
+        KeyState state = entry != entries.end() ? getResolvedState(settings, *client, target, entry->second)
+                                                : KeyState{configKey->autoJoin, configKey->autoTalk, 100, false};
         state.isAdhoc = false;
         change(state);
         if (entry != entries.end()) {
@@ -307,7 +330,7 @@ std::optional<KeyStateError> KeyStateDb::changeKey(const ServerSettings& setting
     }
     const bool isLiveAdhoc = entry != entries.end() && isLiveAdhocEntry(settings, *client, target, entry->second);
     if (isKeyRequired && !isLiveAdhoc) return makeError(Kind::NotFound, "\"" + target + "\" is not a key");
-    KeyState state = isLiveAdhoc ? entry->second : getAdhocDefault(*targetKind);
+    KeyState state = isLiveAdhoc ? getResolvedState(settings, *client, target, entry->second) : getAdhocDefault(*targetKind);
     change(state);
     if (hasAdhocDefault(state, *targetKind)) {
         if (entry != entries.end()) entries.erase(entry);
@@ -434,7 +457,8 @@ std::optional<std::string> KeyStateDb::cleanUp(const ServerSettings& settings) {
             if (!isLiveAdhocEntry(settings, *client, entry.first, entry.second)) {
                 return true;
             }
-            return hasAdhocDefault(entry.second, *settings.findTargetKind(entry.first));
+            return hasAdhocDefault(getResolvedState(settings, *client, entry.first, entry.second),
+                                   *settings.findTargetKind(entry.first));
         });
         ++clientEntries;
     }
