@@ -116,6 +116,9 @@ public:
     // Appends an empty block at the end of the parent body.
     std::optional<HclError> addBlock(const BlockPath& parentPath, std::string_view type,
                                      const std::vector<std::string>& labels = {});
+    // Inserts an empty block on its own lines above the sibling block and the comment lines right above it.
+    std::optional<HclError> addBlockBefore(const BlockPath& siblingPath, std::string_view type,
+                                           const std::vector<std::string>& labels = {});
     // Removes the block's own lines; comments above it stay.
     std::optional<HclError> removeBlock(const BlockPath& path);
 

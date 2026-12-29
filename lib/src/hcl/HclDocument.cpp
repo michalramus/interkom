@@ -844,6 +844,36 @@ std::optional<HclError> HclDocument::addBlock(const BlockPath& parentPath, std::
     return applyText(insertLines(text_, findBlock(parentPath), *body, {headerText + " {", "}"}));
 }
 
+std::optional<HclError> HclDocument::addBlockBefore(const BlockPath& siblingPath, std::string_view type,
+                                                    const std::vector<std::string>& labels) {
+    if (!isIdentifier(type)) {
+        return makeInvalidError("invalid block type \"" + std::string(type) + "\"");
+    }
+    const Block* sibling = findBlock(siblingPath);
+    if (!sibling) {
+        return makeNotFoundError("block");
+    }
+    std::size_t insertByte = getLineStart(text_, sibling->range.startByte);
+    while (insertByte > 0) {
+        std::size_t previousLineStart = getLineStart(text_, insertByte - 1);
+        std::string_view previousLine = std::string_view(text_).substr(previousLineStart, insertByte - previousLineStart);
+        std::size_t contentStart = previousLine.find_first_not_of(" \t");
+        if (contentStart == std::string_view::npos ||
+            !(previousLine.substr(contentStart).starts_with("#") || previousLine.substr(contentStart).starts_with("//"))) {
+            break;
+        }
+        insertByte = previousLineStart;
+    }
+    std::string headerText(type);
+    for (const std::string& label : labels) {
+        headerText += " " + quoteString(label);
+    }
+    const std::string lineEnding = getLineEnding(text_);
+    std::string editedText = text_;
+    editedText.insert(insertByte, sibling->indentation + headerText + " {" + lineEnding + sibling->indentation + "}" + lineEnding);
+    return applyText(std::move(editedText));
+}
+
 std::optional<HclError> HclDocument::removeBlock(const BlockPath& path) {
     const Block* block = path.empty() ? nullptr : findBlock(path);
     if (!block) {
