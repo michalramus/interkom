@@ -63,7 +63,7 @@ ClientSession::ClientSession(asio::io_context& ioContext, ClientSessionConfig co
     : ioContext_(ioContext), config_(std::move(config)), events_(events), configFile_(configFile),
       resolver_(ioContext), socket_(ioContext), reconnectTimer_(ioContext), tickTimer_(ioContext),
       lastFrameId_(config_.initialFrameId) {
-    instance_ = makeInstance();
+    renewInstance();
 }
 
 ClientSession::~ClientSession() = default;
@@ -113,6 +113,17 @@ std::string ClientSession::makeInstance() {
         }
     }
     return instanceText;
+}
+
+std::string ClientSession::getInstance() const {
+    const std::lock_guard<std::mutex> lock(instanceMutex_);
+    return instance_;
+}
+
+void ClientSession::renewInstance() {
+    std::string newInstance = makeInstance();
+    const std::lock_guard<std::mutex> lock(instanceMutex_);
+    instance_ = std::move(newInstance);
 }
 
 void ClientSession::setConnectionState(ClientConnectionState state) {
@@ -244,7 +255,7 @@ std::uint32_t ClientSession::sendRequest(protocol::Frame request,
     if (lastFrameId_ == std::numeric_limits<std::uint32_t>::max()) {
         // Wrapping needs a new instance, which needs a new REGISTER; the request is dropped.
         lastFrameId_ = 0;
-        instance_ = makeInstance();
+        renewInstance();
         breakConnection("frame id wrapped", {});
         return 0;
     }
@@ -329,7 +340,7 @@ void ClientSession::sendRegister() {
     registerRequest.args.emplace_back("ssrc", std::to_string(ssrc_));
     registerRequest.args.emplace_back("link", config_.link);
     registerRequest.args.emplace_back("appVersion", config_.appVersion);
-    registerRequest.args.emplace_back("instance", instance_);
+    registerRequest.args.emplace_back("instance", getInstance());
     sendRequest(std::move(registerRequest), [this](const protocol::Frame& response) { onRegisterResponse(response); });
 }
 

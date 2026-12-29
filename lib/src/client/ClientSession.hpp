@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -107,8 +108,8 @@ public:
     void stopSendTo();
     void sendAlarm(std::string targetClientId, std::uint32_t durationSeconds);
 
-    // The process instance sent in REGISTER.
-    const std::string& getInstance() const { return instance_; }
+    // The process instance sent in REGISTER; safe from any thread.
+    std::string getInstance() const;
 
 private:
     enum class StateKind { Mute, Deaf };
@@ -171,6 +172,7 @@ private:
 
     std::uint32_t makeRandomNumber();
     std::string makeInstance();
+    void renewInstance();
 
     asio::io_context& ioContext_;
     ClientSessionConfig config_;
@@ -191,7 +193,8 @@ private:
     bool isWriting_ = false;
     bool isClosingAfterWrites_ = false;
 
-    std::string instance_;
+    mutable std::mutex instanceMutex_;
+    std::string instance_; // guarded by instanceMutex_
     std::uint32_t lastFrameId_ = 0;
     std::uint32_t ssrc_ = 0;
     std::map<std::uint32_t, PendingRequest> pendingRequests_;
