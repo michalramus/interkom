@@ -5,6 +5,7 @@
 #include "jitter/JitterBuffer.hpp"
 
 #include <asio.hpp>
+#include <asio/steady_timer.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -40,6 +41,7 @@ struct ClientAppState {
     std::uint32_t gainPercent = 100;
     bool isMediaRunning = false;
     std::optional<ClientAlarm> lastAlarm;
+    bool isAudioFailed = false; // the audio device was lost; media restarts when it is back
 };
 
 // What a front-end hears from ClientApp; called on the asio thread or the caller's thread.
@@ -54,6 +56,12 @@ public:
     virtual void onError(const std::string& /*message*/) {}
 };
 
+// How often ClientApp checks the audio device and retries after it was lost.
+struct ClientAppTiming {
+    std::chrono::milliseconds devicePollInterval{500};
+    std::chrono::milliseconds deviceRetryInterval{2000};
+};
+
 // Returns the CLI word for a connection state, like "connected".
 const char* getConnectionName(ClientConnectionState state);
 
@@ -64,7 +72,8 @@ std::string describeSendTo(const SendToStatus& status);
 // Commands may be called from any thread; the session callbacks are public only so tests can drive them.
 class ClientApp : public ClientSessionEvents {
 public:
-    ClientApp(ClientConfigFile& configFile, AudioDevice& device, ClientAppEvents& events);
+    ClientApp(ClientConfigFile& configFile, AudioDevice& device, ClientAppEvents& events,
+              ClientAppTiming timing = {});
     ~ClientApp() override;
 
     ClientApp(const ClientApp&) = delete;
@@ -101,6 +110,9 @@ public:
 
 private:
     void applyMuteToMedia();
+    bool startMedia(const RtpTarget& target, std::string& logLine);
+    void scheduleDevicePoll();
+    void pollDevice();
     void setLocalLevel(bool isVolume, std::uint32_t percent);
     void notifyStateChanged();
     void logLines(const std::vector<std::string>& lines);
@@ -108,11 +120,13 @@ private:
     ClientConfigFile& configFile_;
     AudioDevice& device_;
     ClientAppEvents& events_;
+    ClientAppTiming timing_;
     std::uint32_t localRtpPort_ = 0;
 
     asio::io_context ioContext_;
     std::optional<asio::executor_work_guard<asio::io_context::executor_type>> workGuard_;
     std::unique_ptr<ClientSession> session_;
+    asio::steady_timer devicePollTimer_{ioContext_};
     std::thread ioThread_;
 
     std::recursive_mutex notifyMutex_; // keeps snapshots delivered in the order they were taken
@@ -121,5 +135,7 @@ private:
     std::unique_ptr<ClientMedia> media_;
     ClientEffectiveConfig config_;
     ClientAppState state_;
+    std::optional<RtpTarget> latestRtpTarget_;
+    std::chrono::steady_clock::time_point nextRetryTime_;
     bool isRtpTargetPending_ = false; // registered, onRtpTarget will restart the media
 };

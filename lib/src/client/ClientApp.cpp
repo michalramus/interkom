@@ -24,8 +24,9 @@ std::string describeSendTo(const SendToStatus& status) {
     return text;
 }
 
-ClientApp::ClientApp(ClientConfigFile& configFile, AudioDevice& device, ClientAppEvents& events)
-    : configFile_(configFile), device_(device), events_(events) {
+ClientApp::ClientApp(ClientConfigFile& configFile, AudioDevice& device, ClientAppEvents& events,
+                     ClientAppTiming timing)
+    : configFile_(configFile), device_(device), events_(events), timing_(timing) {
     const ClientSettings settings = configFile.getSettings();
     localRtpPort_ = settings.rtpPort;
     state_.volumePercent = settings.volume;
@@ -53,10 +54,12 @@ void ClientApp::start() {
     ioThread_ = std::thread{[this] { ioContext_.run(); }};
     notifyStateChanged();
     session_->start();
+    scheduleDevicePoll();
 }
 
 void ClientApp::stop(std::chrono::milliseconds timeout) {
     if (session_ != nullptr) {
+        devicePollTimer_.cancel();
         session_->stop();
         std::unique_lock lock{mutex_};
         stateChanged_.wait_for(lock, timeout,
@@ -213,34 +216,90 @@ void ClientApp::onSendToState(const SendToStatus& status) {
 void ClientApp::onRtpTarget(const RtpTarget& target) {
     std::string line;
     bool isStarted = false;
+    bool isRestored = false;
     {
         std::lock_guard lock{mutex_};
         isRtpTargetPending_ = false;
-        if (media_ != nullptr) media_->stop();
-        ClientMediaConfig mediaConfig;
-        mediaConfig.audio = config_.audio;
-        mediaConfig.jitter = config_.jitter;
-        media_ = std::make_unique<ClientMedia>(device_, mediaConfig);
-        const ClientMediaEndpoints endpoints{.localAddress = target.localIp,
-                                             .localPort = static_cast<std::uint16_t>(localRtpPort_),
-                                             .serverAddress = target.serverIp,
-                                             .serverRtpPort = target.serverRtpPort,
-                                             .ssrc = target.ssrc};
-        media_->setVolume(state_.volumePercent);
-        media_->setGain(state_.gainPercent);
-        applyMuteToMedia();
-        isStarted = media_->start(endpoints);
-        if (!isStarted) {
-            media_.reset();
-        } else {
-            line = "[media] rtp " + target.localIp + ":" + std::to_string(media_->getLocalPort()) + " -> " +
-                   target.serverIp + ":" + std::to_string(target.serverRtpPort) + " ssrc " +
-                   std::to_string(target.ssrc);
-        }
+        latestRtpTarget_ = target;
+        isStarted = startMedia(target, line);
+        // A fresh target while the device was lost counts as the retry.
+        isRestored = isStarted && state_.isAudioFailed;
+        if (isRestored) state_.isAudioFailed = false;
         state_.isMediaRunning = isStarted;
     }
     if (isStarted) events_.onLog(line);
     else events_.onError("cannot start audio (device or socket); control keeps running");
+    if (isRestored) events_.onLog("[audio] device restored");
+    notifyStateChanged();
+}
+
+// Replaces the media with a new one aimed at target; false if it did not start.
+// Gotcha: call it only with mutex_ locked.
+bool ClientApp::startMedia(const RtpTarget& target, std::string& logLine) {
+    if (media_ != nullptr) media_->stop();
+    ClientMediaConfig mediaConfig;
+    mediaConfig.audio = config_.audio;
+    mediaConfig.jitter = config_.jitter;
+    media_ = std::make_unique<ClientMedia>(device_, mediaConfig);
+    const ClientMediaEndpoints endpoints{.localAddress = target.localIp,
+                                         .localPort = static_cast<std::uint16_t>(localRtpPort_),
+                                         .serverAddress = target.serverIp,
+                                         .serverRtpPort = target.serverRtpPort,
+                                         .ssrc = target.ssrc};
+    media_->setVolume(state_.volumePercent);
+    media_->setGain(state_.gainPercent);
+    applyMuteToMedia();
+    if (!media_->start(endpoints)) {
+        media_.reset();
+        return false;
+    }
+    logLine = "[media] rtp " + target.localIp + ":" + std::to_string(media_->getLocalPort()) + " -> " +
+              target.serverIp + ":" + std::to_string(target.serverRtpPort) + " ssrc " +
+              std::to_string(target.ssrc);
+    return true;
+}
+
+void ClientApp::scheduleDevicePoll() {
+    devicePollTimer_.expires_after(timing_.devicePollInterval);
+    devicePollTimer_.async_wait([this](const std::error_code& error) {
+        if (error) return;
+        pollDevice();
+        scheduleDevicePoll();
+    });
+}
+
+// Stops the media when the device died, then retries starting it until the device is back.
+void ClientApp::pollDevice() {
+    bool isLost = false;
+    bool isRestored = false;
+    std::string line;
+    {
+        std::lock_guard lock{mutex_};
+        const auto nowTime = std::chrono::steady_clock::now();
+        if (!state_.isAudioFailed) {
+            if (media_ == nullptr || !media_->isRunning() || !device_.hasFailed()) return;
+            media_->stop();
+            media_.reset();
+            state_.isMediaRunning = false;
+            state_.isAudioFailed = true;
+            nextRetryTime_ = nowTime + timing_.deviceRetryInterval;
+            isLost = true;
+        } else if (latestRtpTarget_ && !isRtpTargetPending_ && nowTime >= nextRetryTime_) {
+            nextRetryTime_ = nowTime + timing_.deviceRetryInterval;
+            if (startMedia(*latestRtpTarget_, line)) {
+                state_.isMediaRunning = true;
+                state_.isAudioFailed = false;
+                isRestored = true;
+            }
+        } else {
+            return;
+        }
+    }
+    if (isLost) events_.onError("audio device lost");
+    if (isRestored) {
+        events_.onLog(line);
+        events_.onLog("[audio] device restored");
+    }
     notifyStateChanged();
 }
 
