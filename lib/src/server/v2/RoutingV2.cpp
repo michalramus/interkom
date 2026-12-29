@@ -23,7 +23,7 @@ bool isTalkingTo(const RoutingClientV2& talker, const std::string& target) {
 struct TalkPath {
     int volume = 0;
     bool isDirect = false;
-    std::string firstGroup;
+    std::string firstGroup; // kept with a direct path for when the direct talker is offline
 };
 
 // The loudest way the talker reaches the listener, or nothing if it does not.
@@ -41,7 +41,6 @@ std::optional<TalkPath> findTalkPath(const RoutingClientV2& listener, const Rout
         if (!talkPath) talkPath = TalkPath{directVolume, true, ""};
         talkPath->volume = std::max(talkPath->volume, directVolume);
         talkPath->isDirect = true;
-        talkPath->firstGroup.clear();
     }
     return talkPath;
 }
@@ -69,7 +68,11 @@ RoutingV2::RoutingV2(const std::vector<RoutingClientV2>& clients, double dimDb) 
             std::uint8_t weight = getWeightFromVolume(talkPath.volume);
             if (result.isDimmed && !talkPath.isDirect) weight = getDimmedWeight(weight, dimDb);
             result.mix.push_back({talker->clientId, weight});
-            if (!talkPath.isDirect || talker->isOnline) result.talkers.push_back({talker->name, talkPath.isDirect, talkPath.firstGroup});
+            if (talkPath.isDirect && talker->isOnline) {
+                result.talkers.push_back({talker->name, true, ""});
+            } else if (!talkPath.firstGroup.empty()) {
+                result.talkers.push_back({talker->name, false, talkPath.firstGroup});
+            }
         }
         std::ranges::sort(result.mix, [](const MixSource& left, const MixSource& right) { return left.clientId < right.clientId; });
         std::ranges::sort(result.talkers, [](const TalkerRecord& left, const TalkerRecord& right) {

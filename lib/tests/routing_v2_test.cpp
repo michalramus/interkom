@@ -120,6 +120,14 @@ void testOfflineDirectTalkerNeitherDimsNorShows() {
     CHECK((routing.getTalkers("Anna") == std::vector<TalkerRecord>{{"Cleo", false, "Stage"}}));
 }
 
+void testOfflineDirectAndGroupTalkerShowsByGroup() {
+    RoutingV2 routing({makeClient("Anna", {makeGroupKey("Stage", true, false)}),
+                       makeClient("Ben", {makeClientKey("Anna", true, true), makeGroupKey("Stage", false, true)}, false)},
+                      kDimDb);
+    CHECK(!routing.isDimmed("Anna"));
+    CHECK((routing.getTalkers("Anna") == std::vector<TalkerRecord>{{"Ben", false, "Stage"}}));
+}
+
 void testTalkersOrderDirectFirstThenByName() {
     RoutingV2 routing({makeClient("Anna", {makeGroupKey("Stage", true, false)}),
                        makeClient("Zoe", {makeClientKey("Anna", true, true)}),
@@ -150,6 +158,7 @@ int main() {
     testHighestVolumeOverPathsWins();
     testDirectTalkDimsOtherSources();
     testOfflineDirectTalkerNeitherDimsNorShows();
+    testOfflineDirectAndGroupTalkerShowsByGroup();
     testTalkersOrderDirectFirstThenByName();
     testRoutingIsKeyedByClientId();
     std::puts("routing_v2_test: all passed");
