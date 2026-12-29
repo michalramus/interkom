@@ -345,6 +345,23 @@ void testPendingMuteWinsOverConfChg() {
     CHECK(fixture.events.getGroup("stage").isMuted);
 }
 
+void testReplacedStateAttemptResponseIsIgnored() {
+    SessionFixture fixture;
+    fixture.isStateSilent = true;
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("MUTE").size() >= 1; }));
+    const protocol::Frame replacedRequest = fixture.server.getRequests("MUTE")[0];
+    fixture.session->setMute("stage", false);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.getRequests("UNMUTE").size() >= 1; }));
+    protocol::Frame lateResponse = protocol::makeResponse(replacedRequest, 500);
+    lateResponse.args = {{"groups", "stage,foh"}, {"groups.stage.mute", "1"}, {"groups.foh.mute", "0"}};
+    fixture.server.writeFrame(*fixture.server.connections.back(), lateResponse);
+    runFor(fixture.ioContext, 40ms);
+    CHECK(fixture.events.errors.empty());
+    CHECK(fixture.events.getGroup("foh").isMuted);
+    CHECK(!fixture.events.getGroup("stage").isMuted);
+}
+
 void testServerUnmuteSkipsPendingGroup() {
     SessionFixture fixture;
     fixture.isStateSilent = true;
@@ -761,6 +778,7 @@ int main() {
     testVersionRejectedRetriesSlowly();
     testMuteRetriesUntilAnswered();
     testPendingMuteWinsOverConfChg();
+    testReplacedStateAttemptResponseIsIgnored();
     testServerUnmuteSkipsPendingGroup();
     testServerDeafAppliesWithoutPendingSlot();
     testAllGroupsSlotSplitsOnGroupCommand();

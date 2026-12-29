@@ -567,11 +567,12 @@ void ClientSession::sendStateSlot(StateKind kind, const std::string& slotKey) {
 }
 
 void ClientSession::onStateResponse(StateKind kind, std::uint32_t frameId, const protocol::Frame& response) {
-    std::erase_if(stateSlots_[kind], [this, frameId](const auto& keyAndSlot) {
+    const std::size_t resolvedSlotCount = std::erase_if(stateSlots_[kind], [this, frameId](const auto& keyAndSlot) {
         if (!hasFrameId(keyAndSlot.second->attemptFrameIds, frameId)) return false;
         forgetAttempts(keyAndSlot.second->attemptFrameIds);
         return true;
     });
+    if (resolvedSlotCount == 0) return;
     if (*response.responseCode != protocol::code::kOk) events_.onError(describeRefusal(response));
     bool isChanged = false;
     for (const GroupFlag& groupFlag : parseGroupFlags(response, kind == StateKind::Mute ? "mute" : "deaf")) {
