@@ -96,6 +96,11 @@ target_link_libraries(control_server_test PRIVATE interkom_core Threads::Threads
 target_compile_options(control_server_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME control_server COMMAND control_server_test)
 
+add_executable(udp_control_test udp_control_test.cpp)
+target_link_libraries(udp_control_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(udp_control_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME udp_control COMMAND udp_control_test)
+
 add_executable(server_core_test server_core_test.cpp)
 target_link_libraries(server_core_test PRIVATE interkom_core)
 target_compile_options(server_core_test PRIVATE ${INTERKOM_WARNINGS})

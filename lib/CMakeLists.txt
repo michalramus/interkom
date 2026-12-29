@@ -32,6 +32,7 @@ add_library(interkom_core STATIC
     src/control/SessionRegistry.cpp
     src/control/WebSocket.cpp
     src/control/ControlServer.cpp
+    src/control/ResponseCache.cpp
     src/control/ServerProtocol.cpp
     src/server/ServerCommands.cpp
     src/server/ServerCore.cpp
