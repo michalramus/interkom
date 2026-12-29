@@ -79,7 +79,8 @@ struct FakeRequestSender : control::RequestSender {
         sentRequests.push_back({session, std::move(request), delivery, std::move(onResponse)});
         return sentRequests.size();
     }
-    void cancelRequest(control::RequestHandle) override {}
+    std::vector<control::RequestHandle> cancelledHandles;
+    void cancelRequest(control::RequestHandle requestHandle) override { cancelledHandles.push_back(requestHandle); }
     void dropSessionRequests(const control::SessionKey& session) override { droppedSessions.push_back(session); }
     void acceptSessionInstance(const control::SessionKey& session) override { acceptedInstances.push_back(session); }
 
@@ -387,6 +388,86 @@ void testSetVolumeAndGainFrames() {
     CHECK(!fixture.server->sendSetGain("Monitors", 80));
 }
 
+// The keysRev arg of a frame text.
+int getKeysRev(const std::string& frameText) {
+    std::size_t start = frameText.find("~keysRev:") + 9;
+    return std::stoi(frameText.substr(start, frameText.find('~', start) - start));
+}
+
+void testAdminJoinThenAppliedClientLeaveDropsSlot() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.send(fixture.annaPeer, "RAPTOR:2:5|LEAVE-2-2-3~target:Stage" + kIdsAnna);
+    CHECK(!fixture.server->setAdminHear("Anna", "Stage", true));
+    std::string stageOff = makeKeyArgs(1, "Stage", "group", false, false, 100, false, true);
+    CHECK(fixture.sender.getLatestText().ends_with("|JOIN-2-1-27~target:Stage~keysRev:3~keys:3" + kStageKey + kFohKey + kBenKey));
+    CHECK(fixture.sender.sentRequests.back().delivery == protocol::Delivery::State);
+    control::RequestHandle adminHandle = fixture.sender.sentRequests.size();
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:8|LEAVE-2-2-3~target:Stage" + kIdsAnna) ==
+          "RAPTOR:2:8|0~LEAVE-2-2-26~keysRev:4~keys:3" + stageOff + kFohKey + kBenKey);
+    CHECK(fixture.sender.cancelledHandles == std::vector<control::RequestHandle>{adminHandle});
+}
+
+void testAdminJoinKeepsSlotWhenClientLeaveSkipped() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.send(fixture.annaPeer, "RAPTOR:2:6|LEAVE-2-2-3~target:Stage" + kIdsAnna);
+    CHECK(!fixture.server->setAdminHear("Anna", "Stage", true));
+    // A delayed older LEAVE is skipped: the admin slot stays.
+    CHECK(fixture.send(fixture.annaPeer, "RAPTOR:2:5|LEAVE-2-2-3~target:Stage" + kIdsAnna) ==
+          "RAPTOR:2:5|0~LEAVE-2-2-26~keysRev:3~keys:3" + kStageKey + kFohKey + kBenKey);
+    CHECK(fixture.sender.cancelledHandles.empty());
+    // The client's answer clears the slot, so a later applied LEAVE cancels nothing.
+    fixture.sender.sentRequests.back().onResponse(protocol::Frame{});
+    fixture.send(fixture.annaPeer, "RAPTOR:2:7|LEAVE-2-2-3~target:Stage" + kIdsAnna);
+    CHECK(fixture.sender.cancelledHandles.empty());
+}
+
+void testClientLeaveThenAdminJoinApplies() {
+    Fixture fixture;
+    fixture.registerAnna();
+    fixture.send(fixture.annaPeer, "RAPTOR:2:6|LEAVE-2-2-3~target:Stage" + kIdsAnna);
+    CHECK(!fixture.server->setAdminHear("Anna", "Stage", true));
+    CHECK(fixture.keyStateDb->getKeys(fixture.settings, "Anna")[0].hear);
+    // A newer admin command replaces the pending one.
+    CHECK(!fixture.server->setAdminHear("Anna", "Stage", false));
+    CHECK(fixture.sender.cancelledHandles.size() == 1);
+    CHECK(!fixture.keyStateDb->getKeys(fixture.settings, "Anna")[0].hear);
+}
+
+void testAdminTalkStopAllAndVolumeFrames() {
+    Fixture fixture;
+    fixture.registerAnna();
+    CHECK(!fixture.server->setAdminTalk("Anna", "Stage", true));
+    CHECK(fixture.sender.getLatestText().find("|TALK-2-3-27~target:Stage~keysRev:2~") != std::string::npos);
+    CHECK(!fixture.server->stopAdminTalkAll("Anna"));
+    CHECK(fixture.sender.getLatestText().ends_with("|TALK-STOP-2-4-26~keysRev:3~keys:3" + kStageKey + kFohKey + kBenKey));
+    CHECK(fixture.sender.cancelledHandles.size() == 1);
+    CHECK(!fixture.server->setAdminListenVolume("Anna", "FOH", 60));
+    CHECK(fixture.sender.getLatestText().find("|SET-LISTEN-VOLUME-2-5-28~target:FOH~volume:60~keysRev:4~") != std::string::npos);
+    CHECK(fixture.server->setAdminHear("Nobody", "Stage", true)->kind == v2::KeyStateError::Kind::NotFound);
+    CHECK(fixture.server->setAdminHear("Anna", "Monitors", true)->kind == v2::KeyStateError::Kind::NotFound);
+    CHECK(fixture.server->setAdminHear("Anna", "Anna", true)->kind == v2::KeyStateError::Kind::InvalidArgument);
+    // Offline clients change state without a frame.
+    std::size_t sentCount = fixture.sender.sentRequests.size();
+    CHECK(!fixture.server->setAdminHear("Ben", "Stage", false));
+    CHECK(fixture.sender.sentRequests.size() == sentCount);
+}
+
+void testKeysRevGoesUpOnEveryChange() {
+    Fixture fixture;
+    std::vector<int> keysRevs{getKeysRev(fixture.registerAnna())};
+    keysRevs.push_back(getKeysRev(fixture.send(fixture.annaPeer, "RAPTOR:2:3|JOIN-2-1-3~target:Cam" + kIdsAnna)));
+    fixture.server->setAdminTalk("Anna", "Cam", true);
+    keysRevs.push_back(getKeysRev(fixture.sender.getLatestText()));
+    keysRevs.push_back(getKeysRev(fixture.send(fixture.annaPeer, "RAPTOR:2:4|ADD-KEY-3-3-3~target:Cam" + kIdsAnna)));
+    keysRevs.push_back(getKeysRev(fixture.send(fixture.annaPeer, "RAPTOR:2:5|TALK-STOP-2-4-2" + kIdsAnna)));
+    keysRevs.push_back(getKeysRev(fixture.send(fixture.annaPeer, "RAPTOR:2:6|REMOVE-KEY-3-4-3~target:Cam" + kIdsAnna)));
+    CHECK((keysRevs == std::vector<int>{1, 2, 3, 4, 5, 6}));
+    // No change, no new keysRev.
+    CHECK(getKeysRev(fixture.send(fixture.annaPeer, "RAPTOR:2:7|TALK-STOP-2-4-2" + kIdsAnna)) == 6);
+}
+
 } // namespace
 
 int main() {
@@ -406,5 +487,10 @@ int main() {
     testRemoveKeyWriteFailureChangesNothing();
     testAlarmForwardsAndRefuses();
     testSetVolumeAndGainFrames();
+    testAdminJoinThenAppliedClientLeaveDropsSlot();
+    testAdminJoinKeepsSlotWhenClientLeaveSkipped();
+    testClientLeaveThenAdminJoinApplies();
+    testAdminTalkStopAllAndVolumeFrames();
+    testKeysRevGoesUpOnEveryChange();
     std::puts("server_v2_test: all passed");
 }

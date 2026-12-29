@@ -359,6 +359,84 @@ bool ServerCommandsV2::sendDeviceCommand(const std::string& clientName, const ch
     return true;
 }
 
+std::optional<KeyStateError> ServerCommandsV2::setAdminHear(const std::string& clientName, const std::string& target, bool isHearing) {
+    return applyAdminChange(clientName, StateKind::Hear, target, isHearing ? 1 : 2, {},
+                            [&] { return keyStateDb_.setHear(settings_, clientName, target, isHearing); });
+}
+
+std::optional<KeyStateError> ServerCommandsV2::setAdminTalk(const std::string& clientName, const std::string& target, bool isTalking) {
+    return applyAdminChange(clientName, StateKind::Talk, target, isTalking ? 3 : 4, {},
+                            [&] { return keyStateDb_.setTalk(settings_, clientName, target, isTalking); });
+}
+
+std::optional<KeyStateError> ServerCommandsV2::stopAdminTalkAll(const std::string& clientName) {
+    return applyAdminChange(clientName, StateKind::Talk, "", 4, {}, [&] { return keyStateDb_.stopAllTalk(settings_, clientName); });
+}
+
+std::optional<KeyStateError> ServerCommandsV2::setAdminListenVolume(const std::string& clientName, const std::string& target,
+                                                                    int volumePercent) {
+    return applyAdminChange(clientName, StateKind::Volume, target, 5, {{"volume", std::to_string(volumePercent)}},
+                            [&] { return keyStateDb_.setVolume(settings_, clientName, target, volumePercent); });
+}
+
+std::optional<KeyStateError> ServerCommandsV2::applyAdminChange(const std::string& clientName, StateKind kind, const std::string& target,
+                                                                std::uint32_t commandId, const Args& extraArgs,
+                                                                const KeyStateChange& change) {
+    const ClientEntry* client = settings_.findClient(clientName);
+    if (client == nullptr) return KeyStateError{KeyStateError::Kind::NotFound, "unknown client"};
+    if (!target.empty() && !settings_.findTargetKind(target)) return KeyStateError{KeyStateError::Kind::NotFound, "unknown target"};
+    if (target == clientName) return KeyStateError{KeyStateError::Kind::InvalidArgument, "target is the client"};
+    const std::string clientId = client->id;
+    std::vector<ClientKey> previousKeys = keyStateDb_.getKeys(settings_, clientName);
+    std::optional<KeyStateError> stateError = change();
+    if (stateError && stateError->kind == KeyStateError::Kind::WriteFailed) options_.writeLog("state: " + stateError->message);
+    bool isChanged = keyStateDb_.getKeys(settings_, clientName) != previousKeys;
+    if (isChanged) {
+        sessionTable_.increaseKeysRev(clientId);
+        sendChangedTalkers();
+        notifyRoutingChanged();
+    }
+    if (stateError && !isChanged) return stateError;
+    const SessionV2* session = sessionTable_.findSessionByClientId(clientId);
+    if (session == nullptr) return stateError;
+    if (kind == StateKind::Talk && target.empty()) {
+        std::vector<AdminSlotKey> talkSlotKeys;
+        for (const auto& [slotKey, slot] : adminSlots_) {
+            if (std::get<0>(slotKey) == clientId && std::get<1>(slotKey) == StateKind::Talk) talkSlotKeys.push_back(slotKey);
+        }
+        for (const AdminSlotKey& slotKey : talkSlotKeys) dropAdminSlot(slotKey);
+    }
+    AdminSlotKey slotKey{clientId, kind, target};
+    dropAdminSlot(slotKey);
+    const protocol::CommandInfoV2* commandInfo = protocol::findCommandV2(kClassKeys, commandId);
+    protocol::Frame request;
+    request.command = std::string(commandInfo->command);
+    request.commandClass = kClassKeys;
+    request.commandId = commandId;
+    if (!target.empty()) request.args.emplace_back("target", target);
+    for (const auto& arg : extraArgs) request.args.push_back(arg);
+    for (auto& arg : getKeyStateArgs(clientId)) request.args.push_back(std::move(arg));
+    std::uint64_t slotSerial = nextSlotSerial_++;
+    control::RequestHandle requestHandle = requestSender_.sendRequest(
+        session->key, std::move(request), protocol::Delivery::State, [this, slotKey, slotSerial](std::optional<protocol::Frame>) {
+            auto slotIt = adminSlots_.find(slotKey);
+            if (slotIt != adminSlots_.end() && slotIt->second.slotSerial == slotSerial) adminSlots_.erase(slotIt);
+        });
+    adminSlots_[slotKey] = {requestHandle, slotSerial};
+    return stateError;
+}
+
+void ServerCommandsV2::dropAdminSlot(const AdminSlotKey& slotKey) {
+    auto slotIt = adminSlots_.find(slotKey);
+    if (slotIt == adminSlots_.end()) return;
+    requestSender_.cancelRequest(slotIt->second.requestHandle);
+    adminSlots_.erase(slotIt);
+}
+
+void ServerCommandsV2::dropClientAdminSlots(const std::string& clientId) {
+    std::erase_if(adminSlots_, [&](const auto& slotEntry) { return std::get<0>(slotEntry.first) == clientId; });
+}
+
 protocol::Frame ServerCommandsV2::handleBye(const SessionV2& session, const protocol::Frame& request) {
     std::optional<SessionV2> removedSession = sessionTable_.removeSession(session.key);
     if (removedSession) endSession(*removedSession);
@@ -388,9 +466,11 @@ protocol::Frame ServerCommandsV2::handleStateCommand(const SessionV2& session, c
         for (const ClientKey& key : previousKeys) {
             if (!key.talk || !sessionTable_.isFrameIdCurrent(clientId, StateKind::Talk, key.target, request.frameId)) continue;
             if (!stateError) stateError = keyStateDb_.setTalk(settings_, clientName, key.target, false);
+            if (!stateError) dropAdminSlot({clientId, StateKind::Talk, key.target});
         }
         if (sessionTable_.isFrameIdCurrent(clientId, StateKind::Talk, "", request.frameId)) {
             sessionTable_.storeTalkAllFrameId(clientId, request.frameId);
+            dropAdminSlot({clientId, StateKind::Talk, ""});
         }
     } else if (sessionTable_.isFrameIdCurrent(clientId, stateCommand.kind, *target, request.frameId)) {
         if (stateCommand.kind == StateKind::Hear) stateError = keyStateDb_.setHear(settings_, clientName, *target, stateCommand.value);
@@ -398,7 +478,10 @@ protocol::Frame ServerCommandsV2::handleStateCommand(const SessionV2& session, c
         if (stateCommand.kind == StateKind::Volume) {
             stateError = keyStateDb_.setVolume(settings_, clientName, *target, static_cast<int>(*volume));
         }
-        if (!stateError) sessionTable_.storeFrameId(clientId, stateCommand.kind, *target, request.frameId);
+        if (!stateError) {
+            sessionTable_.storeFrameId(clientId, stateCommand.kind, *target, request.frameId);
+            dropAdminSlot({clientId, stateCommand.kind, *target});
+        }
     }
     if (keyStateDb_.getKeys(settings_, clientName) != previousKeys) {
         sessionTable_.increaseKeysRev(clientId);
@@ -434,6 +517,7 @@ void ServerCommandsV2::onTick() {
 
 void ServerCommandsV2::endSession(const SessionV2& session) {
     requestSender_.dropSessionRequests(session.key);
+    dropClientAdminSlots(session.key.clientId);
     sentTalkersByClientId_.erase(session.key.clientId);
     notifyRoutingChanged();
 }

@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace v2 {
@@ -53,12 +54,25 @@ public:
     bool sendSetVolume(const std::string& clientName, std::uint32_t volumePercent);
     // Sends SET-GAIN to the client's session; false without session.
     bool sendSetGain(const std::string& clientName, std::uint32_t gainPercent);
+    // Admin key state changes: applied at once, then sent as an S->C state command if the client has a session.
+    std::optional<KeyStateError> setAdminHear(const std::string& clientName, const std::string& target, bool isHearing);
+    std::optional<KeyStateError> setAdminTalk(const std::string& clientName, const std::string& target, bool isTalking);
+    std::optional<KeyStateError> stopAdminTalkAll(const std::string& clientName);
+    std::optional<KeyStateError> setAdminListenVolume(const std::string& clientName, const std::string& target, int volumePercent);
 
 private:
     using Args = std::vector<std::pair<std::string, std::string>>;
 
     protocol::Frame handleRegister(const control::PeerRef& peer, const protocol::Frame& request);
     using KeysByClientId = std::map<std::string, std::vector<ClientKey>>;
+    // Names one admin slot: client id, kind and target; an empty target is the all-targets talk slot.
+    using AdminSlotKey = std::tuple<std::string, StateKind, std::string>;
+    // The pending S->C state command of one slot.
+    struct AdminSlot {
+        control::RequestHandle requestHandle = 0;
+        std::uint64_t slotSerial = 0;
+    };
+    using KeyStateChange = std::function<std::optional<KeyStateError>()>;
 
     protocol::Frame handleReload(const protocol::Frame& request);
     protocol::Frame handleKeyEdit(const SessionV2& session, const protocol::Frame& request);
@@ -66,6 +80,12 @@ private:
     // Sends a device command with one percent arg; false without session.
     bool sendDeviceCommand(const std::string& clientName, const char* command, std::uint32_t commandId, const char* argName,
                            std::uint32_t percent);
+    // Applies an admin change and sends it as the state command with this id; an empty target means every key.
+    std::optional<KeyStateError> applyAdminChange(const std::string& clientName, StateKind kind, const std::string& target,
+                                                  std::uint32_t commandId, const Args& extraArgs, const KeyStateChange& change);
+    // Ends the server's pending slot, if any, without waiting for its response.
+    void dropAdminSlot(const AdminSlotKey& slotKey);
+    void dropClientAdminSlots(const std::string& clientId);
     protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
     void endSession(const SessionV2& session);
@@ -92,6 +112,8 @@ private:
     SessionTableV2 sessionTable_;
     std::map<std::string, std::vector<TalkerRecord>> sentTalkersByClientId_;
     std::function<void()> onRoutingChanged_;
+    std::map<AdminSlotKey, AdminSlot> adminSlots_;
+    std::uint64_t nextSlotSerial_ = 1;
 };
 
 } // namespace v2
