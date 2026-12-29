@@ -81,6 +81,11 @@ target_link_libraries(websocket_test PRIVATE interkom_core)
 target_compile_options(websocket_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME websocket COMMAND websocket_test)
 
+add_executable(websocket_server_test websocket_server_test.cpp)
+target_link_libraries(websocket_server_test PRIVATE interkom_core Threads::Threads)
+target_compile_options(websocket_server_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME websocket_server COMMAND websocket_server_test)
+
 add_executable(udp_control_test udp_control_test.cpp)
 target_link_libraries(udp_control_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(udp_control_test PRIVATE ${INTERKOM_WARNINGS})
