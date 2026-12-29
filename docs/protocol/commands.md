@@ -1,5 +1,6 @@
 # Commands
 
+Contents: [Client config keys](#client-config-keys), [Class 1: session](#class-1-session), [Class 2: audio state](#class-2-audio-state), [Class 3: config](#class-3-config), [Class 4: talk and attention](#class-4-talk-and-attention), [Errors](#errors-on-any-command).
 Framing, types, codes and retries: [README.md](README.md). Every request may
 also get 400, 413, 500, 501 or 505; only the codes specific to a command are
 listed. Commands marked "session" get 440 without a registered session.
@@ -20,7 +21,7 @@ this client, resolved by the server (globals, link profile, client overrides).
 | `audio.sampleRate` | uint | Hz |
 | `audio.framesPerChunk` | uint | samples per RTP packet |
 | `ping.intervalMs` | uint | PING period, ms |
-| `jitter.<field>` | uint or list | every `JitterConfig` field (see the main README), e.g. `jitter.storeChunks`, `jitter.depthLevelsChunks` |
+| `jitter.<field>` | uint or list | every `JitterConfig` field (see [Configuration](../configuration.md#jitterconfig-libsrcjitterjitterbufferhpp)), e.g. `jitter.storeChunks`, `jitter.depthLevelsChunks` |
 | `groups` | list of gid | groups this client is a member of, in display order; empty if unknown |
 | `groups.<gid>.name` | text | display name of the group |
 | `groups.<gid>.mute` | bool | this client is muted in the group |

@@ -4,6 +4,8 @@ Arrow labels are short forms, not frames: `REGISTER [1]` is a REGISTER request
 with frame id 1, `0 [1]` its response with code 0. Full frames:
 [commands.md](commands.md).
 
+Contents: [Registration](#registration), [NAT port change](#nat-port-change), [Ping, server restart, no session](#ping-server-restart-no-session), [TCP drop without BYE](#tcp-drop-without-bye), [Mute with retry](#mute-with-retry-across-a-wifi-drop), [Crossing mute](#crossing-mute), [Config reload](#config-reload-and-conf-chg), [SEND-TO](#send-to), [ALARM](#alarm), [WebSocket upgrade](#websocket-upgrade).
+
 ## Registration
 
 ```mermaid
