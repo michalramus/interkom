@@ -70,3 +70,11 @@
 - **Admin protocol**: config editing over the protocol, and an event for an unknown client registering.
 - **Mix-tree optimisation**: fewer mixer/subtractor operations per sample, see [docs/mix-tree](docs/mix-tree/README.md).
 - **Permissions** (later, admin panel): who may listen/talk where; for now every group member may JOIN and TALK.
+
+## v2 model (phases 18–23)
+
+- **Config (server.hcl)**: `group "<name>" {}` declares groups. `client "<name>" { id = "<uuid>"; link; key "<group or client name>" { autoJoin; autoTalk } ... }` — keys are what the client's tray/display shows, in order; membership follows from keys. Names are unique within the config; the id only binds a beltpack to a client.
+- **State (state.hcl)**: per client per key `hear`, `talk`, `volume`, and `adhoc = true` for targets joined outside the configured keys. `autoJoin`/`autoTalk` are the start state when no entry exists. Talk and hear survive reconnects and server restarts.
+- **Protocol v2** (control over UDP on its own port, default 7700; WebSocket for browsers stays on TCP with the same port number; datagrams up to 8 KiB, IP fragmentation allowed): JOIN/LEAVE `target` (hear on/off), TALK/TALK-STOP `target` (talk on/off), SET-LISTEN-VOLUME `target volume`, ADD-KEY/REMOVE-KEY (server edits server.hcl, reloads, CONF-CHG), TALKERS (S→C: who talks to me, via group or direct). Targets are names. MUTE/UNMUTE, DEAF/UNDEAF, SEND-TO/SEND-STOP and `exclusive` are removed. Highest-client-frame-id rule stays. Session lives without TCP; the server learns the client address from its datagrams (same IP rule for RTP).
+- **Mix**: a listener hears, once each at the highest volume, every client talking to a group it hears or talking directly to it; never itself. A direct talk to a listener dims the rest of its mix by `dimDb` (default -12 dB). A client sends mic audio only while it talks to something; otherwise keepalives.
+- **No permissions**: live environment, anyone may join and talk anywhere; the admin panel edits config later.
