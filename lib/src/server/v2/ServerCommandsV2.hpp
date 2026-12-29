@@ -23,6 +23,7 @@ struct ServerCommandsV2Options {
     std::function<void(const std::string& line)> writeLog;
     LastRtpTimeFunction getLastRtpTime; // when the client's latest accepted RTP packet came in
     std::uint16_t serverRtpPort = 0;    // 0 means the config's rtpPort
+    std::chrono::milliseconds onlineWindow{5000}; // a client without any datagram for this long is offline
     // Runs a task after the current request was answered; empty runs it at once.
     std::function<void(std::function<void()> task)> post;
     std::string configPath; // server.hcl, for RELOAD, ADD-KEY and REMOVE-KEY

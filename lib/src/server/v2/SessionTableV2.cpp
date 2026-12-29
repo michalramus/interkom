@@ -110,8 +110,9 @@ std::vector<SessionV2> SessionTableV2::removeAll() {
     return removedSessions;
 }
 
-bool SessionTableV2::isOnline(const SessionV2& session, control::SteadyTime now, const LastRtpTimeFunction& getLastRtpTime) const {
-    return now - getLastActivity(session, getLastRtpTime) < kOnlineWindow;
+bool SessionTableV2::isOnline(const SessionV2& session, control::SteadyTime now, std::chrono::milliseconds onlineWindow,
+                              const LastRtpTimeFunction& getLastRtpTime) const {
+    return now - getLastActivity(session, getLastRtpTime) < onlineWindow;
 }
 
 std::vector<SessionV2> SessionTableV2::getSessions() const {

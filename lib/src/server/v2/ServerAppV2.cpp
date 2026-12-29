@@ -48,6 +48,7 @@ std::optional<std::string> ServerAppV2::start() {
     commandsOptions.writeLog = options_.writeLog;
     commandsOptions.getLastRtpTime = [this](const std::string& clientId) { return engine_.getLastRtpTime(clientId); };
     commandsOptions.serverRtpPort = receiver_.getLocalPort();
+    commandsOptions.onlineWindow = options_.onlineWindow;
     commandsOptions.post = [this](std::function<void()> task) { asio::post(ioContext_, std::move(task)); };
     commandsOptions.configPath = options_.configPath;
     commandsOptions.markConfigSeen = [this] { configWatcher_.syncToFile(); };

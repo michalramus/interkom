@@ -61,7 +61,8 @@ public:
                                          const LastRtpTimeFunction& getLastRtpTime);
     std::vector<SessionV2> removeAll();
     // Any control or RTP datagram within the online window.
-    bool isOnline(const SessionV2& session, control::SteadyTime now, const LastRtpTimeFunction& getLastRtpTime) const;
+    bool isOnline(const SessionV2& session, control::SteadyTime now, std::chrono::milliseconds onlineWindow,
+                  const LastRtpTimeFunction& getLastRtpTime) const;
     std::vector<SessionV2> getSessions() const;
     // Marks the session's client as known or unknown after a reload.
     void setClientName(const std::string& clientId, std::string name);
@@ -74,8 +75,6 @@ public:
     void storeFrameId(const std::string& clientId, StateKind kind, const std::string& target, std::uint32_t frameId);
     // TALK-STOP without target.
     void storeTalkAllFrameId(const std::string& clientId, std::uint32_t frameId);
-
-    static constexpr std::chrono::milliseconds kOnlineWindow{5000};
 
 private:
     // What the server keeps per client id across sessions.

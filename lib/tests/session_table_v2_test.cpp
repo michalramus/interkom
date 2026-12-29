@@ -78,8 +78,8 @@ void testExpiryAndOnlineCountRtp() {
         return clientId == kBenId ? std::optional<SteadyTime>(getTimeAt(290s)) : std::nullopt;
     };
     const SessionV2& anna = *table.findSessionByClientId(kAnnaId);
-    CHECK(table.isOnline(anna, getTimeAt(4999ms), kNoRtp) && !table.isOnline(anna, getTimeAt(5s), kNoRtp));
-    CHECK(table.isOnline(*table.findSessionByClientId(kBenId), getTimeAt(294s), benRtp));
+    CHECK(table.isOnline(anna, getTimeAt(4999ms), 5s, kNoRtp) && !table.isOnline(anna, getTimeAt(5s), 5s, kNoRtp));
+    CHECK(table.isOnline(*table.findSessionByClientId(kBenId), getTimeAt(294s), 5s, benRtp));
     CHECK(table.removeExpired(getTimeAt(299s), 300s, benRtp).empty());
     std::vector<SessionV2> expired = table.removeExpired(getTimeAt(300s), 300s, benRtp);
     CHECK(expired.size() == 1 && expired[0].key.clientId == kAnnaId);

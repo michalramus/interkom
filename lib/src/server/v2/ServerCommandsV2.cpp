@@ -606,7 +606,7 @@ RoutingV2 ServerCommandsV2::buildRouting() const {
     control::SteadyTime now = options_.getNow();
     for (const SessionV2& session : sessionTable_.getSessions()) {
         if (!session.isKnown) continue;
-        routingClients.push_back({session.key.clientId, session.name, sessionTable_.isOnline(session, now, options_.getLastRtpTime),
+        routingClients.push_back({session.key.clientId, session.name, sessionTable_.isOnline(session, now, options_.onlineWindow, options_.getLastRtpTime),
                                   keyStateDb_.getKeys(settings_, session.name)});
     }
     return RoutingV2(routingClients, settings_.server.dimDb);

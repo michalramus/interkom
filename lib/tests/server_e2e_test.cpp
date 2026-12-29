@@ -52,6 +52,12 @@ client "Cleo" {
 }
 )";
 constexpr std::uint16_t kFrames = 32;
+constexpr auto kOnlineWindow = 300ms;
+#ifdef __linux__
+const std::string kReconnectAddress = "127.0.0.2"; // the whole 127/8 is loopback on Linux only
+#else
+const std::string kReconnectAddress = "127.0.0.1";
+#endif
 constexpr auto kChunkPeriod = std::chrono::microseconds(2667);
 
 // Polls until the condition holds or the timeout passes.
@@ -113,7 +119,7 @@ struct Server {
         app = std::make_unique<v2::ServerAppV2>(
             controlIo, settings, *keyStateDb,
             v2::ServerAppV2Options{.configPath = configDir.configPath, .controlPort = 0, .rtpPort = 0, .configPollInterval = 20ms,
-                                   .isRealtime = false, .writeLog = [this](const std::string& line) {
+                                   .onlineWindow = kOnlineWindow, .isRealtime = false, .writeLog = [this](const std::string& line) {
                                        std::lock_guard lock(logMutex);
                                        logLines.push_back(line);
                                    }});
@@ -183,14 +189,15 @@ public:
         return sendRequest(command, {{"target", target}});
     }
 
-    // Stops all control and RTP datagrams, or starts them again from new ports.
-    void setOutOfRange(bool isOutOfRange) {
-        if (!isOutOfRange) {
-            controlSocket_.close();
-            CHECK(controlSocket_.open("127.0.0.1", 0));
-            isRtpPortChangeWanted_.store(true);
-        }
-        isPaused_.store(isOutOfRange);
+    // Stops all control and RTP datagrams.
+    void goOutOfRange() { isPaused_.store(true); }
+    // Starts control and RTP datagrams again from new ports on this address.
+    void comeBackInRange(const std::string& address) {
+        controlSocket_.close();
+        CHECK(controlSocket_.open(address, 0));
+        rtpAddress_ = address;
+        isRtpPortChangeWanted_.store(true);
+        isPaused_.store(false);
     }
     int getReceivedCount() const { return receivedCount_.load(); }
     // True once the latest mix packet holds the expected constant sample.
@@ -215,7 +222,7 @@ private:
         while (!isStopping_.load()) {
             if (isRtpPortChangeWanted_.exchange(false)) {
                 rtpSocket_.close();
-                CHECK(rtpSocket_.open("127.0.0.1", 0));
+                CHECK(rtpSocket_.open(rtpAddress_, 0));
             }
             if (!isPaused_.load()) rtpSocket_.sendTo(rtpEndpoint_, buildPacket(ssrc_, sequence++, timestamp, sampleValue_));
             timestamp += kFrames;
@@ -243,6 +250,7 @@ private:
     std::atomic<bool> isStopping_{false};
     std::atomic<bool> isPaused_{false};
     std::atomic<bool> isRtpPortChangeWanted_{false};
+    std::string rtpAddress_ = "127.0.0.1"; // written before isRtpPortChangeWanted_ is set
     std::atomic<int> firstSample_{0};
     std::atomic<int> lastSample_{0};
     std::atomic<int> receivedCount_{0};
@@ -278,14 +286,22 @@ void testGroupTalkLeaveDimAndOutOfRange() {
 
     CHECK(anna.sendStateCommand("JOIN-2-1", "Stage").starts_with("0~JOIN-2-1-"));
     CHECK(anna.hearsSample(2000 + 4000));
-    anna.setOutOfRange(true);
-    std::this_thread::sleep_for(3s);
-    anna.setOutOfRange(false);
+
+    // Out of range for longer than the online window: Anna's direct talk no longer dims Ben's mix.
+    CHECK(anna.sendStateCommand("TALK-2-3", "Ben").starts_with("0~TALK-2-3-"));
+    CHECK(ben.hearsSample(1000 + 1000));
+    anna.goOutOfRange();
+    std::this_thread::sleep_for(kOnlineWindow * 2);
+    CHECK(ben.hearsSample(4000));
+
+    // Back from new ports, and on Linux a new IP: the session moves and the mix follows.
+    anna.comeBackInRange(kReconnectAddress);
     CHECK(anna.sendRequest("PING-1-2", {}) == "0~PING-1-2-0");
+    CHECK(waitUntil([&] { return server.countLogLines("client Anna: moved") == 1; }));
     const int receivedCount = anna.getReceivedCount();
     CHECK(waitUntil([&] { return anna.getReceivedCount() > receivedCount + 10; }));
     CHECK(anna.hearsSample(2000 + 4000));
-    CHECK(ben.hearsSample(1000 + 4000));
+    CHECK(ben.hearsSample(1000 + 1000));
 }
 
 void testConfigFileChangeIsReloaded() {

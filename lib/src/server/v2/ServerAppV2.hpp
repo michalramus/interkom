@@ -28,6 +28,7 @@ struct ServerAppV2Options {
     std::optional<std::uint16_t> rtpPort;     // 0 picks a free port
     std::chrono::milliseconds tickInterval{50};
     std::chrono::milliseconds configPollInterval{1000};
+    std::chrono::milliseconds onlineWindow{5000}; // a client without any datagram for this long is offline
     bool isRealtime = true; // raises the mix thread's priority
     std::function<void(const std::string& line)> writeLog;
 };
