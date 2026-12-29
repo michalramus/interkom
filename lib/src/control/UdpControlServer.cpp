@@ -1,5 +1,6 @@
 #include "control/UdpControlServer.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -116,16 +117,16 @@ void UdpControlServer::onWebSocketClosed(ConnectionId connectionId) {
 
 void UdpControlServer::handleMessage(const PeerRef& peer, std::string_view text) {
     if (isUdpPeer(peer) && !protocol::hasRaptorPrefix(text)) return;
-    protocol::DecodeResult decoded = protocol::decodeDatagram(text);
-    if (!decoded.isOk()) {
-        if (decoded.error->isAnswerable()) sendText(peer, protocol::encodeV2(protocol::makeErrorResponseV2(*decoded.error)));
+    protocol::DecodeResult decodedFrame = protocol::decodeDatagram(text);
+    if (!decodedFrame.isOk()) {
+        if (decodedFrame.error->isAnswerable()) sendText(peer, protocol::encodeV2(protocol::makeErrorResponseV2(*decodedFrame.error)));
         return;
     }
-    if (decoded.frame->isResponse()) {
-        handleResponse(std::move(*decoded.frame));
+    if (decodedFrame.frame->isResponse()) {
+        handleResponse(peer, std::move(*decodedFrame.frame));
         return;
     }
-    handleRequest(peer, *decoded.frame);
+    handleRequest(peer, *decodedFrame.frame);
 }
 
 void UdpControlServer::handleRequest(const PeerRef& peer, const protocol::Frame& request) {
@@ -152,9 +153,18 @@ void UdpControlServer::handleRequest(const PeerRef& peer, const protocol::Frame&
     sendText(peer, std::move(responseText));
 }
 
-void UdpControlServer::handleResponse(protocol::Frame response) {
+void UdpControlServer::handleResponse(const PeerRef& peer, protocol::Frame response) {
     auto handleIt = requestHandlesByFrameId_.find(response.frameId);
     if (handleIt == requestHandlesByFrameId_.end()) return;
+    const PendingRequest& pendingRequest = pendingRequests_.at(handleIt->second);
+    bool isSameCommand = response.commandClass == pendingRequest.request.commandClass && response.commandId == pendingRequest.request.commandId &&
+                         response.command == pendingRequest.request.command;
+    std::optional<PeerRef> sessionPeer = handler_->getSessionPeer(pendingRequest.session);
+    bool isFromSessionPeer = peer == sessionPeer || std::find(pendingRequest.sentPeers.begin(), pendingRequest.sentPeers.end(), peer) != pendingRequest.sentPeers.end();
+    if (!isSameCommand || !isFromSessionPeer) {
+        ++ignoredResponseCount_;
+        return;
+    }
     finishRequest(handleIt->second, std::move(response));
 }
 
@@ -254,6 +264,9 @@ void UdpControlServer::transmitRequest(RequestHandle requestHandle, PendingReque
         requestHandlesByFrameId_[pendingRequest.request.frameId] = requestHandle;
     }
     pendingRequest.lastPeer = peer;
+    if (std::find(pendingRequest.sentPeers.begin(), pendingRequest.sentPeers.end(), peer) == pendingRequest.sentPeers.end()) {
+        pendingRequest.sentPeers.push_back(peer);
+    }
     sendText(peer, protocol::encodeV2(pendingRequest.request));
 }
 

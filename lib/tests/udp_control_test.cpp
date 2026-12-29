@@ -229,9 +229,9 @@ struct UdpClient {
 // The frame id of a frame's text.
 std::uint32_t getFrameId(const std::optional<std::string>& text) {
     CHECK(text.has_value());
-    protocol::DecodeResult decoded = protocol::decodeDatagram(*text);
-    CHECK(decoded.isOk());
-    return decoded.frame->frameId;
+    protocol::DecodeResult decodedFrame = protocol::decodeDatagram(*text);
+    CHECK(decodedFrame.isOk());
+    return decodedFrame.frame->frameId;
 }
 
 protocol::Frame makeRequest(std::string command, std::uint32_t commandClass, std::uint32_t commandId) {
@@ -415,6 +415,33 @@ void testResponsesMatchedByFrameId() {
     client.sendText("RAPTOR:2:" + std::to_string(volumeFrameId) + "|422~SET-VOLUME-4-1-0");
     CHECK(fixture.waitUntil([&] { return volumeResult->response.has_value(); }));
     CHECK(fixture.runOnServer([&] { return volumeResult->response->responseCode == 422u; }));
+}
+
+void testMismatchedResponsesIgnored() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    UdpClient strangerClient(fixture.server.getLocalPort());
+    UdpClient movedClient(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), result);
+    std::uint32_t frameId = getFrameId(client.receiveText());
+    auto getIgnoredCount = [&] { return fixture.runOnServer([&] { return fixture.server.getIgnoredResponseCount(); }); };
+
+    // A response with another command name or from another peer does not answer.
+    client.sendText(makeOkText(frameId, "SET-VOLUME-4-1"));
+    CHECK(fixture.waitUntil([&] { return fixture.server.getIgnoredResponseCount() == 1; }));
+    strangerClient.sendText(makeOkText(frameId, "SET-GAIN-4-2"));
+    CHECK(fixture.waitUntil([&] { return fixture.server.getIgnoredResponseCount() == 2; }));
+    CHECK(!fixture.isCalled(result));
+
+    // After the session moved, the old and the new peer both answer.
+    fixture.setSessionPeer(kSessionAnna, movedClient.getPeer());
+    fixture.advanceClock(1000ms);
+    CHECK(getFrameId(movedClient.receiveText()) == frameId);
+    client.sendText(makeOkText(frameId, "SET-GAIN-4-2"));
+    CHECK(fixture.waitUntil([&] { return result->response.has_value(); }));
+    CHECK(getIgnoredCount() == 2);
 }
 
 void testRequestsFollowSessionPeer() {
@@ -654,6 +681,7 @@ int main() {
     testStateDelivery();
     testLatestDelivery();
     testResponsesMatchedByFrameId();
+    testMismatchedResponsesIgnored();
     testRequestsFollowSessionPeer();
     testCancelAndDropRequests();
     testCancelSuppressesCallbackWithoutPeer();

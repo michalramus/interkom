@@ -80,6 +80,8 @@ public:
     std::size_t getPendingRequestCount() const { return pendingRequests_.size(); }
     // The frame id of the request's latest send, or 0 if it is not pending.
     std::uint32_t getLatestFrameId(RequestHandle requestHandle) const;
+    // How many responses were dropped for a wrong command name or a wrong sender.
+    std::size_t getIgnoredResponseCount() const { return ignoredResponseCount_; }
     // Closes a WebSocket peer; UDP peers have nothing to close.
     void closePeer(const PeerRef& peer);
 
@@ -92,6 +94,7 @@ private:
         SteadyTime firstSendTime;
         SteadyTime nextSendTime;
         std::optional<PeerRef> lastPeer;
+        std::vector<PeerRef> sentPeers; // every peer the request went to
         std::vector<std::uint32_t> attemptFrameIds;
     };
 
@@ -104,7 +107,7 @@ private:
     void schedulePoll();
     void handleMessage(const PeerRef& peer, std::string_view text);
     void handleRequest(const PeerRef& peer, const protocol::Frame& request);
-    void handleResponse(protocol::Frame response);
+    void handleResponse(const PeerRef& peer, protocol::Frame response);
     void checkPendingRequests(SteadyTime now);
     void transmitRequest(RequestHandle requestHandle, PendingRequest& pendingRequest, const PeerRef& peer, SteadyTime now);
     void endAllPendingRequests();
@@ -127,6 +130,7 @@ private:
     RequestHandle nextRequestHandle_ = 1;
     std::map<RequestHandle, PendingRequest> pendingRequests_;
     std::map<std::uint32_t, RequestHandle> requestHandlesByFrameId_;
+    std::size_t ignoredResponseCount_ = 0;
     std::set<RequestHandle> deferredHandles_; // requests whose empty callback is posted but not yet called
 };
 
