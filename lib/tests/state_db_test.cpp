@@ -288,7 +288,7 @@ void testDescribe() {
 }
 
 void testExampleFile() {
-    StateLoadResult loaded = StateDb::loadFile(std::string(INTERKOM_SOURCE_DIR) + "/config/state.hcl");
+    StateLoadResult loaded = StateDb::loadFile(std::string(INTERKOM_SOURCE_DIR) + "/lib/tests/data/state_v1.hcl");
     if (!loaded.isOk()) {
         std::cerr << *loaded.error << "\n";
     }

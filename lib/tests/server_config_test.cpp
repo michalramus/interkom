@@ -296,14 +296,14 @@ void loadFileSetsConfigDir() {
 }
 
 void exampleFileLoadsAndValidates() {
-    const std::string path = std::string(INTERKOM_SOURCE_DIR) + "/config/server.hcl";
+    const std::string path = std::string(INTERKOM_SOURCE_DIR) + "/lib/tests/data/server_v1.hcl";
     ServerLoadResult result = ServerConfigFile::loadFile(path);
     if (!result.isOk()) {
         std::cerr << *result.error << "\n";
     }
     CHECK(result.isOk());
     CHECK(!validate(*result.settings).has_value());
-    CHECK(result.settings->configDir == std::string(INTERKOM_SOURCE_DIR) + "/config");
+    CHECK(result.settings->configDir == std::string(INTERKOM_SOURCE_DIR) + "/lib/tests/data");
     CHECK(!result.settings->clients.empty() && !result.settings->groups.empty());
     CHECK(hasText(describeServerSettings(*result.settings), "ethernet"));
     CHECK(hasText(describeServerSettings(*result.settings), "dsp input hp 80 Hz, comp -20 dB 3:1, lim -1 dB"));
