@@ -371,6 +371,26 @@ void testStateDelivery() {
     CHECK(!client.receiveText(30ms));
 }
 
+void testStateDeliveryForgetsOldAttempts() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("TALK", 2, 3), result);
+    std::uint32_t firstFrameId = getFrameId(client.receiveText());
+    std::uint32_t latestFrameId = firstFrameId;
+    for (int resendCount = 0; resendCount < 16; ++resendCount) {
+        fixture.advanceClock(1000ms);
+        latestFrameId = getFrameId(client.receiveText());
+    }
+
+    // An attempt older than 15 s no longer answers the request.
+    client.sendText(makeOkText(firstFrameId, "TALK-2-3"));
+    client.sendText(makeOkText(latestFrameId, "TALK-2-3"));
+    CHECK(fixture.waitUntil([&] { return result->response.has_value(); }));
+    CHECK(fixture.runOnServer([&] { return result->response->frameId; }) == latestFrameId);
+}
+
 void testLatestDelivery() {
     ServerFixture fixture;
     UdpClient client(fixture.server.getLocalPort());
@@ -679,6 +699,7 @@ int main() {
     testResendDelivery();
     testOnceDelivery();
     testStateDelivery();
+    testStateDeliveryForgetsOldAttempts();
     testLatestDelivery();
     testResponsesMatchedByFrameId();
     testMismatchedResponsesIgnored();

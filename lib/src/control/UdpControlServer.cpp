@@ -210,7 +210,7 @@ void UdpControlServer::cancelRequest(RequestHandle requestHandle) {
     deferredHandles_.erase(requestHandle);
     auto pendingIt = pendingRequests_.find(requestHandle);
     if (pendingIt == pendingRequests_.end()) return;
-    for (std::uint32_t frameId : pendingIt->second.attemptFrameIds) requestHandlesByFrameId_.erase(frameId);
+    for (const SendAttempt& attempt : pendingIt->second.attempts) requestHandlesByFrameId_.erase(attempt.frameId);
     pendingRequests_.erase(pendingIt);
 }
 
@@ -224,8 +224,8 @@ void UdpControlServer::dropSessionRequests(const SessionKey& session) {
 
 std::uint32_t UdpControlServer::getLatestFrameId(RequestHandle requestHandle) const {
     auto pendingIt = pendingRequests_.find(requestHandle);
-    if (pendingIt == pendingRequests_.end() || pendingIt->second.attemptFrameIds.empty()) return 0;
-    return pendingIt->second.attemptFrameIds.back();
+    if (pendingIt == pendingRequests_.end() || pendingIt->second.attempts.empty()) return 0;
+    return pendingIt->second.attempts.back().frameId;
 }
 
 void UdpControlServer::closePeer(const PeerRef& peer) {
@@ -254,13 +254,17 @@ void UdpControlServer::checkPendingRequests(SteadyTime now) {
 
 // TCP does not lose frames, so a WebSocket peer gets a request again only after a move.
 void UdpControlServer::transmitRequest(RequestHandle requestHandle, PendingRequest& pendingRequest, const PeerRef& peer, SteadyTime now) {
-    bool isFirstSend = pendingRequest.attemptFrameIds.empty();
+    bool isFirstSend = pendingRequest.attempts.empty();
     bool isMoved = pendingRequest.lastPeer != peer;
     pendingRequest.nextSendTime = now + config_.resendInterval;
     if (!isFirstSend && !isUdpPeer(peer) && !isMoved) return;
     if (isFirstSend || pendingRequest.delivery == protocol::Delivery::State) {
+        while (!pendingRequest.attempts.empty() && now - pendingRequest.attempts.front().sendTime >= config_.attemptLifetime) {
+            requestHandlesByFrameId_.erase(pendingRequest.attempts.front().frameId);
+            pendingRequest.attempts.pop_front();
+        }
         pendingRequest.request.frameId = takeFrameId();
-        pendingRequest.attemptFrameIds.push_back(pendingRequest.request.frameId);
+        pendingRequest.attempts.push_back(SendAttempt{pendingRequest.request.frameId, now});
         requestHandlesByFrameId_[pendingRequest.request.frameId] = requestHandle;
     }
     pendingRequest.lastPeer = peer;
@@ -274,7 +278,7 @@ void UdpControlServer::finishRequest(RequestHandle requestHandle, std::optional<
     auto pendingIt = pendingRequests_.find(requestHandle);
     if (pendingIt == pendingRequests_.end()) return;
     DeliveryCallback onResponse = std::move(pendingIt->second.onResponse);
-    for (std::uint32_t frameId : pendingIt->second.attemptFrameIds) requestHandlesByFrameId_.erase(frameId);
+    for (const SendAttempt& attempt : pendingIt->second.attempts) requestHandlesByFrameId_.erase(attempt.frameId);
     pendingRequests_.erase(pendingIt);
     onResponse(std::move(response));
 }

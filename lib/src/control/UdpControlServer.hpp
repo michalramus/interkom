@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -49,6 +50,7 @@ struct UdpControlServerConfig {
     std::chrono::milliseconds requestTimeout{5000}; // once and resend requests fail after this
     std::chrono::milliseconds pollInterval{50};     // how often pending requests are checked
     std::chrono::milliseconds tickInterval{1000};
+    std::chrono::milliseconds attemptLifetime{15000}; // a state request forgets older frame ids
     ResponseCacheConfig cache;
     std::function<SteadyTime()> getNow; // empty means the steady clock
 };
@@ -86,6 +88,11 @@ public:
     void closePeer(const PeerRef& peer);
 
 private:
+    struct SendAttempt {
+        std::uint32_t frameId = 0;
+        SteadyTime sendTime;
+    };
+
     struct PendingRequest {
         SessionKey session;
         protocol::Frame request;
@@ -95,7 +102,7 @@ private:
         SteadyTime nextSendTime;
         std::optional<PeerRef> lastPeer;
         std::vector<PeerRef> sentPeers; // every peer the request went to
-        std::vector<std::uint32_t> attemptFrameIds;
+        std::deque<SendAttempt> attempts; // oldest first
     };
 
     void onWebSocketMessage(ConnectionId connectionId, std::string text) override;
