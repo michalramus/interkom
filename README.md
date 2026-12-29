@@ -21,7 +21,7 @@ is found.
 ```sh
 interkom-server --config <file>
 interkom-server --check-config <file>
-interkom-client-cli [--config <file>] --server-rtp-port <port> [--ssrc <n>] <server-ip>
+interkom-client-cli --config <file>
 interkom-client-cli --check-config <file>
 ```
 
@@ -42,37 +42,33 @@ Who hears whom comes from the `server.hcl` groups and the mute, deaf and volume 
 `state.hcl`, read at start. A client id that is not in `server.hcl` still registers, is
 logged and recorded in `state.hcl`, but is neither mixed nor sent anything.
 
-`interkom-client-cli` does not speak the protocol yet: it sends its mic to
-`<server-ip>:<server-rtp-port>` with `--ssrc` (random if omitted, printed at start) and
-receives on `client.rtpPort` of its `client.hcl` (0 picks a free port and prints it).
-Until it registers itself, register it by hand with `nc`. It still sends its mic from one
-socket and listens on another, so a learned port would point at its mic socket: register
-it with `rtpPort` (fixed port, as below) until phase 12. A learned-port REGISTER leaves
-out `rtpPort` and has argc 6:
-`RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:<idA>~ssrc:1001~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef`;
-the stats line shows `to none` until the client's first RTP packet, then its source.
+`interkom-client-cli` speaks the session protocol: it registers, applies the config the
+server sends, and runs the audio path (mic to the server, the server's mix to the speaker)
+from the local IP of its TCP connection. `client.rtpPort` is the local UDP port (0 picks a
+free one; `fixedRtpPort = true` also tells the server to send there). The media is muted
+when the client is muted in every group it is in. It reads commands from stdin, one per line:
+`mute|unmute|deaf|undeaf [groupId]` (all groups without an id), `talk client <id> [exclusive]`,
+`talk group <id> [exclusive]`, `stop`, `alarm <clientId> <seconds>`, `volume <0..200>`,
+`gain <0..200>` (applied and saved to client.hcl), `status` and `quit`. Events print as one line
+each: `[conn]`, `[conf]`, `[state]`, `[alarm]`, `[media]`, `[error]`. ctrl-c or `quit` sends BYE.
+If the audio device cannot be opened the control side keeps running and prints an `[error]`.
 
-Two clients on loopback, ids as in `config/server.hcl` (`<idA>` Anna, `<idB>` Ben), each
-`client.hcl` with `rtpPort` 6001 and 6002. On macOS the AirPlay receiver holds port 7000:
-set `controlPort` to e.g. 7100 or turn AirPlay Receiver off.
+Two clients on loopback: `a.hcl` and `b.hcl` hold the ids of Anna and Ben from
+`config/server.hcl` (the `client` blocks) and the server address, e.g.
+`client { id = "<idA>"  serverHost = "127.0.0.1"  serverPort = 7000 }`. On macOS the AirPlay
+receiver holds port 7000: set `controlPort` to e.g. 7100 (in both) or turn AirPlay Receiver off.
 
 ```sh
 ./build/debug/server/interkom-server --config config/server.hcl
-nc 127.0.0.1 7000   # paste, then keep nc open:
-RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:<idA>~rtpPort:6001~ssrc:1001~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef
-nc 127.0.0.1 7000   # in a second terminal:
-RAPTOR:1:1|REGISTER-1-1-7~type:desktop~clientId:<idB>~rtpPort:6002~ssrc:1002~link:ethernet~appVersion:2.0.0~instance:0123456789abcdef
-./build/debug/client/interkom-client-cli --config a.hcl --server-rtp-port 5004 --ssrc 1001 127.0.0.1
-./build/debug/client/interkom-client-cli --config b.hcl --server-rtp-port 5004 --ssrc 1002 127.0.0.1
+./build/debug/client/interkom-client-cli --config a.hcl   # terminal 2
+./build/debug/client/interkom-client-cli --config b.hcl   # terminal 3
 ```
 
-Each REGISTER is answered with `RAPTOR:1:1|0~REGISTER-1-1-<n>~serverRtpPort:5004~...`.
-The session lasts `sessionTimeoutS` (5 min) without PING; send
-`RAPTOR:1:2|PING-1-2-1~clientId:<idA>` to keep it. A hears B and the other way round.
-Send `RAPTOR:1:3|BYE-1-3-1~clientId:<idA>` in A's `nc`: A gets nothing more and B no
-longer hears A. Set `mute = true` for B in `state.hcl` and restart the server: A no
-longer hears B. Set `deaf = true` for A: the server sends A nothing (`sent 0`). Stop
-the server with ctrl-c (SIGINT or SIGTERM).
+Both print `[conn] connected`, `[conf]` and `[media]`; A and B hear each other. In A's
+terminal: `status`, then `mute stage` (B no longer hears A; `[state] stage mute on ...`),
+`unmute stage`, `deaf stage` (A hears nothing), `talk group stage`, `stop`,
+`alarm <idB> 3` (B plays the alarm tone and prints `[alarm] from <idA> 3s`).
+Stop the server with ctrl-c (SIGINT or SIGTERM).
 
 Mute over the protocol: in A's `nc` send `RAPTOR:1:5|MUTE-2-5-1~group:<gid>` with a
 group A is in. The answer carries A's mute state in all its groups, e.g.
