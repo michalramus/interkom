@@ -1,5 +1,7 @@
 #include "control/WebSocket.hpp"
 
+#include "protocol/Frame.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -36,6 +38,15 @@ bool hasToken(std::string_view headerValue, std::string_view token) {
         headerValue.remove_prefix(commaIndex + 1);
     }
     return false;
+}
+
+// True if a close frame payload is empty or a valid code with a UTF-8 reason.
+bool isValidClosePayload(std::string_view payload) {
+    if (payload.empty()) return true;
+    if (payload.size() < 2) return false;
+    std::uint16_t code = static_cast<std::uint16_t>((static_cast<unsigned char>(payload[0]) << 8) | static_cast<unsigned char>(payload[1]));
+    bool isValidCode = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999);
+    return isValidCode && protocol::isValidUtf8(payload.substr(2));
 }
 
 } // namespace
@@ -233,6 +244,14 @@ std::vector<Message> FrameParser::feed(std::string_view bytes) {
         message.payload = buffered_.substr(payloadOffset, payloadLength);
         for (std::size_t i = 0; i < message.payload.size(); ++i) message.payload[i] ^= buffered_[maskOffset + (i % 4)];
         buffered_.erase(0, payloadOffset + payloadLength);
+        if (frameOpcode == opcode::kClose && !isValidClosePayload(message.payload)) {
+            setError(closecode::kProtocolError);
+            break;
+        }
+        if (frameOpcode == opcode::kText && !protocol::isValidUtf8(message.payload)) {
+            setError(closecode::kInvalidPayload);
+            break;
+        }
         messages.push_back(std::move(message));
     }
     return messages;

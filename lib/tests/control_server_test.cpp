@@ -349,6 +349,25 @@ void testWebSocketCloseIsEchoed() {
     CHECK(client.readUntilClosed().has_value());
 }
 
+void testWebSocketInvalidUtf8ClosesWith1007() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeTextMessage("\xC0\xAF"));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1007);
+    CHECK(client.readUntilClosed().has_value());
+}
+
+void testWebSocketBadCloseCodeClosesWith1002() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    client.sendText(makeMaskedFrame(0x88, std::string("\x03\xED", 2)));
+    std::optional<websocket::Message> response = readWsFrame(client);
+    CHECK(response && getCloseCode(*response) == 1002);
+}
+
 void testWebSocketWrongPathGets404() {
     ServerFixture fixture;
     TestClient client(fixture.server.getLocalPort());
@@ -758,6 +777,8 @@ int main() {
     testWebSocketRegisterAndPing();
     testWebSocketPingGetsPong();
     testWebSocketCloseIsEchoed();
+    testWebSocketInvalidUtf8ClosesWith1007();
+    testWebSocketBadCloseCodeClosesWith1002();
     testWebSocketWrongPathGets404();
     testWebSocketBadUpgradeGets400();
     testWebSocketHeaderOverLimitGets400();

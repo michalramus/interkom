@@ -26,6 +26,7 @@ namespace closecode {
 constexpr std::uint16_t kNormal = 1000;
 constexpr std::uint16_t kProtocolError = 1002;
 constexpr std::uint16_t kUnsupportedData = 1003;
+constexpr std::uint16_t kInvalidPayload = 1007;
 constexpr std::uint16_t kMessageTooBig = 1009;
 } // namespace closecode
 

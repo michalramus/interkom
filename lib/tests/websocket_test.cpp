@@ -5,6 +5,7 @@
 
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -187,6 +188,35 @@ void testParseBadControlFrames() {
     CHECK(unknownOpcode.getErrorCode() == closecode::kProtocolError);
 }
 
+void testParseInvalidUtf8TextIsInvalidPayload() {
+    for (const char* badText : {"\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xC3", "\xFF"}) {
+        FrameParser parser;
+        CHECK(parser.feed(makeTextFrame(badText)).empty());
+        CHECK(parser.getErrorCode() == closecode::kInvalidPayload);
+    }
+    FrameParser validParser;
+    CHECK(validParser.feed(makeTextFrame("z\xC5\xBC\xF0\x9F\x98\x80")).size() == 1);
+    CHECK(validParser.getErrorCode() == 0);
+}
+
+void testParseCloseFramePayloadRules() {
+    auto parseClose = [](const std::string& payload) {
+        FrameParser parser;
+        std::vector<Message> messages = parser.feed(makeClientFrame(0x88, payload));
+        return std::make_pair(messages.size(), parser.getErrorCode());
+    };
+    CHECK(parseClose("") == std::make_pair(std::size_t(1), std::uint16_t(0)));
+    CHECK(parseClose(std::string("\x03\xE8", 2)) == std::make_pair(std::size_t(1), std::uint16_t(0)));
+    CHECK(parseClose(std::string("\x03\xE8" "bye", 5)) == std::make_pair(std::size_t(1), std::uint16_t(0)));
+    CHECK(parseClose(std::string("\x0B\xB8", 2)) == std::make_pair(std::size_t(1), std::uint16_t(0)));
+    CHECK(parseClose(std::string("\x03", 1)) == std::make_pair(std::size_t(0), closecode::kProtocolError));
+    for (std::uint16_t badCode : {0, 999, 1004, 1005, 1006, 1012, 2999, 5000}) {
+        std::string payload{static_cast<char>(badCode >> 8), static_cast<char>(badCode & 0xFF)};
+        CHECK(parseClose(payload) == std::make_pair(std::size_t(0), closecode::kProtocolError));
+    }
+    CHECK(parseClose(std::string("\x03\xE8\xC0\xAF", 4)) == std::make_pair(std::size_t(0), closecode::kProtocolError));
+}
+
 void testBuildFrames() {
     CHECK(buildFrame(opcode::kText, "hi") == std::string("\x81\x02hi"));
     std::string medium = buildFrame(opcode::kText, std::string(126, 'a'));
@@ -214,6 +244,8 @@ int main() {
     testParseOversizedIsTooBig();
     testParseFragmentedAndBinaryAreUnsupported();
     testParseBadControlFrames();
+    testParseInvalidUtf8TextIsInvalidPayload();
+    testParseCloseFramePayloadRules();
     testBuildFrames();
     std::cout << "websocket_test ok\n";
     return 0;
