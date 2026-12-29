@@ -350,6 +350,12 @@ DecodeResult decodeWithRules(std::string_view line, const DecodeRules& rules) {
     frame.commandClass = parsedName->commandClass;
     frame.commandId = parsedName->commandId;
 
+    if (!isResponse) {
+        std::optional<std::string_view> knownName = rules.findName(frame.commandClass, frame.commandId);
+        if (!knownName || frame.commandClass == 0) return fail(code::kUnknownCommand, "unknown command");
+        if (*knownName != frame.command) return fail(code::kBadFrame, "name does not match class and id");
+    }
+
     std::unordered_set<std::string_view> seenKeys;
     for (std::size_t index = nameIndex + 1; index < tokens.size(); ++index) {
         std::string_view token = tokens[index];
@@ -366,12 +372,6 @@ DecodeResult decodeWithRules(std::string_view line, const DecodeRules& rules) {
     }
     if (frame.args.size() != parsedName->argc) {
         return fail(code::kBadFrame, "argc " + std::to_string(parsedName->argc) + " but " + std::to_string(frame.args.size()) + " args");
-    }
-
-    if (!isResponse) {
-        std::optional<std::string_view> knownName = rules.findName(frame.commandClass, frame.commandId);
-        if (!knownName || frame.commandClass == 0) return fail(code::kUnknownCommand, "unknown command");
-        if (*knownName != frame.command) return fail(code::kBadFrame, "name does not match class and id");
     }
 
     DecodeResult result;

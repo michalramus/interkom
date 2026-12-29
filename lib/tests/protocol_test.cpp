@@ -436,6 +436,9 @@ void testDatagramTooLong() {
 void testDatagramCommandChecks() {
     CHECK(decodeDatagram("RAPTOR:2:4|MUTE-2-5-0").error->code == 400);
     CHECK(decodeDatagram("RAPTOR:2:4|JOIN-2-9-0").error->code == 501);
+    CHECK(decodeDatagram("RAPTOR:2:4|JOIN-2-9-1").error->code == 501);
+    CHECK(decodeDatagram("RAPTOR:2:4|JOIN-2-9-2~a:1~a:2").error->code == 501);
+    CHECK(decodeDatagram("RAPTOR:2:4|MUTE-2-5-1~a:\\x").error->code == 400);
     CHECK(decodeDatagram("RAPTOR:2:4|TALK-STOP-2-4-0").isOk());
     DecodeResult v1Frame = decodeDatagram("RAPTOR:1:7|PING-1-2-1~clientId:a");
     CHECK(v1Frame.error->code == 505 && v1Frame.error->frameId == 7);
