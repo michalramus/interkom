@@ -42,6 +42,7 @@ struct UpgradeRequest {
     Status status = Status::Incomplete;
     std::size_t headerBytes = 0; // bytes up to and including the blank line
     std::string clientKey;
+    std::string origin; // the Origin header, empty if absent
 };
 
 // Parses an HTTP request header block; Incomplete until the blank line arrived.

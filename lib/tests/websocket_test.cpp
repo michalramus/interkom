@@ -135,6 +135,15 @@ void testUpgradeUnsupportedVersionReply() {
     CHECK(reply.find("Sec-WebSocket-Version: 13\r\n") != std::string::npos);
 }
 
+void testUpgradeReportsOrigin() {
+    CHECK(parseUpgradeRequest(kGoodRequest, "/raptor").origin.empty());
+    std::string text = kGoodRequest;
+    text.insert(text.size() - 2, "Origin: https://example.com\r\n");
+    UpgradeRequest request = parseUpgradeRequest(text, "/raptor");
+    CHECK(request.status == UpgradeRequest::Status::Ok);
+    CHECK(request.origin == "https://example.com");
+}
+
 void testUpgradeTargetMayHaveQuery() {
     std::string text = kGoodRequest;
     text.replace(text.find("/raptor"), 7, "/raptor?token=1&a=b");
@@ -280,6 +289,7 @@ int main() {
     testUpgradeKeyMustBeSixteenBytesOfBase64();
     testUpgradeDuplicateKeyOrVersionIsBadRequest();
     testUpgradeUnsupportedVersionReply();
+    testUpgradeReportsOrigin();
     testUpgradeTargetMayHaveQuery();
     testUpgradeWrongPathIsNotFound();
     testParseMaskedText();

@@ -171,6 +171,7 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
     bool hasKeyHeader = false;
     bool isDuplicate = false;
     std::string clientKey;
+    std::string origin;
     std::string_view remaining = lineEnd == std::string_view::npos ? std::string_view() : headerBlock.substr(lineEnd + 2);
     while (!remaining.empty()) {
         std::size_t nextEnd = remaining.find("\r\n");
@@ -187,6 +188,8 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
             isDuplicate = isDuplicate || hasVersionHeader;
             hasVersionHeader = true;
             isVersionSupported = headerValue == "13";
+        } else if (headerName == "origin") {
+            origin = std::string(headerValue);
         } else if (headerName == "sec-websocket-key") {
             isDuplicate = isDuplicate || hasKeyHeader;
             hasKeyHeader = true;
@@ -201,6 +204,7 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
     if (!isValidClientKey(clientKey)) return request;
     request.status = UpgradeRequest::Status::Ok;
     request.clientKey = std::move(clientKey);
+    request.origin = std::move(origin);
     return request;
 }
 
