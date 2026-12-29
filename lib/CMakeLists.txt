@@ -32,15 +32,10 @@ add_library(interkom_core STATIC
     src/rtp/ClientRtpSocket.cpp
     src/client/ClientMedia.cpp
     src/protocol/Frame.cpp
-    src/control/SessionRegistry.cpp
     src/control/WebSocket.cpp
     src/control/ControlServer.cpp
     src/control/ResponseCache.cpp
     src/control/UdpControlServer.cpp
-    src/control/ServerProtocol.cpp
-    src/server/ServerCommands.cpp
-    src/server/ServerCore.cpp
-    src/server/ServerReloader.cpp
     src/server/v2/RoutingV2.cpp
     src/server/v2/SessionTableV2.cpp
     src/server/v2/ServerCommandsV2.cpp

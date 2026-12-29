@@ -93,50 +93,25 @@ target_link_libraries(routing_input_test PRIVATE interkom_core)
 target_compile_options(routing_input_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME routing_input COMMAND routing_input_test)
 
-add_executable(session_registry_test session_registry_test.cpp)
-target_link_libraries(session_registry_test PRIVATE interkom_core)
-target_compile_options(session_registry_test PRIVATE ${INTERKOM_WARNINGS})
-add_test(NAME session_registry COMMAND session_registry_test)
-
 add_executable(websocket_test websocket_test.cpp)
 target_link_libraries(websocket_test PRIVATE interkom_core)
 target_compile_options(websocket_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME websocket COMMAND websocket_test)
-
-add_executable(control_server_test control_server_test.cpp)
-target_link_libraries(control_server_test PRIVATE interkom_core Threads::Threads)
-target_compile_options(control_server_test PRIVATE ${INTERKOM_WARNINGS})
-add_test(NAME control_server COMMAND control_server_test)
 
 add_executable(udp_control_test udp_control_test.cpp)
 target_link_libraries(udp_control_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(udp_control_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME udp_control COMMAND udp_control_test)
 
-add_executable(server_core_test server_core_test.cpp)
-target_link_libraries(server_core_test PRIVATE interkom_core)
-target_compile_options(server_core_test PRIVATE ${INTERKOM_WARNINGS})
-add_test(NAME server_core COMMAND server_core_test)
-
 add_executable(server_e2e_test server_e2e_test.cpp)
 target_link_libraries(server_e2e_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(server_e2e_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME server_e2e COMMAND server_e2e_test)
 
-add_executable(server_commands_test server_commands_test.cpp)
-target_link_libraries(server_commands_test PRIVATE interkom_core)
-target_compile_options(server_commands_test PRIVATE ${INTERKOM_WARNINGS})
-add_test(NAME server_commands COMMAND server_commands_test)
-
 add_executable(config_watcher_test config_watcher_test.cpp)
 target_link_libraries(config_watcher_test PRIVATE interkom_core)
 target_compile_options(config_watcher_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME config_watcher COMMAND config_watcher_test)
-
-add_executable(server_reload_test server_reload_test.cpp)
-target_link_libraries(server_reload_test PRIVATE interkom_core)
-target_compile_options(server_reload_test PRIVATE ${INTERKOM_WARNINGS})
-add_test(NAME server_reload COMMAND server_reload_test)
 
 add_executable(rtp_packet_test rtp_packet_test.cpp)
 target_link_libraries(rtp_packet_test PRIVATE interkom_core)
