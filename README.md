@@ -45,11 +45,12 @@ logged and recorded in `state.hcl`, but is neither mixed nor sent anything.
 `interkom-client-cli` speaks the session protocol: it registers, applies the config the
 server sends, and runs the audio path (mic to the server, the server's mix to the speaker)
 from the local IP of its TCP connection. `client.rtpPort` is the local UDP port (0 picks a
-free one; `fixedRtpPort = true` also tells the server to send there). The media is muted
-when the client is muted in every group it is in. It reads commands from stdin, one per line:
+free one; `fixedRtpPort = true` also tells the server to send there). The mic is muted (only
+keepalives are sent) when the client is muted in every group it is in, or is in no group;
+an active SEND-TO (pending or accepted, not refused) overrides that mute. It reads commands from stdin, one per line:
 `mute|unmute|deaf|undeaf [groupId]` (all groups without an id), `talk client <id> [exclusive]`,
 `talk group <id> [exclusive]`, `stop`, `alarm <clientId> <seconds>`, `volume <0..200>`,
-`gain <0..200>` (applied and saved to client.hcl), `status` and `quit`. Events print as one line
+`gain <0..200>` (applied and saved to client.hcl), `status`, `help` and `quit`. Events print as one line
 each: `[conn]`, `[conf]`, `[state]`, `[alarm]`, `[media]`, `[error]`. ctrl-c or `quit` sends BYE.
 If the audio device cannot be opened the control side keeps running and prints an `[error]`.
 
