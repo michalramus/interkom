@@ -194,6 +194,7 @@ void ControlServer::sniffPrefix(const std::shared_ptr<Connection>& connection, s
 }
 
 void ControlServer::feedHttp(const std::shared_ptr<Connection>& connection, std::string_view bytes) {
+    if (connection->isClosing) return;
     connection->sniffedBytes.append(bytes);
     websocket::UpgradeRequest request = websocket::parseUpgradeRequest(connection->sniffedBytes, kWebSocketPath);
     switch (request.status) {
@@ -201,6 +202,10 @@ void ControlServer::feedHttp(const std::shared_ptr<Connection>& connection, std:
         return;
     case websocket::UpgradeRequest::Status::BadRequest:
         queueWrite(connection, websocket::buildHttpError(400));
+        closeAfterWrites(connection);
+        return;
+    case websocket::UpgradeRequest::Status::UnsupportedVersion:
+        queueWrite(connection, websocket::buildHttpError(426));
         closeAfterWrites(connection);
         return;
     case websocket::UpgradeRequest::Status::NotFound:

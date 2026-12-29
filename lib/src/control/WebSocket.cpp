@@ -49,6 +49,17 @@ bool isValidClosePayload(std::string_view payload) {
     return isValidCode && protocol::isValidUtf8(payload.substr(2));
 }
 
+// True if the text is base64 that decodes to exactly 16 bytes.
+bool isValidClientKey(std::string_view key) {
+    if (key.size() != 24 || key.substr(22) != "==") return false;
+    for (std::size_t i = 0; i < 22; ++i) {
+        if (!std::isalnum(static_cast<unsigned char>(key[i])) && key[i] != '+' && key[i] != '/') return false;
+    }
+    // The last data character carries 2 bits only, so its low 4 bits must be zero.
+    constexpr std::string_view kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    return (kAlphabet.find(key[21]) & 0x0F) == 0;
+}
+
 } // namespace
 
 std::string computeSha1(std::string_view data) {
@@ -145,7 +156,8 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
     std::string_view method = requestLine.substr(0, firstSpace);
     std::string_view target = requestLine.substr(firstSpace + 1, secondSpace - firstSpace - 1);
     std::string_view httpVersion = requestLine.substr(secondSpace + 1);
-    if (target != path) {
+    std::string_view targetPath = target.substr(0, target.find('?'));
+    if (targetPath != path) {
         request.status = UpgradeRequest::Status::NotFound;
         return request;
     }
@@ -154,7 +166,10 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
     bool hasHost = false;
     bool hasUpgrade = false;
     bool hasConnection = false;
-    bool hasVersion = false;
+    bool hasVersionHeader = false;
+    bool isVersionSupported = false;
+    bool hasKeyHeader = false;
+    bool isDuplicate = false;
     std::string clientKey;
     std::string_view remaining = lineEnd == std::string_view::npos ? std::string_view() : headerBlock.substr(lineEnd + 2);
     while (!remaining.empty()) {
@@ -168,10 +183,22 @@ UpgradeRequest parseUpgradeRequest(std::string_view bytes, std::string_view path
         if (headerName == "host") hasHost = !headerValue.empty();
         else if (headerName == "upgrade") hasUpgrade = hasUpgrade || hasToken(headerValue, "websocket");
         else if (headerName == "connection") hasConnection = hasConnection || hasToken(headerValue, "upgrade");
-        else if (headerName == "sec-websocket-version") hasVersion = headerValue == "13";
-        else if (headerName == "sec-websocket-key") clientKey = std::string(headerValue);
+        else if (headerName == "sec-websocket-version") {
+            isDuplicate = isDuplicate || hasVersionHeader;
+            hasVersionHeader = true;
+            isVersionSupported = headerValue == "13";
+        } else if (headerName == "sec-websocket-key") {
+            isDuplicate = isDuplicate || hasKeyHeader;
+            hasKeyHeader = true;
+            clientKey = std::string(headerValue);
+        }
     }
-    if (!hasHost || !hasUpgrade || !hasConnection || !hasVersion || clientKey.empty()) return request;
+    if (!hasHost || !hasUpgrade || !hasConnection || !hasVersionHeader || isDuplicate) return request;
+    if (!isVersionSupported) {
+        request.status = UpgradeRequest::Status::UnsupportedVersion;
+        return request;
+    }
+    if (!isValidClientKey(clientKey)) return request;
     request.status = UpgradeRequest::Status::Ok;
     request.clientKey = std::move(clientKey);
     return request;
@@ -183,8 +210,9 @@ std::string buildUpgradeResponse(std::string_view clientKey) {
 }
 
 std::string buildHttpError(int statusCode) {
-    std::string reason = statusCode == 404 ? "Not Found" : "Bad Request";
-    return "HTTP/1.1 " + std::to_string(statusCode) + " " + reason + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    std::string reason = statusCode == 404 ? "Not Found" : statusCode == 426 ? "Upgrade Required" : "Bad Request";
+    std::string extraHeader = statusCode == 426 ? "Sec-WebSocket-Version: 13\r\n" : "";
+    return "HTTP/1.1 " + std::to_string(statusCode) + " " + reason + "\r\n" + extraHeader + "Content-Length: 0\r\nConnection: close\r\n\r\n";
 }
 
 bool FrameParser::setError(std::uint16_t code) {

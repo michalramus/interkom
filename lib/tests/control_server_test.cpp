@@ -386,6 +386,28 @@ void testWebSocketBadUpgradeGets400() {
     CHECK(reply && reply->rfind("HTTP/1.1 400 ", 0) == 0);
 }
 
+void testWebSocketBytesAfterHttpErrorAreIgnored() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    client.sendText("GET /raptor HTTP/1.1\r\nX-Pad: " + std::string(9000, 'a'));
+    client.sendText(std::string(500, 'b'));
+    client.sendText("\r\n\r\n");
+    std::optional<std::string> reply = client.readUntilClosed();
+    CHECK(reply && reply->rfind("HTTP/1.1 400 ", 0) == 0);
+    CHECK(reply && reply->find("HTTP/1.1", 1) == std::string::npos);
+}
+
+void testWebSocketUnsupportedVersionGets426() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    std::string request = kUpgradeRequest;
+    request.replace(request.find("Version: 13"), 11, "Version: 8");
+    client.sendText(request);
+    std::optional<std::string> reply = client.readUntilClosed();
+    CHECK(reply && reply->rfind("HTTP/1.1 426 ", 0) == 0);
+    CHECK(reply && reply->find("Sec-WebSocket-Version: 13") != std::string::npos);
+}
+
 void testWebSocketFragmentedClosesWith1003() {
     ServerFixture fixture;
     TestClient client(fixture.server.getLocalPort());
@@ -780,6 +802,8 @@ int main() {
     testWebSocketInvalidUtf8ClosesWith1007();
     testWebSocketBadCloseCodeClosesWith1002();
     testWebSocketWrongPathGets404();
+    testWebSocketBytesAfterHttpErrorAreIgnored();
+    testWebSocketUnsupportedVersionGets426();
     testWebSocketBadUpgradeGets400();
     testWebSocketHeaderOverLimitGets400();
     testWebSocketFragmentedClosesWith1003();

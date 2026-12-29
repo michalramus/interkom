@@ -77,7 +77,7 @@ void testUpgradeGood() {
 
 void testUpgradeHeadersAreCaseInsensitive() {
     std::string text =
-        "GET /raptor HTTP/1.1\r\nhost: x\r\nUPGRADE: WebSocket\r\nconnection: upgrade\r\nsec-websocket-key: abc\r\nSEC-WEBSOCKET-VERSION: 13\r\n\r\n";
+        "GET /raptor HTTP/1.1\r\nhost: x\r\nUPGRADE: WebSocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nSEC-WEBSOCKET-VERSION: 13\r\n\r\n";
     CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::Ok);
 }
 
@@ -99,11 +99,52 @@ void testUpgradeBadRequests() {
     }
     std::string wrongVersion = kGoodRequest;
     wrongVersion.replace(wrongVersion.find("Version: 13"), 11, "Version: 8");
-    CHECK(parseUpgradeRequest(wrongVersion, "/raptor").status == UpgradeRequest::Status::BadRequest);
+    CHECK(parseUpgradeRequest(wrongVersion, "/raptor").status == UpgradeRequest::Status::UnsupportedVersion);
     std::string notUpgrade = kGoodRequest;
     notUpgrade.replace(notUpgrade.find("keep-alive, Upgrade"), 19, "keep-alive");
     CHECK(parseUpgradeRequest(notUpgrade, "/raptor").status == UpgradeRequest::Status::BadRequest);
     CHECK(parseUpgradeRequest("GET /raptor\r\nHost: x\r\n\r\n", "/raptor").status == UpgradeRequest::Status::BadRequest);
+}
+
+void testUpgradeKeyMustBeSixteenBytesOfBase64() {
+    auto withKey = [](const std::string& key) {
+        std::string text = kGoodRequest;
+        text.replace(text.find("dGhlIHNhbXBsZSBub25jZQ=="), 24, key);
+        return parseUpgradeRequest(text, "/raptor").status;
+    };
+    CHECK(withKey("dGhlIHNhbXBsZSBub25jZQ==") == UpgradeRequest::Status::Ok);
+    CHECK(withKey("abc") == UpgradeRequest::Status::BadRequest);
+    CHECK(withKey("dGhlIHNhbXBsZSBub25jZQ=") == UpgradeRequest::Status::BadRequest);
+    CHECK(withKey("dGhlIHNhbXBsZSBub25j!Q==") == UpgradeRequest::Status::BadRequest);
+    CHECK(withKey("dGhlIHNhbXBsZSBub25jZGVm") == UpgradeRequest::Status::BadRequest);
+    CHECK(withKey("dGhlIHNhbXBsZSBub25jZR==") == UpgradeRequest::Status::BadRequest);
+}
+
+void testUpgradeDuplicateKeyOrVersionIsBadRequest() {
+    std::string twoKeys = kGoodRequest;
+    twoKeys.insert(twoKeys.size() - 2, "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
+    CHECK(parseUpgradeRequest(twoKeys, "/raptor").status == UpgradeRequest::Status::BadRequest);
+    std::string twoVersions = kGoodRequest;
+    twoVersions.insert(twoVersions.size() - 2, "Sec-WebSocket-Version: 13\r\n");
+    CHECK(parseUpgradeRequest(twoVersions, "/raptor").status == UpgradeRequest::Status::BadRequest);
+}
+
+void testUpgradeUnsupportedVersionReply() {
+    std::string reply = buildHttpError(426);
+    CHECK(reply.rfind("HTTP/1.1 426 Upgrade Required\r\n", 0) == 0);
+    CHECK(reply.find("Sec-WebSocket-Version: 13\r\n") != std::string::npos);
+}
+
+void testUpgradeTargetMayHaveQuery() {
+    std::string text = kGoodRequest;
+    text.replace(text.find("/raptor"), 7, "/raptor?token=1&a=b");
+    CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::Ok);
+    text = kGoodRequest;
+    text.replace(text.find("/raptor"), 7, "/raptorx");
+    CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::NotFound);
+    text = kGoodRequest;
+    text.replace(text.find("/raptor"), 7, "/raptor/?a=1");
+    CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::NotFound);
 }
 
 void testUpgradeWrongPathIsNotFound() {
@@ -236,6 +277,10 @@ int main() {
     testUpgradeHeadersAreCaseInsensitive();
     testUpgradeIncomplete();
     testUpgradeBadRequests();
+    testUpgradeKeyMustBeSixteenBytesOfBase64();
+    testUpgradeDuplicateKeyOrVersionIsBadRequest();
+    testUpgradeUnsupportedVersionReply();
+    testUpgradeTargetMayHaveQuery();
     testUpgradeWrongPathIsNotFound();
     testParseMaskedText();
     testParseLengths();

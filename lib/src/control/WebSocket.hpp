@@ -37,7 +37,7 @@ std::string encodeBase64(std::string_view data);
 std::string computeAcceptKey(std::string_view clientKey);
 
 struct UpgradeRequest {
-    enum class Status { Incomplete, Ok, BadRequest, NotFound };
+    enum class Status { Incomplete, Ok, BadRequest, NotFound, UnsupportedVersion };
 
     Status status = Status::Incomplete;
     std::size_t headerBytes = 0; // bytes up to and including the blank line
