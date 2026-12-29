@@ -114,6 +114,7 @@ struct DeliveryResult {
 // A server with a fake clock, running on its own thread.
 struct ServerFixture {
     asio::io_context serverIo;
+    asio::executor_work_guard<asio::io_context::executor_type> serverWorkGuard{serverIo.get_executor()};
     std::atomic<std::int64_t> clockMs{0};
     UdpControlServer server;
     FakeHandler handler;
@@ -457,6 +458,40 @@ void testCancelAndDropRequests() {
     CHECK(!client.receiveText(30ms));
 }
 
+void testCancelSuppressesCallbackWithoutPeer() {
+    ServerFixture fixture;
+    auto cancelledResult = std::make_shared<DeliveryResult>();
+    auto keptResult = std::make_shared<DeliveryResult>();
+    fixture.runOnServer([&] {
+        auto makeCallback = [](const std::shared_ptr<DeliveryResult>& result) {
+            return [result](std::optional<protocol::Frame> response) {
+                result->isCalled = true;
+                result->response = std::move(response);
+            };
+        };
+        RequestHandle cancelledHandle = fixture.server.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), makeCallback(cancelledResult));
+        fixture.server.sendRequest(kSessionAnna, makeRequest("SET-GAIN", 4, 2), makeCallback(keptResult));
+        fixture.server.cancelRequest(cancelledHandle);
+        return true;
+    });
+    CHECK(fixture.waitUntil([&] { return keptResult->isCalled; }));
+    CHECK(!fixture.isCalled(cancelledResult));
+}
+
+void testStopEndsPendingRequests() {
+    ServerFixture fixture;
+    UdpClient client(fixture.server.getLocalPort());
+    fixture.setSessionPeer(kSessionAnna, client.getPeer());
+    auto result = std::make_shared<DeliveryResult>();
+    fixture.sendRequest(kSessionAnna, makeRequest("SET-VOLUME", 4, 1), result);
+    fixture.runOnServer([&] {
+        fixture.server.stop();
+        return true;
+    });
+    CHECK(fixture.isCalled(result) && !fixture.hasResponse(result));
+    CHECK(fixture.runOnServer([&] { return fixture.server.getPendingRequestCount() == 0; }));
+}
+
 // A WebSocket client on the TCP port with the same number.
 struct WebSocketClient {
     asio::io_context clientIo;
@@ -621,6 +656,8 @@ int main() {
     testResponsesMatchedByFrameId();
     testRequestsFollowSessionPeer();
     testCancelAndDropRequests();
+    testCancelSuppressesCallbackWithoutPeer();
+    testStopEndsPendingRequests();
     testWebSocketRequestReachesHandler();
     testWebSocketCarriesServerRequests();
     testTcpCarriesOnlyWebSocket();

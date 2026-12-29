@@ -58,7 +58,14 @@ void UdpControlServer::stop() {
     tickTimer_.cancel();
     pollTimer_.cancel();
     if (webSocketServer_) webSocketServer_->stop();
-    pendingRequests_.clear();
+    endAllPendingRequests();
+}
+
+// Calls every pending callback with nothing, like dropSessionRequests does.
+void UdpControlServer::endAllPendingRequests() {
+    std::vector<RequestHandle> pendingHandles;
+    for (const auto& [pendingHandle, pendingRequest] : pendingRequests_) pendingHandles.push_back(pendingHandle);
+    for (RequestHandle pendingHandle : pendingHandles) finishRequest(pendingHandle, std::nullopt);
     requestHandlesByFrameId_.clear();
 }
 
@@ -162,7 +169,10 @@ RequestHandle UdpControlServer::sendRequest(const SessionKey& session, protocol:
     RequestHandle requestHandle = nextRequestHandle_++;
     std::optional<PeerRef> peer = handler_ != nullptr ? handler_->getSessionPeer(session) : std::nullopt;
     if (isStopped_ || !peer) {
-        asio::post(ioContext_, [onResponse = std::move(onResponse)] { onResponse(std::nullopt); });
+        deferredHandles_.insert(requestHandle);
+        asio::post(ioContext_, [this, requestHandle, onResponse = std::move(onResponse)] {
+            if (deferredHandles_.erase(requestHandle) > 0) onResponse(std::nullopt);
+        });
         return requestHandle;
     }
     // A newer latest message replaces the pending one of the same command.
@@ -187,6 +197,7 @@ RequestHandle UdpControlServer::sendRequest(const SessionKey& session, protocol:
 }
 
 void UdpControlServer::cancelRequest(RequestHandle requestHandle) {
+    deferredHandles_.erase(requestHandle);
     auto pendingIt = pendingRequests_.find(requestHandle);
     if (pendingIt == pendingRequests_.end()) return;
     for (std::uint32_t frameId : pendingIt->second.attemptFrameIds) requestHandlesByFrameId_.erase(frameId);

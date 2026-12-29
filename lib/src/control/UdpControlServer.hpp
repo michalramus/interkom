@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +64,7 @@ public:
 
     // Binds UDP (and TCP for WebSocket) and starts receiving; throws asio::system_error if binding fails.
     void start(PeerHandler& handler);
+    // Ends every pending request with an empty callback.
     void stop();
     std::uint16_t getLocalPort() const;
 
@@ -105,6 +107,7 @@ private:
     void handleResponse(protocol::Frame response);
     void checkPendingRequests(SteadyTime now);
     void transmitRequest(RequestHandle requestHandle, PendingRequest& pendingRequest, const PeerRef& peer, SteadyTime now);
+    void endAllPendingRequests();
     void finishRequest(RequestHandle requestHandle, std::optional<protocol::Frame> response);
     std::uint32_t takeFrameId();
     void sendText(const PeerRef& peer, std::string text);
@@ -124,6 +127,7 @@ private:
     RequestHandle nextRequestHandle_ = 1;
     std::map<RequestHandle, PendingRequest> pendingRequests_;
     std::map<std::uint32_t, RequestHandle> requestHandlesByFrameId_;
+    std::set<RequestHandle> deferredHandles_; // requests whose empty callback is posted but not yet called
 };
 
 } // namespace control
