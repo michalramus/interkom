@@ -140,3 +140,8 @@ add_executable(cli_commands_test cli_commands_test.cpp)
 target_link_libraries(cli_commands_test PRIVATE interkom_core)
 target_compile_options(cli_commands_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME cli_commands COMMAND cli_commands_test)
+
+add_executable(media_mute_rule_test media_mute_rule_test.cpp)
+target_link_libraries(media_mute_rule_test PRIVATE interkom_core)
+target_compile_options(media_mute_rule_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME media_mute_rule COMMAND media_mute_rule_test)
