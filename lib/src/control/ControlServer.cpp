@@ -215,7 +215,7 @@ void ControlServer::feedHttp(const std::shared_ptr<Connection>& connection, std:
     case websocket::UpgradeRequest::Status::Ok:
         break;
     }
-    std::cerr << "control websocket upgrade from " << connection->peerAddress << " origin: " << (request.origin.empty() ? "none" : request.origin.substr(0, 200)) << "\n";
+    std::cerr << "control websocket upgrade from " << connection->peerAddress << " origin: " << (request.origin.empty() ? "none" : websocket::makePrintable(request.origin, 200)) << "\n";
     connection->mode = Connection::Mode::WebSocket;
     connection->lastSessionTime = std::chrono::steady_clock::now();
     queueWrite(connection, websocket::buildUpgradeResponse(request.clientKey));
