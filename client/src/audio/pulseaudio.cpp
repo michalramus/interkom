@@ -224,6 +224,10 @@ bool Mic::start() {
     return true;
 }
 
+bool Mic::hasFailed() const {
+    return false;
+}
+
 void Mic::stop() {
     disconnect(impl_->mainloop, impl_->context, impl_->stream);
 }
@@ -331,6 +335,10 @@ bool Speaker::start() {
     print_buffer_attr(impl_->stream, "speaker", spec, impl_->audio.framesPerChunk, true);
     pa_threaded_mainloop_unlock(impl_->mainloop);
     return true;
+}
+
+bool Speaker::hasFailed() const {
+    return false;
 }
 
 void Speaker::stop() {

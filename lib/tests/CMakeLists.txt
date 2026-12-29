@@ -155,3 +155,8 @@ add_executable(tray_menu_model_test tray_menu_model_test.cpp)
 target_link_libraries(tray_menu_model_test PRIVATE interkom_core)
 target_compile_options(tray_menu_model_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME tray_menu_model COMMAND tray_menu_model_test)
+
+add_executable(audio_format_test audio_format_test.cpp)
+target_link_libraries(audio_format_test PRIVATE interkom_core)
+target_compile_options(audio_format_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME audio_format COMMAND audio_format_test)

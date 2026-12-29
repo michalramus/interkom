@@ -4,7 +4,10 @@ if(PkgConfig_FOUND)
     pkg_check_modules(PULSE QUIET IMPORTED_TARGET libpulse)
 endif()
 
-if(APPLE)
+if(WIN32)
+    set(INTERKOM_AUDIO_SOURCES src/audio/wasapi.cpp)
+    set(INTERKOM_AUDIO_LIBS ole32 avrt)
+elseif(APPLE)
     set(INTERKOM_AUDIO_SOURCES src/audio/coreaudio.cpp)
     set(INTERKOM_AUDIO_LIBS
         "-framework AudioToolbox"
