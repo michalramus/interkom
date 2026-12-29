@@ -368,6 +368,29 @@ void testWebSocketBadCloseCodeClosesWith1002() {
     CHECK(response && getCloseCode(*response) == 1002);
 }
 
+void testWebSocketLineEndingsAreStripped() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    for (const char* ending : {"", "\n", "\r\n"}) {
+        client.sendText(makeTextMessage(std::string("RAPTOR:1:1|PING-1-2-0") + ending));
+        std::optional<websocket::Message> response = readWsFrame(client);
+        CHECK(response && response->payload == "RAPTOR:1:1|440~PING-1-2-1~error:no session for this connection");
+    }
+}
+
+void testWebSocketStrayLineBreaksAreBadFrame() {
+    ServerFixture fixture;
+    TestClient client(fixture.server.getLocalPort());
+    upgradeClient(client);
+    for (const char* text : {"RAPTOR:1:1|PING-1-2-0\nRAPTOR:1:2|PING-1-2-0", "RAPTOR:1:1|PING-1-2-0\r", "RAPTOR:1:1|PING-1-2-0\n\n", "RAPTOR:1:1|PI\rNG-1-2-0"}) {
+        client.sendText(makeTextMessage(text));
+        std::optional<websocket::Message> response = readWsFrame(client);
+        CHECK(response && response->opcode == websocket::opcode::kText);
+        CHECK(response && response->payload.rfind("RAPTOR:1:0|400~ERROR-0-0-", 0) == 0);
+    }
+}
+
 void testWebSocketWrongPathGets404() {
     ServerFixture fixture;
     TestClient client(fixture.server.getLocalPort());
@@ -801,6 +824,8 @@ int main() {
     testWebSocketCloseIsEchoed();
     testWebSocketInvalidUtf8ClosesWith1007();
     testWebSocketBadCloseCodeClosesWith1002();
+    testWebSocketLineEndingsAreStripped();
+    testWebSocketStrayLineBreaksAreBadFrame();
     testWebSocketWrongPathGets404();
     testWebSocketBytesAfterHttpErrorAreIgnored();
     testWebSocketUnsupportedVersionGets426();

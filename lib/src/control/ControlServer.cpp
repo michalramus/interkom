@@ -229,7 +229,13 @@ void ControlServer::feedWebSocket(const std::shared_ptr<Connection>& connection,
         if (connection->isDropped || connection->isClosing) return;
         switch (message.opcode) {
         case websocket::opcode::kText: {
-            if (!message.payload.empty() && message.payload.back() == '\n') message.payload.pop_back();
+            std::string_view lineEnding = "\r\n";
+            if (message.payload.size() >= 2 && message.payload.compare(message.payload.size() - 2, 2, lineEnding) == 0) message.payload.resize(message.payload.size() - 2);
+            else if (!message.payload.empty() && message.payload.back() == '\n') message.payload.pop_back();
+            if (message.payload.find_first_of("\r\n") != std::string::npos) {
+                queueFrame(connection, protocol::encode(protocol::makeErrorResponse(0, protocol::code::kBadFrame, "line break inside frame")));
+                break;
+            }
             handleLine(connection, protocol::LineSplitter::Line{std::move(message.payload), false});
             break;
         }
