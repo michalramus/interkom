@@ -97,6 +97,44 @@ The server prints one line per registered client per `statsIntervalS`: the jitte
 refused). The client prints its jitter buffer stats. ctrl-c stops them. Settings are
 runtime structs; see [Configuration](#configuration) and [HCL config](#hcl-config).
 
+## Tray client
+
+`interkom-client-tray` is the beltpack in the system tray (Qt6 Widgets). It is built
+next to `interkom-client-cli` when Qt6 is found (`brew install qtbase` on macOS);
+`-DINTERKOM_BUILD_TRAY=OFF` skips it. On macOS it is an app bundle without a dock icon
+(`LSUIElement`), on Windows a GUI-subsystem program.
+
+```sh
+interkom-client-tray                    # client.hcl in the platform config directory
+interkom-client-tray --config <file>    # this client.hcl
+open build/debug/client/interkom-client-tray.app --args --config <file>   # macOS
+```
+
+Without `--config` it uses `client.hcl` in Qt's `AppConfigLocation`
+(macOS `~/Library/Preferences/interkom/`, Linux `~/.config/interkom/`, Windows
+`%LOCALAPPDATA%/interkom/`), written with defaults if missing. As with the CLI, the
+client id is generated into the file on first start, and Volume/Gain are saved there.
+
+The icon shows the state: grey with a slash = not connected, green = connected,
+orange with a slash = every group muted, red = talking. The context menu:
+
+| Entry | Does |
+|---|---|
+| status line | client name and connection or talk state (not clickable) |
+| one submenu per group: Mute, Deaf | toggles that group |
+| Mute all, Deaf all | toggles every group; checked when all groups are |
+| Talk to: groups, clients, Exclusive talk | SEND-TO the picked target (exclusive when the toggle is on); picking the active target stops |
+| Stop talking | SEND-STOP |
+| Alarm: clients | sends that client a 5 s ALARM |
+| Volume..., Gain... | 0..200% slider for the local speaker and mic level |
+| Quit | stops the session and leaves |
+
+Server commands are disabled while not connected. An incoming ALARM and errors show as
+desktop notifications; the same error is shown at most every 30 s. The menu is built from
+the session state by `buildTrayMenuModel` (`lib/src/client/TrayMenuModel.hpp`, tested
+without Qt); both front-ends sit on `ClientApp` (`lib/src/client/ClientApp.hpp`), which
+runs the session and media and reports a state snapshot.
+
 ## PipeWire (Linux)
 
 The defaults (device period 128/48000, stream 32 samples at 12 kHz) fit
