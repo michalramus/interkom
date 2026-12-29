@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -60,6 +61,8 @@ class MixEngine : public AudioGraph {
     std::optional<UdpEndpoint> getSourceEndpoint(const std::string& clientId) const override;
     // Control thread.
     std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const override;
+    // Control thread.
+    std::optional<std::chrono::steady_clock::time_point> getLastRtpTime(const std::string& clientId) const override;
     // Control thread. Packets with the source's SSRC from another IP, 0 if unknown.
     std::uint64_t getRejectedPacketCount(const std::string& clientId) const;
 

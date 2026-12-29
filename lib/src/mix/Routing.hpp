@@ -50,6 +50,8 @@ class Routing {
     // True when at least one listener hears the client.
     bool needsRtpFrom(const std::string& clientId) const;
 
+    bool operator==(const Routing& other) const = default;
+
   private:
     std::map<std::string, std::vector<MixSource>> mixesByListener_;
 };

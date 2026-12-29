@@ -442,11 +442,15 @@ void keepaliveTeachesSourceEndpoint() {
     MixEngine engine(server, MixEngineConfig{});
     CHECK(engine.addSource("A", 1, JitterConfig{}, InputDspConfig{}, getLoopbackAddress()));
     CHECK(!engine.getSourceEndpoint("A").has_value());
+    CHECK(!engine.getLastRtpTime("A").has_value());
     RtpDemuxReceiver clientSocket{1};
     CHECK(clientSocket.start(kLoopback, 0));
     const UdpEndpoint serverEndpoint = *resolveEndpoint(kLoopback, server.getLocalPort());
+    const auto sendTime = std::chrono::steady_clock::now();
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getSourceEndpoint("A").has_value(); }));
+    CHECK(engine.getLastRtpTime("A") >= sendTime);
+    CHECK(engine.getLastRtpTime("A") <= std::chrono::steady_clock::now());
     CHECK(getEndpointPort(*engine.getSourceEndpoint("A")) == clientSocket.getLocalPort());
     engine.tick();
     CHECK(engine.getJitterStats("A")->received == 0);
@@ -471,6 +475,7 @@ void otherSourceIpIsRejected() {
     CHECK(clientSocket.sendTo(serverEndpoint, buildKeepalive(1)));
     CHECK(waitUntil([&] { return engine.getRejectedPacketCount("A") == 2; }));
     CHECK(!engine.getSourceEndpoint("A").has_value());
+    CHECK(!engine.getLastRtpTime("A").has_value());
     engine.tick();
     CHECK(engine.getJitterStats("A")->received == 0);
 }

@@ -16,6 +16,7 @@ struct FakeGraph : AudioGraph {
         UdpEndpoint peerAddress;
         std::optional<UdpEndpoint> latestEndpoint; // set by tests, as if packets came in
         std::optional<UdpEndpoint> rejectedEndpoint; // set by tests, as if packets from another IP came in
+        std::optional<std::chrono::steady_clock::time_point> lastRtpTime; // set by tests
     };
     struct ListenerRecord {
         std::optional<UdpEndpoint> endpoint;
@@ -38,7 +39,7 @@ struct FakeGraph : AudioGraph {
     bool addSource(const std::string& clientId, std::uint32_t ssrc, const JitterConfig& jitterConfig,
                    const InputDspConfig& inputDsp, const UdpEndpoint& peerAddress) override {
         if (isRefused() || sources.contains(clientId)) return false;
-        sources[clientId] = {ssrc, jitterConfig, inputDsp, 0, peerAddress, std::nullopt, std::nullopt};
+        sources[clientId] = {ssrc, jitterConfig, inputDsp, 0, peerAddress, std::nullopt, std::nullopt, std::nullopt};
         return true;
     }
     bool removeSource(const std::string& clientId) override { return !isRefused() && sources.erase(clientId) == 1; }
@@ -62,6 +63,10 @@ struct FakeGraph : AudioGraph {
     std::optional<UdpEndpoint> getRejectedSourceEndpoint(const std::string& clientId) const override {
         const auto sourceIt = sources.find(clientId);
         return sourceIt == sources.end() ? std::nullopt : sourceIt->second.rejectedEndpoint;
+    }
+    std::optional<std::chrono::steady_clock::time_point> getLastRtpTime(const std::string& clientId) const override {
+        const auto sourceIt = sources.find(clientId);
+        return sourceIt == sources.end() ? std::nullopt : sourceIt->second.lastRtpTime;
     }
     bool updateDsp(const std::string& clientId, const InputDspConfig& inputDsp) override {
         if (isRefused() || !sources.contains(clientId)) return false;
