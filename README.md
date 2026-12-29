@@ -142,7 +142,7 @@ cmake --build --preset windows-debug
 
 Backend:
 
-- Default **communications** device (`eCommunications`), shared mode,
+- Default device (`eConsole`), shared mode,
   event-driven (`AUDCLNT_STREAMFLAGS_EVENTCALLBACK`).
 - The stream is opened at the stream rate (12 kHz) mono, int16 for the mic
   and float for the speaker; `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY` lets the

@@ -78,8 +78,8 @@ class ProAudioTask {
         if (task_ == nullptr) {
             static std::atomic_bool isWarned{false};
             if (!isWarned.exchange(true)) {
-                std::cerr << "\033[33mwarning: MMCSS Pro Audio refused (error " << GetLastError()
-                          << "); audio threads run at normal priority.\033[0m\n";
+                std::cerr << "warning: MMCSS Pro Audio refused (error " << GetLastError()
+                          << "); audio threads run at normal priority.\n";
             }
         }
     }
@@ -137,7 +137,7 @@ void printMixFormat(IAudioClient* audioClient, const char* name) {
     CoTaskMemFree(mixFormat);
 }
 
-// Opens the default communications device for request.flow and initializes a
+// Opens the default device for request.flow and initializes a
 // shared, event-driven stream at the stream rate; the engine converts rate and channels.
 bool openEndpoint(const StreamRequest& request, HANDLE audioEvent, Endpoint& endpoint) {
     const char* name = request.flow == eCapture ? "capture" : "render";
@@ -149,7 +149,7 @@ bool openEndpoint(const StreamRequest& request, HANDLE audioEvent, Endpoint& end
         return false;
     }
     ComPtr<IMMDevice> device;
-    if (!check(enumerator->GetDefaultAudioEndpoint(request.flow, eCommunications, &device),
+    if (!check(enumerator->GetDefaultAudioEndpoint(request.flow, eConsole, &device),
                "get default audio endpoint")) {
         return false;
     }
@@ -219,6 +219,7 @@ class StreamThread {
     // Returns once the stream runs or has failed to start.
     bool start(const StreamRequest& request, Prepare prepare, Service service) {
         stop();
+        hasFailed_ = false;
         stopEvent_.handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (stopEvent_.handle == nullptr) {
             std::cerr << "CreateEvent failed: " << GetLastError() << "\n";
@@ -237,6 +238,9 @@ class StreamThread {
         }
         return true;
     }
+
+    // True once the stream died on its own (device invalidated or fatal error).
+    bool hasFailed() const { return hasFailed_; }
 
     void stop() {
         if (thread_.joinable()) {
@@ -287,11 +291,12 @@ class StreamThread {
                 isRunning = false;
             } else if (waitResult == WAIT_OBJECT_0 + 1) {
                 isRunning = service(endpoint);
+                hasFailed_ = !isRunning;
             } else if (waitResult == WAIT_TIMEOUT) {
-                std::cerr << "\033[33mwarning: no audio event for " << kEventTimeoutMs
-                          << " ms\033[0m\n";
+                std::cerr << "warning: no audio event for " << kEventTimeoutMs << " ms\n";
             } else {
                 std::cerr << "WaitForMultipleObjects failed: " << GetLastError() << "\n";
+                hasFailed_ = true;
                 isRunning = false;
             }
         }
@@ -299,6 +304,7 @@ class StreamThread {
     }
 
     std::thread thread_;
+    std::atomic_bool hasFailed_{false};
     UniqueHandle stopEvent_; // manual reset: stays set until the thread has seen it
 };
 
@@ -310,16 +316,16 @@ struct Mic::Impl {
     AudioConfig audio;
     DeviceConfig device;
     Callback callback;
-    std::vector<std::int32_t> widened; // one callback's samples, maxFramesPerSlice long
+    std::vector<std::int32_t> widenedSamples; // one callback's samples, maxFramesPerSlice long
     StreamThread stream;
 };
 
 namespace {
 
-// Runs on the audio thread: hand every captured packet on, widened and downmixed.
+// Runs on the audio thread: hand every captured packet on, widenedSamples and downmixed.
 bool readCapturedPackets(Mic::Impl& impl, Endpoint& endpoint) {
     const std::uint32_t bytesPerFrame = getBytesPerFrame(endpoint.format);
-    const auto sliceFrames = static_cast<UINT32>(impl.widened.size());
+    const auto sliceFrames = static_cast<UINT32>(impl.widenedSamples.size());
     while (true) {
         BYTE* packetData = nullptr;
         UINT32 packetFrames = 0;
@@ -339,12 +345,12 @@ bool readCapturedPackets(Mic::Impl& impl, Endpoint& endpoint) {
         for (UINT32 framesDone = 0; framesDone < packetFrames;) {
             const UINT32 sliceCount = std::min(packetFrames - framesDone, sliceFrames);
             if (isSilent) {
-                std::fill_n(impl.widened.begin(), sliceCount, 0);
+                std::fill_n(impl.widenedSamples.begin(), sliceCount, 0);
             } else {
                 downmixToMono(packetBytes + std::size_t{framesDone} * bytesPerFrame, sliceCount,
-                              endpoint.format, impl.widened.data());
+                              endpoint.format, impl.widenedSamples.data());
             }
-            impl.callback(impl.widened.data(), sliceCount);
+            impl.callback(impl.widenedSamples.data(), sliceCount);
             framesDone += sliceCount;
         }
         if (!check(endpoint.captureClient->ReleaseBuffer(packetFrames),
@@ -361,7 +367,7 @@ Mic::Mic(const AudioConfig& audio, const DeviceConfig& device, Callback callback
     impl_->audio = audio;
     impl_->device = device;
     impl_->callback = std::move(callback);
-    impl_->widened.resize(std::max<std::uint32_t>(device.maxFramesPerSlice, 1));
+    impl_->widenedSamples.resize(std::max<std::uint32_t>(device.maxFramesPerSlice, 1));
 }
 
 Mic::~Mic() {
@@ -380,6 +386,10 @@ bool Mic::start() {
     return impl_->stream.start(
         request, [](Endpoint& /*endpoint*/) { return true; },
         [impl](Endpoint& endpoint) { return readCapturedPackets(*impl, endpoint); });
+}
+
+bool Mic::hasFailed() const {
+    return impl_->stream.hasFailed();
 }
 
 void Mic::stop() {
@@ -456,6 +466,10 @@ bool Speaker::start() {
     return impl_->stream.start(
         request, [impl](Endpoint& endpoint) { return prefillSilence(*impl, endpoint); },
         [impl](Endpoint& endpoint) { return writeRenderFrames(*impl, endpoint); });
+}
+
+bool Speaker::hasFailed() const {
+    return impl_->stream.hasFailed();
 }
 
 void Speaker::stop() {
