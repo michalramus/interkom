@@ -5,6 +5,8 @@
 #include "config/ConfigReader.hpp"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <random>
 
 namespace {
@@ -152,5 +154,37 @@ std::optional<std::string> validate(const ClientSettings& settings) {
     if (settings.volume > 200) return fail("client.volume", "volume must be 0..200");
     if (settings.gain > 200) return fail("client.gain", "gain must be 0..200");
     if (auto error = validate(settings.device)) return fail("device", *error);
+    return std::nullopt;
+}
+
+namespace {
+
+const char* const kDefaultClientText = R"(# interkom client config; see config/client.hcl for every field.
+
+client {
+  # The client id is generated and written here on first start.
+  # Host name or address of the server.
+  serverHost = "intercom.local"
+  # TCP port of the server's control protocol.
+  serverPort = 7000
+  # Speaker volume in percent, 0..200.
+  volume = 100
+  # Microphone gain in percent, 0..200.
+  gain = 100
+}
+)";
+
+} // namespace
+
+std::optional<std::string> ClientConfigFile::createDefaultFile(const std::string& path) {
+    std::error_code fileError;
+    if (std::filesystem::exists(path, fileError)) return std::nullopt;
+    const std::filesystem::path directory = std::filesystem::path{path}.parent_path();
+    if (!directory.empty()) std::filesystem::create_directories(directory, fileError);
+    if (fileError) return path + ": " + fileError.message();
+    std::ofstream output{path, std::ios::binary | std::ios::trunc};
+    output << kDefaultClientText;
+    output.close();
+    if (!output) return path + ": cannot write";
     return std::nullopt;
 }

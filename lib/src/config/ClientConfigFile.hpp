@@ -35,6 +35,8 @@ public:
 
     static LoadResult loadFile(const std::string& path);
     static LoadResult parse(std::string text, std::string sourceName);
+    // Writes a client.hcl with the default values unless one exists, creating its directory; or returns the error.
+    static std::optional<std::string> createDefaultFile(const std::string& path);
 
     ClientConfigFile(ClientConfigFile&& other) noexcept
         : document_(std::move(other.document_)), settings_(std::move(other.settings_)), path_(std::move(other.path_)) {}

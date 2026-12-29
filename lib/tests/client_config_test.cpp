@@ -240,6 +240,23 @@ void exampleFileLoadsAndValidates() {
     CHECK(!validate(result.file->getSettings()).has_value());
 }
 
+void defaultFileIsCreatedWhenMissing() {
+    const std::filesystem::path directory = std::filesystem::path{getTempPath("default")} / "nested";
+    std::filesystem::remove_all(directory);
+    const std::string path = (directory / "client.hcl").string();
+    CHECK(ClientConfigFile::createDefaultFile(path) == std::nullopt);
+    const ClientConfigFile file = loadFileOk(path);
+    CHECK(validate(file.getSettings()) == std::nullopt);
+    CHECK(file.getSettings().serverHost == "intercom.local" && file.getSettings().volume == 100);
+}
+
+void defaultFileKeepsAnExistingFile() {
+    const std::string path = getTempPath("default_existing.hcl");
+    writeFile(path, kFullText);
+    CHECK(ClientConfigFile::createDefaultFile(path) == std::nullopt);
+    CHECK(readFile(path) == kFullText);
+}
+
 } // namespace
 
 int main() {
@@ -259,5 +276,7 @@ int main() {
     movedFromFileStaysSafe();
     fixedRtpPortNeedsAPort();
     exampleFileLoadsAndValidates();
+    defaultFileIsCreatedWhenMissing();
+    defaultFileKeepsAnExistingFile();
     std::cout << "client_config_test ok\n";
 }

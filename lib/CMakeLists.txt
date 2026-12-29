@@ -40,6 +40,8 @@ add_library(interkom_core STATIC
     src/client/ClientEffectiveConfig.cpp
     src/client/ClientSession.cpp
     src/client/CliCommands.cpp
+    src/client/ClientApp.cpp
+    src/client/TrayMenuModel.cpp
     src/hcl/HclDocument.cpp
     src/hcl/HclValue.cpp
 )

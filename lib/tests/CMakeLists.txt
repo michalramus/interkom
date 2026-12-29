@@ -146,6 +146,16 @@ target_link_libraries(media_mute_rule_test PRIVATE interkom_core)
 target_compile_options(media_mute_rule_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME media_mute_rule COMMAND media_mute_rule_test)
 
+add_executable(client_app_test client_app_test.cpp)
+target_link_libraries(client_app_test PRIVATE interkom_core)
+target_compile_options(client_app_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME client_app COMMAND client_app_test)
+
+add_executable(tray_menu_model_test tray_menu_model_test.cpp)
+target_link_libraries(tray_menu_model_test PRIVATE interkom_core)
+target_compile_options(tray_menu_model_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME tray_menu_model COMMAND tray_menu_model_test)
+
 add_executable(audio_format_test audio_format_test.cpp)
 target_link_libraries(audio_format_test PRIVATE interkom_core)
 target_compile_options(audio_format_test PRIVATE ${INTERKOM_WARNINGS})
