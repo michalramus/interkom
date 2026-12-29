@@ -377,7 +377,7 @@ Each listener L gets one mix:
 - The server sends no RTP to a client that hears nobody at the moment. The
   client treats missing packets as silence, not loss.
 
-TALKERS tells L who it hears by these rules, see [commands.md](commands.md#talkers-2-6-sc).
+TALKERS tells L who it hears by these rules, see [commands.md](commands.md#talkers-2-6-sc-latest).
 
 ## RTP rules
 
