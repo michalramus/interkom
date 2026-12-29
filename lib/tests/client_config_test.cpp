@@ -8,6 +8,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -184,6 +185,25 @@ void saveRejectsOutOfRangeValues() {
     CHECK(!file.saveVolume(200).has_value() && !file.saveGain(0).has_value());
 }
 
+void concurrentSavesLeaveAValidFile() {
+    const std::string path = getTempPath("concurrent.hcl");
+    writeFile(path, "client {\n  volume = 100\n}\n");
+    ClientConfigFile file = loadFileOk(path);
+    std::thread volumeThread{[&] {
+        for (int i = 0; i < 50; ++i) CHECK(!file.saveVolume(i % 2 == 0 ? 30 : 40));
+    }};
+    std::thread gainThread{[&] {
+        for (int i = 0; i < 50; ++i) CHECK(!file.saveGain(i % 2 == 0 ? 50 : 60));
+    }};
+    volumeThread.join();
+    gainThread.join();
+    ClientConfigFile reloaded = loadFileOk(path);
+    const std::uint32_t volume = reloaded.getSettings().volume;
+    const std::uint32_t gain = reloaded.getSettings().gain;
+    CHECK(volume == 30 || volume == 40);
+    CHECK(gain == 50 || gain == 60);
+}
+
 void clientIdIsLowercased() {
     const ClientSettings settings =
         loadOk("client {\n  id = \"7B0C3A52-6F1E-4D2A-9C58-3E1D0A4B9F10\"\n}\n").getSettings();
@@ -193,6 +213,21 @@ void clientIdIsLowercased() {
 void saveWithoutFileFails() {
     ClientConfigFile file = loadOk("client {}\n");
     CHECK(file.saveVolume(50).has_value());
+}
+
+void movedFromFileStaysSafe() {
+    ClientConfigFile file = loadOk("client {}\n");
+    ClientConfigFile movedTo = std::move(file);
+    CHECK(file.saveVolume(50).has_value()); // NOLINT: moved-from use is the test
+    CHECK(movedTo.saveVolume(50).has_value());
+}
+
+void fixedRtpPortNeedsAPort() {
+    CHECK(!loadOk("").getSettings().fixedRtpPort);
+    CHECK(loadOk("client {\n  rtpPort = 6000\n  fixedRtpPort = true\n}\n").getSettings().fixedRtpPort);
+    CHECK(validateText("client {\n  rtpPort = 6000\n  fixedRtpPort = true\n}\n").empty());
+    CHECK(validateText("client {\n  fixedRtpPort = true\n}\n") ==
+          "client.hcl:2: fixedRtpPort needs rtpPort 1..65535");
 }
 
 void exampleFileLoadsAndValidates() {
@@ -219,7 +254,10 @@ int main() {
     saveVolumeAndGainKeepComments();
     saveRejectsOutOfRangeValues();
     clientIdIsLowercased();
+    concurrentSavesLeaveAValidFile();
     saveWithoutFileFails();
+    movedFromFileStaysSafe();
+    fixedRtpPortNeedsAPort();
     exampleFileLoadsAndValidates();
     std::cout << "client_config_test ok\n";
 }

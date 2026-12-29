@@ -154,7 +154,7 @@ The client sets its output volume and saves it to its config file.
 |---|---|---|---|
 | `volume` | percent | yes | output volume |
 
-Response 0: no args. 422: out of range.
+Response 0: no args. 422: out of range. 500: saving failed; the value is applied in memory.
 
 ```
 RAPTOR:1:5|SET-VOLUME-2-1-1~volume:80
@@ -169,7 +169,7 @@ The client sets its microphone gain and saves it to its config file.
 |---|---|---|---|
 | `gain` | percent | yes | microphone gain |
 
-Response 0: no args. 422: out of range.
+Response 0: no args. 422: out of range. 500: saving failed; the value is applied in memory.
 
 ```
 RAPTOR:1:6|SET-GAIN-2-2-1~gain:120
@@ -228,7 +228,7 @@ that loses the connection gets the config in its next REGISTER response.
 Args: every [client config key](#client-config-keys) (no `serverRtpPort`, no
 `versions`). The client replaces its whole config, including its mute/deaf
 state, except groups with a pending slot (pending state wins). Response 0: no
-args.
+args. 422: invalid audio or jitter config; the client keeps its previous config.
 
 ```
 RAPTOR:1:12|CONF-CHG-3-1-28~known:1~name:Anna~audio.sampleRate:12000~audio.framesPerChunk:32~ping.intervalMs:1000~jitter.depthLevelsChunks:2,4,10,40~jitter.startLevel:1~jitter.inboxChunks:256~jitter.storeChunks:256~jitter.resyncChunks:200~jitter.growLateEvents:3~jitter.growLateRunChunks:20~jitter.growWindowMs:1000~jitter.shrinkHoldMs:5000~jitter.shrinkMarginChunks:1~jitter.shrinkAllowedLost:2~jitter.depthSmoothingPulls:400~jitter.adjustDeadbandSamples:16~jitter.adjustEveryPulls:2~jitter.marginFromChunks:10~jitter.maxHoleChunks:8~groups:stage~groups.stage.name:Stage~groups.stage.mute:0~groups.stage.deaf:0~groups.stage.volume:100~clients:a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01~clients.a1c4e9f0-2b7d-4c3e-9a8f-5e6d7c8b9a01.name:Ben

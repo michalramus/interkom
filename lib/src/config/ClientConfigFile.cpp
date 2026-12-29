@@ -36,6 +36,7 @@ std::optional<std::string> readSettings(const hcl::HclDocument& document, Client
             reader.readString("serverHost", settings.serverHost);
             reader.readUint("serverPort", settings.serverPort);
             reader.readUint("rtpPort", settings.rtpPort);
+            reader.readBool("fixedRtpPort", settings.fixedRtpPort);
             reader.readUint("volume", settings.volume);
             reader.readUint("gain", settings.gain);
         } else {
@@ -108,6 +109,7 @@ std::optional<std::string> ClientConfigFile::saveAttribute(std::string_view name
 }
 
 std::optional<std::string> ClientConfigFile::ensureClientId() {
+    std::lock_guard lock{saveMutex_};
     if (!settings_.id.empty()) {
         return std::nullopt;
     }
@@ -119,6 +121,7 @@ std::optional<std::string> ClientConfigFile::ensureClientId() {
 
 std::optional<std::string> ClientConfigFile::saveVolume(std::uint32_t volumePercent) {
     if (volumePercent > 200) return "volume must be 0..200";
+    std::lock_guard lock{saveMutex_};
     if (auto error = saveAttribute("volume", std::int64_t{volumePercent})) return error;
     settings_.volume = volumePercent;
     return std::nullopt;
@@ -126,6 +129,7 @@ std::optional<std::string> ClientConfigFile::saveVolume(std::uint32_t volumePerc
 
 std::optional<std::string> ClientConfigFile::saveGain(std::uint32_t gainPercent) {
     if (gainPercent > 200) return "gain must be 0..200";
+    std::lock_guard lock{saveMutex_};
     if (auto error = saveAttribute("gain", std::int64_t{gainPercent})) return error;
     settings_.gain = gainPercent;
     return std::nullopt;
@@ -142,6 +146,9 @@ std::optional<std::string> validate(const ClientSettings& settings) {
     if (settings.serverHost.empty()) return fail("client.serverHost", "serverHost must not be empty");
     if (settings.serverPort < 1 || settings.serverPort > 65535) return fail("client.serverPort", "serverPort must be 1..65535");
     if (settings.rtpPort > 65535) return fail("client.rtpPort", "rtpPort must be 0..65535");
+    if (settings.fixedRtpPort && settings.rtpPort == 0) {
+        return fail("client.fixedRtpPort", "fixedRtpPort needs rtpPort 1..65535");
+    }
     if (settings.volume > 200) return fail("client.volume", "volume must be 0..200");
     if (settings.gain > 200) return fail("client.gain", "gain must be 0..200");
     if (auto error = validate(settings.device)) return fail("device", *error);

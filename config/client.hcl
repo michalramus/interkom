@@ -11,6 +11,8 @@ client {
   serverPort = 7000
   # Local UDP port for audio, 0 = any free port.
   rtpPort = 0
+  # true: the server sends audio to rtpPort instead of learning the port; needs rtpPort != 0.
+  fixedRtpPort = false
   # Speaker volume in percent, 0..200.
   volume = 100
   # Microphone gain in percent, 0..200.

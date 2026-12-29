@@ -20,7 +20,7 @@ else()
     return()
 endif()
 
-add_executable(interkom-client-cli src/client_main.cpp ${INTERKOM_AUDIO_SOURCES})
+add_executable(interkom-client-cli src/client_main.cpp src/audio/SystemAudioDevice.cpp ${INTERKOM_AUDIO_SOURCES})
 target_include_directories(interkom-client-cli PRIVATE src)
 target_link_libraries(interkom-client-cli PRIVATE interkom_core ${INTERKOM_AUDIO_LIBS})
 target_compile_options(interkom-client-cli PRIVATE ${INTERKOM_WARNINGS})

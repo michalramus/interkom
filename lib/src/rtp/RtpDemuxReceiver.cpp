@@ -438,7 +438,9 @@ void RtpDemuxReceiver::dispatchPacket(std::span<const std::uint8_t> packet, cons
         }
     }
     dispatchSequence_.fetch_add(1, std::memory_order_seq_cst);
-    if (!isKnown) {
+    if (!isKnown && unknownSsrcCallback_) {
+        unknownSsrcCallback_(ssrc, timestamp, samples.data(), frames, isTalkspurtStart, sourceEndpoint);
+    } else if (!isKnown) {
         unknownSsrcCount_.fetch_add(1, std::memory_order_relaxed);
     }
 }

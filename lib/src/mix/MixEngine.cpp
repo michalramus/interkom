@@ -2,28 +2,12 @@
 
 #include "Converters.hpp"
 #include "rtp/EndpointCell.hpp"
+#include "rtp/RtpPacketizer.hpp"
 
 #include <algorithm>
-#include <span>
 #include <utility>
 
 namespace {
-
-constexpr std::size_t kRtpHeaderBytes{12};
-
-// Writes an RTP header: version 2, no padding, extension or CSRCs.
-void writeRtpHeader(std::uint8_t* packet, std::uint8_t payloadType, bool hasMarker, std::uint16_t sequence,
-                    std::uint32_t timestamp, std::uint32_t ssrc) {
-    packet[0] = 0x80;
-    packet[1] = static_cast<std::uint8_t>((payloadType & 0x7F) | (hasMarker ? 0x80 : 0));
-    packet[2] = static_cast<std::uint8_t>(sequence >> 8);
-    packet[3] = static_cast<std::uint8_t>(sequence);
-    for (int byteIndex = 0; byteIndex < 4; ++byteIndex) {
-        const int shift = 24 - 8 * byteIndex;
-        packet[4 + byteIndex] = static_cast<std::uint8_t>(timestamp >> shift);
-        packet[8 + byteIndex] = static_cast<std::uint8_t>(ssrc >> shift);
-    }
-}
 
 bool isSameLayout(const std::vector<Mixer::Entry>& left, const std::vector<Mixer::Entry>& right) {
     return std::equal(left.begin(), left.end(), right.begin(), right.end(),
@@ -63,8 +47,9 @@ struct MixEngine::Source {
 
 // One client's mix: mixer, output DSP, then RTP.
 struct MixEngine::Listener {
-    Listener(const AudioConfig& audio, std::uint32_t listenerSsrc)
-        : mixer(audio.framesPerChunk), output(mixer, audio.sampleRate), serverSsrc(listenerSsrc) {}
+    Listener(const AudioConfig& audio, std::uint32_t listenerSsrc, std::uint8_t payloadType)
+        : mixer(audio.framesPerChunk), output(mixer, audio.sampleRate), serverSsrc(listenerSsrc),
+          packetizer(listenerSsrc, payloadType, narrowed<std::uint16_t>(audio.framesPerChunk)) {}
 
     Mixer mixer;
     DspChain output;
@@ -75,15 +60,11 @@ struct MixEngine::Listener {
     std::atomic<bool> isSilent{true};
     std::atomic<std::uint64_t> sentPacketCount{0};
 
-    // Mix thread only.
-    std::uint16_t sequence = 0;
-    std::uint32_t timestamp = 0;
-    bool isTalkspurtStart = true; // the next packet follows silence
-    std::array<std::uint8_t, kRtpHeaderBytes + std::size_t{2} * kMaxFrames> packet{};
+    RtpPacketizer packetizer; // mix thread only
 };
 
 MixEngine::MixEngine(RtpDemuxReceiver& receiver, const MixEngineConfig& config)
-    : receiver_(receiver), config_(config), framesPerChunk_(narrowed<std::uint16_t>(config.audio.framesPerChunk)) {
+    : receiver_(receiver), config_(config) {
     publishSnapshot();
 }
 
@@ -143,7 +124,7 @@ bool MixEngine::addListener(const std::string& clientId, const std::optional<Udp
     if (listenersById_.contains(clientId)) {
         return false;
     }
-    auto listener = std::make_unique<Listener>(config_.audio, serverSsrc);
+    auto listener = std::make_unique<Listener>(config_.audio, serverSsrc, config_.payloadType);
     if (endpoint) {
         listener->latestEndpoint = std::make_unique<UdpEndpoint>(*endpoint);
         listener->endpoint.store(listener->latestEndpoint.get(), std::memory_order_release);
@@ -251,23 +232,14 @@ void MixEngine::sendMix(Listener& listener, std::uint64_t tickNumber) {
     const std::int32_t* chunk = listener.output.pull(tickNumber);
     const UdpEndpoint* endpoint = listener.endpoint.load(std::memory_order_acquire);
     if (endpoint == nullptr || listener.isSilent.load(std::memory_order_acquire)) {
-        listener.timestamp += framesPerChunk_; // time goes on while nothing is sent
-        listener.isTalkspurtStart = true;
+        listener.packetizer.skipChunk(); // time goes on while nothing is sent
         return;
     }
-    writeRtpHeader(listener.packet.data(), config_.payloadType, listener.isTalkspurtStart, listener.sequence,
-                   listener.timestamp, listener.serverSsrc);
-    for (std::uint16_t frameIndex = 0; frameIndex < framesPerChunk_; ++frameIndex) {
-        writeL16BigEndian(chunk[frameIndex], &listener.packet[kRtpHeaderBytes + std::size_t{2} * frameIndex]);
-    }
-    const std::span<const std::uint8_t> packet{listener.packet.data(),
-                                               kRtpHeaderBytes + std::size_t{2} * framesPerChunk_};
-    if (receiver_.sendTo(*endpoint, packet)) {
-        listener.isTalkspurtStart = false;
+    if (receiver_.sendTo(*endpoint, listener.packetizer.buildAudio(chunk))) {
         listener.sentPacketCount.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        listener.packetizer.markTalkspurtStart();
     }
-    ++listener.sequence;
-    listener.timestamp += framesPerChunk_;
 }
 
 std::uint64_t MixEngine::getSentPacketCount(const std::string& clientId) const {

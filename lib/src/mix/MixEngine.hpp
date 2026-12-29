@@ -111,7 +111,6 @@ class MixEngine : public AudioGraph {
 
     RtpDemuxReceiver& receiver_;
     MixEngineConfig config_;
-    std::uint16_t framesPerChunk_;
     std::map<std::string, std::unique_ptr<Source>> sourcesById_;
     std::map<std::string, std::unique_ptr<Listener>> listenersById_;
     std::optional<Routing> latestRouting_;

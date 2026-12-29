@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 
 // A resolved UDP destination, built by RtpDemuxReceiver::resolveEndpoint().
 struct UdpEndpoint {
@@ -36,6 +37,11 @@ class RtpDemuxReceiver {
     using Callback = std::function<void(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
                                         bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint)>;
 
+    // Callback with the packet's SSRC first.
+    using UnknownSsrcCallback =
+        std::function<void(std::uint32_t ssrc, std::uint32_t timestamp, const std::int16_t* samples,
+                           std::uint16_t frames, bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint)>;
+
     // maxStreams bounds how many SSRCs can be registered at once.
     explicit RtpDemuxReceiver(std::size_t maxStreams);
     ~RtpDemuxReceiver();
@@ -58,6 +64,9 @@ class RtpDemuxReceiver {
     // Control thread. Once it returns, the callback is not running and never runs again.
     // False if the SSRC is not registered.
     bool unregisterSsrc(std::uint32_t ssrc);
+
+    // Before start() only. Gets the packets whose SSRC nobody registered, instead of counting them as unknown.
+    void setUnknownSsrcCallback(UnknownSsrcCallback callback) { unknownSsrcCallback_ = std::move(callback); }
 
     // Packets dropped because nobody registered their SSRC.
     std::uint64_t getUnknownSsrcCount() const { return unknownSsrcCount_.load(std::memory_order_relaxed); }
@@ -91,6 +100,7 @@ class RtpDemuxReceiver {
 
     std::unique_ptr<Slot[]> slots_;
     std::size_t slotCount_;
+    UnknownSsrcCallback unknownSsrcCallback_;
     std::atomic<std::intptr_t> socket_{-1};
     int receiveBufferBytes_ = 0;
     RtpDemuxConfig config_;

@@ -25,6 +25,9 @@ add_library(interkom_core STATIC
     src/rtp/RTPSender.cpp
     src/rtp/RTPReceiver.cpp
     src/rtp/RtpDemuxReceiver.cpp
+    src/rtp/RtpPacketizer.cpp
+    src/rtp/ClientRtpSocket.cpp
+    src/client/ClientMedia.cpp
     src/protocol/Frame.cpp
     src/control/SessionRegistry.cpp
     src/control/ControlServer.cpp
@@ -32,6 +35,9 @@ add_library(interkom_core STATIC
     src/server/ServerCommands.cpp
     src/server/ServerCore.cpp
     src/server/ServerReloader.cpp
+    src/client/ClientEffectiveConfig.cpp
+    src/client/ClientSession.cpp
+    src/client/CliCommands.cpp
     src/hcl/HclDocument.cpp
     src/hcl/HclValue.cpp
 )
