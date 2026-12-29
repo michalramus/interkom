@@ -26,6 +26,56 @@ constexpr std::array<CommandInfo, 15> kCommands = {{
     {"ALARM", 4, 3, Direction::Both},
 }};
 
+constexpr std::array<CommandInfoV2, 17> kCommandsV2 = {{
+    {"ERROR", 0, 0, Direction::Both, false, Delivery::Once},
+    {"REGISTER", 1, 1, Direction::ClientToServer, false, Delivery::Resend},
+    {"PING", 1, 2, Direction::ClientToServer, true, Delivery::Once},
+    {"BYE", 1, 3, Direction::Both, true, Delivery::Resend},
+    {"JOIN", 2, 1, Direction::Both, true, Delivery::State},
+    {"LEAVE", 2, 2, Direction::Both, true, Delivery::State},
+    {"TALK", 2, 3, Direction::Both, true, Delivery::State},
+    {"TALK-STOP", 2, 4, Direction::Both, true, Delivery::State},
+    {"SET-LISTEN-VOLUME", 2, 5, Direction::Both, true, Delivery::State},
+    {"TALKERS", 2, 6, Direction::ServerToClient, false, Delivery::Latest},
+    {"CONF-CHG", 3, 1, Direction::ServerToClient, false, Delivery::Latest},
+    {"RELOAD", 3, 2, Direction::ClientToServer, false, Delivery::Resend},
+    {"ADD-KEY", 3, 3, Direction::ClientToServer, true, Delivery::Resend},
+    {"REMOVE-KEY", 3, 4, Direction::ClientToServer, true, Delivery::Resend},
+    {"SET-VOLUME", 4, 1, Direction::ServerToClient, false, Delivery::Resend},
+    {"SET-GAIN", 4, 2, Direction::ServerToClient, false, Delivery::Resend},
+    {"ALARM", 4, 3, Direction::Both, true, Delivery::Resend},
+}};
+
+constexpr std::string_view kPrefixStart = "RAPTOR:";
+
+bool isAcceptedFromDirection(Direction direction, Side sender) {
+    if (direction == Direction::Both) return true;
+    return direction == (sender == Side::Client ? Direction::ClientToServer : Direction::ServerToClient);
+}
+
+// The command name a protocol version lists for a class/id pair.
+using NameLookup = std::optional<std::string_view> (*)(std::uint32_t commandClass, std::uint32_t commandId);
+
+std::optional<std::string_view> findNameV1(std::uint32_t commandClass, std::uint32_t commandId) {
+    const CommandInfo* info = findCommand(commandClass, commandId);
+    if (info == nullptr) return std::nullopt;
+    return info->command;
+}
+
+std::optional<std::string_view> findNameV2(std::uint32_t commandClass, std::uint32_t commandId) {
+    const CommandInfoV2* info = findCommandV2(commandClass, commandId);
+    if (info == nullptr) return std::nullopt;
+    return info->command;
+}
+
+// What differs between the v1 line and the v2 datagram grammar.
+struct DecodeRules {
+    std::uint32_t version;
+    std::size_t maxBytes;
+    bool isCrLfStripped;
+    NameLookup findName;
+};
+
 DecodeResult makeFailure(std::uint32_t errorCode, std::string message, std::uint32_t frameId = 0) {
     DecodeResult result;
     DecodeError error;
@@ -150,8 +200,18 @@ const std::string* Frame::getArg(std::string_view key) const {
 }
 
 bool CommandInfo::isAcceptedFrom(Side sender) const {
-    if (direction == Direction::Both) return true;
-    return direction == (sender == Side::Client ? Direction::ClientToServer : Direction::ServerToClient);
+    return isAcceptedFromDirection(direction, sender);
+}
+
+bool CommandInfoV2::isAcceptedFrom(Side sender) const {
+    return isAcceptedFromDirection(direction, sender);
+}
+
+const CommandInfoV2* findCommandV2(std::uint32_t commandClass, std::uint32_t commandId) {
+    for (const CommandInfoV2& info : kCommandsV2) {
+        if (info.commandClass == commandClass && info.commandId == commandId) return &info;
+    }
+    return nullptr;
 }
 
 const CommandInfo* findCommand(std::uint32_t commandClass, std::uint32_t commandId) {
@@ -225,14 +285,18 @@ std::string encode(const Frame& frame) {
     return line;
 }
 
-DecodeResult decode(std::string_view line) {
-    if (line.size() > kMaxFrameBytes) return makeFailure(code::kFrameTooLong, "frame too long");
-    if (!line.empty() && line.back() == '\n') line.remove_suffix(1);
+namespace {
+
+DecodeResult decodeWithRules(std::string_view line, const DecodeRules& rules) {
+    if (line.size() > rules.maxBytes) return makeFailure(code::kFrameTooLong, "frame too long");
+    if (!line.empty() && line.back() == '\n') {
+        line.remove_suffix(1);
+        if (rules.isCrLfStripped && !line.empty() && line.back() == '\r') line.remove_suffix(1);
+    }
     if (!isValidUtf8(line)) return makeFailure(code::kBadFrame, "invalid UTF-8");
     if (line.find('\r') != std::string_view::npos) return makeFailure(code::kBadFrame, "CR in frame");
     if (line.find('\n') != std::string_view::npos) return makeFailure(code::kBadFrame, "LF inside frame");
 
-    constexpr std::string_view kPrefixStart = "RAPTOR:";
     if (line.substr(0, kPrefixStart.size()) != kPrefixStart) return makeFailure(code::kBadFrame, "missing prefix");
     std::size_t barPosition = line.find('|');
     if (barPosition == std::string_view::npos) return makeFailure(code::kBadFrame, "missing |");
@@ -280,7 +344,7 @@ DecodeResult decode(std::string_view line) {
 
     std::optional<ParsedName> parsedName = parseName(tokens[nameIndex]);
     if (parsedName) parsedCommand = ParsedCommand{parsedName->command, parsedName->commandClass, parsedName->commandId};
-    if (!isResponse && *version != kProtocolVersion) return fail(code::kVersionNotSupported, "version " + std::to_string(*version) + " not supported");
+    if (!isResponse && *version != rules.version) return fail(code::kVersionNotSupported, "version " + std::to_string(*version) + " not supported");
     if (!parsedName) return fail(code::kBadFrame, "bad name");
     frame.command = parsedName->command;
     frame.commandClass = parsedName->commandClass;
@@ -305,14 +369,44 @@ DecodeResult decode(std::string_view line) {
     }
 
     if (!isResponse) {
-        const CommandInfo* knownCommand = findCommand(frame.commandClass, frame.commandId);
-        if (knownCommand == nullptr || knownCommand->commandClass == 0) return fail(code::kUnknownCommand, "unknown command");
-        if (knownCommand->command != frame.command) return fail(code::kBadFrame, "name does not match class and id");
+        std::optional<std::string_view> knownName = rules.findName(frame.commandClass, frame.commandId);
+        if (!knownName || frame.commandClass == 0) return fail(code::kUnknownCommand, "unknown command");
+        if (*knownName != frame.command) return fail(code::kBadFrame, "name does not match class and id");
     }
 
     DecodeResult result;
     result.frame = std::move(frame);
     return result;
+}
+
+} // namespace
+
+DecodeResult decode(std::string_view line) {
+    return decodeWithRules(line, DecodeRules{kProtocolVersion, kMaxFrameBytes, false, findNameV1});
+}
+
+bool hasRaptorPrefix(std::string_view bytes) {
+    return bytes.substr(0, kPrefixStart.size()) == kPrefixStart;
+}
+
+DecodeResult decodeDatagram(std::string_view datagram) {
+    return decodeWithRules(datagram, DecodeRules{kProtocolVersionV2, kMaxDatagramBytes, true, findNameV2});
+}
+
+std::string encodeV2(Frame frame) {
+    frame.version = kProtocolVersionV2;
+    std::string text = encode(frame);
+    text.pop_back();
+    return text;
+}
+
+Frame makeErrorResponseV2(const DecodeError& error) {
+    Frame response = makeErrorResponse(error);
+    response.version = kProtocolVersionV2;
+    for (auto& arg : response.args) {
+        if (arg.first == "versions") arg.second = std::to_string(kProtocolVersionV2);
+    }
+    return response;
 }
 
 Frame makeResponse(const Frame& request, std::uint32_t responseCode) {

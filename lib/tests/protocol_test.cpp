@@ -393,6 +393,63 @@ void testSplitterLimitBoundary() {
     CHECK(lines.size() == 2 && lines[0].isTooLong && lines[1].text == "ok");
 }
 
+void testV2CommandTable() {
+    const CommandInfoV2* talk = findCommandV2(2, 3);
+    CHECK(talk != nullptr && talk->command == "TALK");
+    CHECK(talk->direction == Direction::Both && talk->isSessionRequired && talk->delivery == Delivery::State);
+    const CommandInfoV2* registerInfo = findCommandV2(1, 1);
+    CHECK(registerInfo->command == "REGISTER" && !registerInfo->isSessionRequired && registerInfo->delivery == Delivery::Resend);
+    CHECK(registerInfo->isAcceptedFrom(Side::Client) && !registerInfo->isAcceptedFrom(Side::Server));
+    CHECK(findCommandV2(1, 2)->delivery == Delivery::Once);
+    CHECK(findCommandV2(2, 5)->command == "SET-LISTEN-VOLUME");
+    CHECK(findCommandV2(2, 6)->command == "TALKERS" && findCommandV2(2, 6)->delivery == Delivery::Latest);
+    CHECK(!findCommandV2(2, 6)->isAcceptedFrom(Side::Client));
+    CHECK(findCommandV2(3, 1)->command == "CONF-CHG" && findCommandV2(3, 1)->delivery == Delivery::Latest);
+    CHECK(findCommandV2(3, 3)->command == "ADD-KEY" && findCommandV2(3, 4)->command == "REMOVE-KEY");
+    CHECK(findCommandV2(4, 1)->command == "SET-VOLUME" && findCommandV2(4, 2)->command == "SET-GAIN");
+    CHECK(findCommandV2(4, 3)->command == "ALARM" && findCommandV2(4, 3)->direction == Direction::Both);
+    CHECK(findCommandV2(0, 0)->command == "ERROR");
+    CHECK(findCommandV2(2, 7) == nullptr && findCommandV2(9, 1) == nullptr);
+}
+
+void testDatagramTrailingLineEnd() {
+    const std::string ping = "RAPTOR:2:5|PING-1-2-2~clientId:a~instance:b";
+    for (const std::string& datagram : {ping, ping + "\n", ping + "\r\n"}) {
+        DecodeResult result = decodeDatagram(datagram);
+        CHECK(result.isOk() && result.frame->frameId == 5 && result.frame->version == 2);
+        CHECK(result.frame->command == "PING" && result.frame->args.size() == 2);
+    }
+    CHECK(decodeDatagram(ping + "\n\n").error->code == 400);
+    CHECK(decodeDatagram(ping + "\r").error->code == 400);
+    CHECK(decodeDatagram("RAPTOR:2:5|PING-1-2-1~clientId:a\rb").error->code == 400);
+}
+
+void testDatagramTooLong() {
+    std::string prefix = "RAPTOR:2:3|PING-1-2-1~clientId:";
+    std::string exactDatagram = prefix + std::string(kMaxDatagramBytes - prefix.size() - 1, 'a') + "\n";
+    CHECK(exactDatagram.size() == kMaxDatagramBytes);
+    CHECK(decodeDatagram(exactDatagram).isOk());
+    DecodeResult tooLong = decodeDatagram(exactDatagram + "a");
+    CHECK(tooLong.error->code == 413 && tooLong.error->frameId == 0 && tooLong.error->isAnswerable());
+}
+
+void testDatagramCommandChecks() {
+    CHECK(decodeDatagram("RAPTOR:2:4|MUTE-2-5-0").error->code == 400);
+    CHECK(decodeDatagram("RAPTOR:2:4|JOIN-2-9-0").error->code == 501);
+    CHECK(decodeDatagram("RAPTOR:2:4|TALK-STOP-2-4-0").isOk());
+    DecodeResult v1Frame = decodeDatagram("RAPTOR:1:7|PING-1-2-1~clientId:a");
+    CHECK(v1Frame.error->code == 505 && v1Frame.error->frameId == 7);
+    Frame response = makeErrorResponseV2(*v1Frame.error);
+    CHECK(encodeV2(response) == "RAPTOR:2:7|505~PING-1-2-2~error:version 1 not supported~versions:2");
+}
+
+void testEncodeV2() {
+    Frame request = *decodeDatagram("RAPTOR:2:9|BYE-1-3-0").frame;
+    Frame response = makeResponse(request, 0);
+    CHECK(encodeV2(response) == "RAPTOR:2:9|0~BYE-1-3-0");
+    CHECK(hasRaptorPrefix("RAPTOR:2:9|BYE-1-3-0") && !hasRaptorPrefix("RAPTO") && !hasRaptorPrefix("GET / HTTP/1.1"));
+}
+
 } // namespace
 
 int main() {
@@ -426,5 +483,10 @@ int main() {
     testSplitterManyLinesPerChunk();
     testSplitterOverLongLineRecovers();
     testSplitterLimitBoundary();
+    testV2CommandTable();
+    testDatagramTrailingLineEnd();
+    testDatagramTooLong();
+    testDatagramCommandChecks();
+    testEncodeV2();
     std::puts("protocol_test: all passed");
 }
