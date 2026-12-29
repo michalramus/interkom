@@ -29,8 +29,9 @@ struct MixEngine::Source {
             rejectedPacketCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        latestEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_relaxed);
+        // Ticks are stored first so a reader that sees the endpoint also sees its time.
         lastPacketTicks.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        latestEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_release);
         if (packet.frames > 0) {
             jitter.add(packet.timestamp, packet.samples.data(), packet.frames, packet.isTalkspurtStart);
         }
@@ -161,7 +162,7 @@ bool MixEngine::setListenerEndpoint(const std::string& clientId, const UdpEndpoi
 
 std::optional<UdpEndpoint> MixEngine::getSourceEndpoint(const std::string& clientId) const {
     auto sourceIt = sourcesById_.find(clientId);
-    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->latestEndpoint.load(std::memory_order_relaxed));
+    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->latestEndpoint.load(std::memory_order_acquire));
 }
 
 std::optional<std::chrono::steady_clock::time_point> MixEngine::getLastRtpTime(const std::string& clientId) const {
