@@ -1,0 +1,220 @@
+// WebSocket helpers: SHA-1, base64, upgrade parsing, frame parsing and building.
+
+#include "check.hpp"
+#include "control/WebSocket.hpp"
+
+#include <iostream>
+#include <string>
+
+namespace {
+
+using namespace websocket;
+
+std::string toHex(const std::string& bytes) {
+    std::string hex;
+    for (unsigned char byte : bytes) {
+        hex.push_back("0123456789abcdef"[byte >> 4]);
+        hex.push_back("0123456789abcdef"[byte & 15]);
+    }
+    return hex;
+}
+
+// A masked client frame with the given header flags.
+std::string makeClientFrame(std::uint8_t firstByte, const std::string& payload, bool isMasked = true) {
+    std::string frame;
+    frame.push_back(static_cast<char>(firstByte));
+    std::uint8_t maskBit = isMasked ? 0x80 : 0;
+    if (payload.size() <= 125) {
+        frame.push_back(static_cast<char>(maskBit | payload.size()));
+    } else if (payload.size() <= 0xFFFF) {
+        frame.push_back(static_cast<char>(maskBit | 126));
+        frame.push_back(static_cast<char>(payload.size() >> 8));
+        frame.push_back(static_cast<char>(payload.size() & 0xFF));
+    } else {
+        frame.push_back(static_cast<char>(maskBit | 127));
+        for (int shift = 56; shift >= 0; shift -= 8) frame.push_back(static_cast<char>((std::uint64_t(payload.size()) >> shift) & 0xFF));
+    }
+    const char mask[4] = {0x12, 0x34, 0x56, 0x78};
+    if (isMasked) frame.append(mask, 4);
+    for (std::size_t i = 0; i < payload.size(); ++i) frame.push_back(isMasked ? static_cast<char>(payload[i] ^ mask[i % 4]) : payload[i]);
+    return frame;
+}
+
+std::string makeTextFrame(const std::string& payload) { return makeClientFrame(0x81, payload); }
+
+const std::string kGoodRequest =
+    "GET /raptor HTTP/1.1\r\nHost: localhost:7000\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n"
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+void testSha1Vectors() {
+    CHECK(toHex(computeSha1("abc")) == "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK(toHex(computeSha1("")) == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    CHECK(toHex(computeSha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) == "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+}
+
+void testBase64Vectors() {
+    CHECK(encodeBase64("") == "");
+    CHECK(encodeBase64("f") == "Zg==");
+    CHECK(encodeBase64("fo") == "Zm8=");
+    CHECK(encodeBase64("foo") == "Zm9v");
+    CHECK(encodeBase64("foobar") == "Zm9vYmFy");
+}
+
+void testAcceptKeyVector() {
+    CHECK(computeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+}
+
+void testUpgradeGood() {
+    UpgradeRequest request = parseUpgradeRequest(kGoodRequest + "extra", "/raptor");
+    CHECK(request.status == UpgradeRequest::Status::Ok);
+    CHECK(request.headerBytes == kGoodRequest.size());
+    CHECK(request.clientKey == "dGhlIHNhbXBsZSBub25jZQ==");
+    std::string response = buildUpgradeResponse(request.clientKey);
+    CHECK(response.rfind("HTTP/1.1 101 ", 0) == 0);
+    CHECK(response.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != std::string::npos);
+}
+
+void testUpgradeHeadersAreCaseInsensitive() {
+    std::string text =
+        "GET /raptor HTTP/1.1\r\nhost: x\r\nUPGRADE: WebSocket\r\nconnection: upgrade\r\nsec-websocket-key: abc\r\nSEC-WEBSOCKET-VERSION: 13\r\n\r\n";
+    CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::Ok);
+}
+
+void testUpgradeIncomplete() {
+    CHECK(parseUpgradeRequest(kGoodRequest.substr(0, kGoodRequest.size() - 2), "/raptor").status == UpgradeRequest::Status::Incomplete);
+    CHECK(parseUpgradeRequest("GET /raptor HTTP/1.1\r\n" + std::string(9000, 'a'), "/raptor").status == UpgradeRequest::Status::BadRequest);
+}
+
+void testUpgradeBadRequests() {
+    auto without = [](const std::string& headerName) {
+        std::string text = kGoodRequest;
+        std::size_t start = text.find(headerName);
+        CHECK(start != std::string::npos);
+        text.erase(start, text.find("\r\n", start) + 2 - start);
+        return text;
+    };
+    for (const char* headerName : {"Host:", "Upgrade:", "Connection:", "Sec-WebSocket-Key:", "Sec-WebSocket-Version:"}) {
+        CHECK(parseUpgradeRequest(without(headerName), "/raptor").status == UpgradeRequest::Status::BadRequest);
+    }
+    std::string wrongVersion = kGoodRequest;
+    wrongVersion.replace(wrongVersion.find("Version: 13"), 11, "Version: 8");
+    CHECK(parseUpgradeRequest(wrongVersion, "/raptor").status == UpgradeRequest::Status::BadRequest);
+    std::string notUpgrade = kGoodRequest;
+    notUpgrade.replace(notUpgrade.find("keep-alive, Upgrade"), 19, "keep-alive");
+    CHECK(parseUpgradeRequest(notUpgrade, "/raptor").status == UpgradeRequest::Status::BadRequest);
+    CHECK(parseUpgradeRequest("GET /raptor\r\nHost: x\r\n\r\n", "/raptor").status == UpgradeRequest::Status::BadRequest);
+}
+
+void testUpgradeWrongPathIsNotFound() {
+    std::string text = kGoodRequest;
+    text.replace(text.find("/raptor"), 7, "/other");
+    CHECK(parseUpgradeRequest(text, "/raptor").status == UpgradeRequest::Status::NotFound);
+    CHECK(buildHttpError(404).rfind("HTTP/1.1 404 ", 0) == 0);
+    CHECK(buildHttpError(400).rfind("HTTP/1.1 400 ", 0) == 0);
+}
+
+void testParseMaskedText() {
+    FrameParser parser;
+    std::vector<Message> messages = parser.feed(makeTextFrame("hello"));
+    CHECK(messages.size() == 1);
+    CHECK(messages[0].opcode == opcode::kText);
+    CHECK(messages[0].payload == "hello");
+    CHECK(parser.getErrorCode() == 0);
+}
+
+void testParseLengths() {
+    for (std::size_t length : {std::size_t(0), std::size_t(125), std::size_t(126), std::size_t(65535), std::size_t(65536)}) {
+        FrameParser parser;
+        std::vector<Message> messages = parser.feed(makeTextFrame(std::string(length, 'x')));
+        CHECK(messages.size() == 1);
+        CHECK(messages[0].payload.size() == length);
+        CHECK(parser.getErrorCode() == 0);
+    }
+}
+
+void testParseByteByByteAndBatched() {
+    std::string stream = makeTextFrame("one") + makeTextFrame(std::string(300, 'y')) + makeClientFrame(0x89, "p");
+    FrameParser parser;
+    std::vector<Message> messages;
+    for (char byte : stream) {
+        for (Message& message : parser.feed(std::string_view(&byte, 1))) messages.push_back(std::move(message));
+    }
+    CHECK(messages.size() == 3);
+    CHECK(messages[0].payload == "one");
+    CHECK(messages[1].payload.size() == 300);
+    CHECK(messages[2].opcode == opcode::kPing);
+    FrameParser batchedParser;
+    CHECK(batchedParser.feed(stream).size() == 3);
+}
+
+void testParseUnmaskedIsProtocolError() {
+    FrameParser parser;
+    CHECK(parser.feed(makeClientFrame(0x81, "hi", false)).empty());
+    CHECK(parser.getErrorCode() == closecode::kProtocolError);
+}
+
+void testParseOversizedIsTooBig() {
+    FrameParser parser;
+    std::string frame = makeTextFrame(std::string(65537, 'x'));
+    CHECK(parser.feed(frame.substr(0, 14)).empty());
+    CHECK(parser.getErrorCode() == closecode::kMessageTooBig);
+}
+
+void testParseFragmentedAndBinaryAreUnsupported() {
+    FrameParser firstFragment;
+    CHECK(firstFragment.feed(makeClientFrame(0x01, "a")).empty());
+    CHECK(firstFragment.getErrorCode() == closecode::kUnsupportedData);
+    FrameParser continuation;
+    CHECK(continuation.feed(makeClientFrame(0x80, "a")).empty());
+    CHECK(continuation.getErrorCode() == closecode::kUnsupportedData);
+    FrameParser binary;
+    CHECK(binary.feed(makeClientFrame(0x82, "a")).empty());
+    CHECK(binary.getErrorCode() == closecode::kUnsupportedData);
+}
+
+void testParseBadControlFrames() {
+    FrameParser tooLong;
+    CHECK(tooLong.feed(makeClientFrame(0x89, std::string(126, 'x'))).empty());
+    CHECK(tooLong.getErrorCode() == closecode::kProtocolError);
+    FrameParser fragmented;
+    CHECK(fragmented.feed(makeClientFrame(0x09, "x")).empty());
+    CHECK(fragmented.getErrorCode() == closecode::kProtocolError);
+    FrameParser reservedBit;
+    CHECK(reservedBit.feed(makeClientFrame(0xC1, "x")).empty());
+    CHECK(reservedBit.getErrorCode() == closecode::kProtocolError);
+    FrameParser unknownOpcode;
+    CHECK(unknownOpcode.feed(makeClientFrame(0x83, "x")).empty());
+    CHECK(unknownOpcode.getErrorCode() == closecode::kProtocolError);
+}
+
+void testBuildFrames() {
+    CHECK(buildFrame(opcode::kText, "hi") == std::string("\x81\x02hi"));
+    std::string medium = buildFrame(opcode::kText, std::string(126, 'a'));
+    CHECK(medium.size() == 4 + 126 && static_cast<unsigned char>(medium[1]) == 126 && medium[3] == 126);
+    std::string large = buildFrame(opcode::kText, std::string(65536, 'a'));
+    CHECK(large.size() == 10 + 65536 && static_cast<unsigned char>(large[1]) == 127 && large[7] == 1);
+    CHECK(buildCloseFrame(1003) == std::string("\x88\x02\x03\xEB", 4));
+}
+
+} // namespace
+
+int main() {
+    testSha1Vectors();
+    testBase64Vectors();
+    testAcceptKeyVector();
+    testUpgradeGood();
+    testUpgradeHeadersAreCaseInsensitive();
+    testUpgradeIncomplete();
+    testUpgradeBadRequests();
+    testUpgradeWrongPathIsNotFound();
+    testParseMaskedText();
+    testParseLengths();
+    testParseByteByByteAndBatched();
+    testParseUnmaskedIsProtocolError();
+    testParseOversizedIsTooBig();
+    testParseFragmentedAndBinaryAreUnsupported();
+    testParseBadControlFrames();
+    testBuildFrames();
+    std::cout << "websocket_test ok\n";
+    return 0;
+}
