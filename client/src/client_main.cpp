@@ -171,13 +171,13 @@ public:
                                                  .serverAddress = target.serverIp,
                                                  .serverRtpPort = target.serverRtpPort,
                                                  .ssrc = target.ssrc};
+            media_->setVolume(volumePercent_);
+            media_->setGain(gainPercent_);
+            applyMuteToMedia();
             if (!media_->start(endpoints)) {
                 media_.reset();
                 line = "[error] cannot start audio (device or socket); control keeps running";
             } else {
-                media_->setVolume(volumePercent_);
-                media_->setGain(gainPercent_);
-                applyMuteToMedia();
                 line = "[media] rtp " + target.localIp + ":" + std::to_string(media_->getLocalPort()) + " -> " +
                        target.serverIp + ":" + std::to_string(target.serverRtpPort) + " ssrc " +
                        std::to_string(target.ssrc);
@@ -388,7 +388,7 @@ int main(int argc, char** argv) {
             std::cerr << "config: " << *error << "\n";
             return EXIT_FAILURE;
         }
-        const ClientSettings& settings = file->getSettings();
+        const ClientSettings settings = file->getSettings();
         std::cout << "id " << (settings.id.empty() ? "(not set)" : settings.id) << "\nserver " << settings.serverHost << ":" << settings.serverPort
                   << "\nlink " << settings.link << "\nvolume " << settings.volume << "\ngain " << settings.gain
                   << "\n";
