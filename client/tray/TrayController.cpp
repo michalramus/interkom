@@ -13,7 +13,7 @@ namespace {
 // How long an ALARM sent from the tray rings.
 constexpr std::uint32_t kAlarmSeconds = 5;
 
-// The same error is shown again only after this many seconds.
+// An error notification is shown at most once per this many seconds.
 constexpr int kErrorRepeatSeconds = 30;
 
 QString toQString(const std::string& text) { return QString::fromStdString(text); }
@@ -23,13 +23,14 @@ QString toQString(const std::string& text) { return QString::fromStdString(text)
 TrayController::TrayController(ClientConfigFile& configFile) : device_(configFile.getSettings().device) {
     app_ = std::make_unique<ClientApp>(configFile, device_, *this);
     latestState_ = app_->getState();
-    trayIcon_.setContextMenu(&menu_);
     applyState(latestState_);
 }
 
 TrayController::~TrayController() {
     app_->stop();
     trayIcon_.hide();
+    trayIcon_.setContextMenu(nullptr);
+    delete menu_;
 }
 
 void TrayController::start() {
@@ -55,44 +56,74 @@ void TrayController::onError(const std::string& message) {
 
 void TrayController::applyState(const ClientAppState& state) {
     latestState_ = state;
-    rebuildMenu();
+    requestMenuRebuild();
+}
+
+void TrayController::requestMenuRebuild() {
+    if (isMenuOpen_) isMenuDirty_ = true;
+    else rebuildMenu();
+}
+
+void TrayController::updateToolTip() {
+    QString toolTip = statusText_;
+    if (!latestErrorText_.isEmpty()) toolTip += "\n" + latestErrorText_;
+    trayIcon_.setToolTip(toolTip);
 }
 
 void TrayController::rebuildMenu() {
     const TrayMenuModel model = buildTrayMenuModel(latestState_, isExclusiveTalk_);
     trayIcon_.setIcon(makeTrayIcon(model.iconKind));
-    trayIcon_.setToolTip(toQString(model.statusText));
+    statusText_ = toQString(model.statusText);
+    updateToolTip();
 
-    menu_.clear();
-    QAction* statusAction = menu_.addAction(toQString(model.statusText));
+    auto* nextMenu = new QMenu;
+    connect(nextMenu, &QMenu::aboutToShow, this, [this] { isMenuOpen_ = true; });
+    connect(nextMenu, &QMenu::aboutToHide, this, [this] {
+        isMenuOpen_ = false;
+        if (!isMenuDirty_) return;
+        // Queued: the menu being hidden must not be replaced inside its own signal.
+        QMetaObject::invokeMethod(
+            this, [this] {
+                if (!isMenuOpen_ && isMenuDirty_) rebuildMenu();
+            },
+            Qt::QueuedConnection);
+    });
+    QMenu& menu = *nextMenu;
+    QAction* statusAction = menu.addAction(toQString(model.statusText));
     statusAction->setEnabled(false);
-    menu_.addSeparator();
+    menu.addSeparator();
 
     for (const TrayGroupMenu& groupMenu : model.groupMenus) {
-        QMenu* groupSubmenu = menu_.addMenu(toQString(groupMenu.title));
+        QMenu* groupSubmenu = menu.addMenu(toQString(groupMenu.title));
         addItem(*groupSubmenu, groupMenu.mute);
         addItem(*groupSubmenu, groupMenu.deaf);
     }
-    addItem(menu_, model.muteAll);
-    addItem(menu_, model.deafAll);
-    menu_.addSeparator();
+    addItem(menu, model.muteAll);
+    addItem(menu, model.deafAll);
+    menu.addSeparator();
 
-    QMenu* talkSubmenu = menu_.addMenu("Talk to");
+    QMenu* talkSubmenu = menu.addMenu("Talk to");
     for (const TrayMenuItem& item : model.talkItems) addItem(*talkSubmenu, item);
     if (model.talkItems.empty()) talkSubmenu->addAction("(nobody)")->setEnabled(false);
     talkSubmenu->addSeparator();
     addItem(*talkSubmenu, model.exclusiveTalk);
-    addItem(menu_, model.stopTalking);
+    addItem(menu, model.stopTalking);
 
-    QMenu* alarmSubmenu = menu_.addMenu("Alarm");
+    QMenu* alarmSubmenu = menu.addMenu("Alarm");
     for (const TrayMenuItem& item : model.alarmItems) addItem(*alarmSubmenu, item);
     if (model.alarmItems.empty()) alarmSubmenu->addAction("(no clients)")->setEnabled(false);
-    menu_.addSeparator();
+    menu.addSeparator();
 
-    addItem(menu_, model.volume);
-    addItem(menu_, model.gain);
-    menu_.addSeparator();
-    addItem(menu_, model.quit);
+    addItem(menu, model.volume);
+    addItem(menu, model.gain);
+    menu.addSeparator();
+    addItem(menu, model.quit);
+
+    QMenu* previousMenu = menu_;
+    menu_ = nextMenu;
+    isMenuDirty_ = false;
+    trayIcon_.setContextMenu(menu_);
+    if (previousMenu != nullptr) previousMenu->deleteLater();
 }
 
 void TrayController::addItem(QMenu& menu, const TrayMenuItem& item) {
@@ -120,7 +151,7 @@ void TrayController::runItem(const TrayMenuItem& item) {
         break;
     case TrayActionType::ToggleExclusive:
         isExclusiveTalk_ = !isExclusiveTalk_;
-        rebuildMenu();
+        requestMenuRebuild();
         break;
     case TrayActionType::StopTalking: app_->stopSendTo(); break;
     case TrayActionType::Alarm: app_->sendAlarm(item.targetId, kAlarmSeconds); break;
@@ -136,8 +167,9 @@ void TrayController::runItem(const TrayMenuItem& item) {
 
 void TrayController::showError(const QString& message) {
     const QDateTime nowTime = QDateTime::currentDateTime();
-    if (message == lastErrorText_ && lastErrorTime_.secsTo(nowTime) < kErrorRepeatSeconds) return;
-    lastErrorText_ = message;
-    lastErrorTime_ = nowTime;
+    latestErrorText_ = message;
+    updateToolTip();
+    if (lastErrorNotifyTime_.isValid() && lastErrorNotifyTime_.secsTo(nowTime) < kErrorRepeatSeconds) return;
+    lastErrorNotifyTime_ = nowTime;
     trayIcon_.showMessage("interkom error", message, QSystemTrayIcon::Critical);
 }

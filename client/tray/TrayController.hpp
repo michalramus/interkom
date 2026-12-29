@@ -33,6 +33,8 @@ public:
 private:
     void applyState(const ClientAppState& state);
     void rebuildMenu();
+    void requestMenuRebuild();
+    void updateToolTip();
     void addItem(QMenu& menu, const TrayMenuItem& item);
     void runItem(const TrayMenuItem& item);
     void showError(const QString& message);
@@ -40,9 +42,12 @@ private:
     SystemAudioDevice device_;
     std::unique_ptr<ClientApp> app_;
     QSystemTrayIcon trayIcon_;
-    QMenu menu_;
+    QMenu* menu_ = nullptr; // owned by the controller, replaced on every rebuild
+    bool isMenuOpen_ = false;
+    bool isMenuDirty_ = false;
+    QString statusText_;
     ClientAppState latestState_;
     bool isExclusiveTalk_ = false;
-    QString lastErrorText_;
-    QDateTime lastErrorTime_;
+    QString latestErrorText_;
+    QDateTime lastErrorNotifyTime_;
 };
