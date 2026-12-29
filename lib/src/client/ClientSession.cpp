@@ -278,6 +278,10 @@ void ClientSession::handleLine(const std::string& line) {
     }
     const auto pendingIterator = pendingRequests_.find(frame.frameId);
     if (pendingIterator == pendingRequests_.end()) return;
+    if (*frame.responseCode == kNoSession) {
+        breakConnection("no session", {});
+        return;
+    }
     auto onResponse = std::move(pendingIterator->second.onResponse);
     pendingRequests_.erase(pendingIterator);
     if (onResponse) onResponse(frame);
@@ -379,10 +383,7 @@ void ClientSession::sendPing() {
     pingRequest.args = {{"clientId", config_.clientId}};
     isPingInFlight_ = true;
     nextPingTime_ = SteadyClock::now() + std::chrono::milliseconds(serverConfig_.pingIntervalMs);
-    sendRequest(std::move(pingRequest), [this](const protocol::Frame& response) {
-        isPingInFlight_ = false;
-        if (*response.responseCode == kNoSession) breakConnection("no session", {});
-    });
+    sendRequest(std::move(pingRequest), [this](const protocol::Frame&) { isPingInFlight_ = false; });
 }
 
 

@@ -453,6 +453,34 @@ void testSendToNotFoundClearsTalk() {
     CHECK(fixture.server.getRequests("SEND-TO").size() == 1);
 }
 
+void testNoSessionOnCommandBreaksConnection() {
+    SessionFixture fixture;
+    bool isNoSessionAnswered = false;
+    fixture.server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        const bool isCommand = request.commandClass == 2 || request.commandClass == 4;
+        if (isCommand && !isNoSessionAnswered) {
+            isNoSessionAnswered = true;
+            return protocol::makeResponse(request, 440);
+        }
+        return fixture.server.answerDefault(request);
+    };
+    fixture.session->setMute("stage", true);
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 2; }));
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.server.muteByGroup["stage"]; }));
+    CHECK(fixture.events.getGroup("stage").isMuted);
+    for (const std::string& errorText : fixture.events.errors) CHECK(errorText.find("refused") == std::string::npos);
+
+    isNoSessionAnswered = false;
+    fixture.session->startSendTo({.groupId = "foh"});
+    CHECK(runUntil(fixture.ioContext, [&] { return fixture.events.getRegisteredCount() == 3; }));
+    CHECK(runUntil(fixture.ioContext, [&] {
+        return !fixture.events.sendStatuses.empty() && !fixture.events.sendStatuses.back().isPending;
+    }));
+    CHECK(!fixture.events.sendStatuses.back().errorCode);
+    CHECK(fixture.events.sendStatuses.back().target->groupId == "foh");
+    CHECK(fixture.server.getRequests("SEND-TO").size() == 2);
+}
+
 void testServerAlarmEvent() {
     SessionFixture fixture;
     const std::uint32_t alarmFrameId = fixture.server.sendRequest(makeRequest("ALARM", 4, 3, {{"from", kBen}, {"duration", "5"}}));
@@ -657,6 +685,7 @@ int main() {
     testPendingSlotsSurviveReregister();
     testSendToResentAfterReregister();
     testSendToNotFoundClearsTalk();
+    testNoSessionOnCommandBreaksConnection();
     testServerAlarmEvent();
     testSendAlarm();
     testServerVolumeAndGainAreSaved();
