@@ -106,8 +106,8 @@ std::optional<std::string> writeUnknown(hcl::HclDocument& document, const BlockP
 }
 
 std::string getLabel(const std::map<std::string, std::string>& labels, const std::string& id) {
-    const auto found = labels.find(id);
-    return found == labels.end() ? id : found->second;
+    const auto foundLabel = labels.find(id);
+    return foundLabel == labels.end() ? id : foundLabel->second;
 }
 
 bool hasAdhocDefault(const KeyState& state, TargetKind kind) {
@@ -261,11 +261,11 @@ KeyStateLoadResult KeyStateDb::loadFile(const std::string& path) {
     if (statusError) {
         return {std::nullopt, path + ": " + statusError.message()};
     }
-    hcl::ParseResult loaded = hcl::HclDocument::loadFile(path);
-    if (!loaded.isOk()) {
-        return {std::nullopt, loaded.error->message};
+    hcl::ParseResult loadedDocument = hcl::HclDocument::loadFile(path);
+    if (!loadedDocument.isOk()) {
+        return {std::nullopt, loadedDocument.error->message};
     }
-    return parse(loaded.document->toString(), path);
+    return parse(loadedDocument.document->toString(), path);
 }
 
 std::vector<ClientKey> KeyStateDb::getKeys(const ServerSettings& settings, const std::string& clientName) const {

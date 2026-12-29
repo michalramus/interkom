@@ -198,14 +198,14 @@ std::optional<std::string> readSettings(const hcl::HclDocument& document, Server
     ConfigReader rootReader(sourceName, root, "");
     if (auto error = rootReader.finish({"server", "audio", "dsp", "jitter", "client", "group"})) return error;
 
-    for (const std::string_view singleType : {"server", "audio", "dsp"}) {
-        const Block* single = nullptr;
-        if (auto error = findSingleBlock(sourceName, root, std::string(singleType), "", single)) return error;
-        if (single == nullptr) continue;
+    for (const std::string_view singleBlockType : {"server", "audio", "dsp"}) {
+        const Block* singleBlock = nullptr;
+        if (auto error = findSingleBlock(sourceName, root, std::string(singleBlockType), "", singleBlock)) return error;
+        if (singleBlock == nullptr) continue;
         std::optional<std::string> error;
-        if (singleType == "server") error = readServerBlock(sourceName, *single, settings);
-        if (singleType == "audio") error = readAudioBlock(sourceName, *single, settings);
-        if (singleType == "dsp") error = readDspSettingsBlock(sourceName, *single, settings);
+        if (singleBlockType == "server") error = readServerBlock(sourceName, *singleBlock, settings);
+        if (singleBlockType == "audio") error = readAudioBlock(sourceName, *singleBlock, settings);
+        if (singleBlockType == "dsp") error = readDspSettingsBlock(sourceName, *singleBlock, settings);
         if (error) return error;
     }
     for (const Block* block : root.getBlocks()) {
@@ -405,25 +405,25 @@ std::optional<std::size_t> getFileHash(const std::string& path) {
 }
 
 LoadedConfig loadValidConfig(const std::string& path) {
-    LoadedConfig loaded;
+    LoadedConfig loadedConfig;
     hcl::ParseResult parsed = hcl::HclDocument::loadFile(path);
     if (!parsed.isOk()) {
-        loaded.error = parsed.error->message;
-        return loaded;
+        loadedConfig.error = parsed.error->message;
+        return loadedConfig;
     }
     ServerLoadResult settingsResult = loadDocumentSettings(*parsed.document, path);
     if (!settingsResult.isOk()) {
-        loaded.error = *settingsResult.error;
-        return loaded;
+        loadedConfig.error = *settingsResult.error;
+        return loadedConfig;
     }
     if (auto error = validate(*settingsResult.settings)) {
-        loaded.error = *error;
-        return loaded;
+        loadedConfig.error = *error;
+        return loadedConfig;
     }
-    loaded.contentHash = std::hash<std::string>{}(parsed.document->toString());
-    loaded.document = std::move(parsed.document);
-    loaded.settings = std::move(settingsResult.settings);
-    return loaded;
+    loadedConfig.contentHash = std::hash<std::string>{}(parsed.document->toString());
+    loadedConfig.document = std::move(parsed.document);
+    loadedConfig.settings = std::move(settingsResult.settings);
+    return loadedConfig;
 }
 
 // Validates the edited document and saves it over the path.
@@ -452,13 +452,13 @@ KeyEditResult editConfigFile(const std::string& path, const DocumentSaveFunction
                              const std::function<std::optional<KeyEditResult>(LoadedConfig&)>& applyEdit) {
     constexpr int kMaxAttempts = 2;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        LoadedConfig loaded = loadValidConfig(path);
-        if (!loaded.settings) return makeEditFailure(KeyEditResult::Status::InvalidConfig, loaded.error);
+        LoadedConfig loadedConfig = loadValidConfig(path);
+        if (!loadedConfig.settings) return makeEditFailure(KeyEditResult::Status::InvalidConfig, loadedConfig.error);
         if (onLoaded) onLoaded();
-        if (auto failure = applyEdit(loaded)) return *failure;
-        if (getFileHash(path) == loaded.contentHash) {
-            KeyEditResult result = saveEditedConfig(*loaded.document, path, saveFunction);
-            if (result.isOk()) result.previousSettings = std::move(loaded.settings);
+        if (auto failure = applyEdit(loadedConfig)) return *failure;
+        if (getFileHash(path) == loadedConfig.contentHash) {
+            KeyEditResult result = saveEditedConfig(*loadedConfig.document, path, saveFunction);
+            if (result.isOk()) result.previousSettings = std::move(loadedConfig.settings);
             return result;
         }
     }
@@ -749,10 +749,10 @@ KeyEditResult addConfigKey(const std::string& path, const std::string& clientNam
                            std::optional<std::size_t> position, const DocumentSaveFunction& saveFunction,
                            const std::function<void()>& onLoaded) {
     using Status = KeyEditResult::Status;
-    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loaded) -> std::optional<KeyEditResult> {
-        const ClientEntry* client = loaded.settings->findClient(clientName);
+    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loadedConfig) -> std::optional<KeyEditResult> {
+        const ClientEntry* client = loadedConfig.settings->findClient(clientName);
         if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
-        if (!loaded.settings->findTargetKind(target)) {
+        if (!loadedConfig.settings->findTargetKind(target)) {
             return makeEditFailure(Status::NotFound, "no group or client \"" + target + "\"");
         }
         if (target == clientName) return makeEditFailure(Status::InvalidArgument, "a client cannot have a key of itself");
@@ -765,11 +765,11 @@ KeyEditResult addConfigKey(const std::string& path, const std::string& clientNam
         const hcl::BlockPath clientPath{{"client", {clientName}}};
         std::optional<hcl::HclError> editError;
         if (keyPosition == keyCount + 1) {
-            editError = loaded.document->addBlock(clientPath, "key", {target});
+            editError = loadedConfig.document->addBlock(clientPath, "key", {target});
         } else {
             hcl::BlockPath siblingPath = clientPath;
             siblingPath.push_back({"key", {client->keys[keyPosition - 1].target}});
-            editError = loaded.document->addBlockBefore(siblingPath, "key", {target});
+            editError = loadedConfig.document->addBlockBefore(siblingPath, "key", {target});
         }
         if (editError) return makeEditFailure(Status::InvalidConfig, editError->message);
         return std::nullopt;
@@ -779,11 +779,11 @@ KeyEditResult addConfigKey(const std::string& path, const std::string& clientNam
 KeyEditResult removeConfigKey(const std::string& path, const std::string& clientName, const std::string& target,
                               const DocumentSaveFunction& saveFunction, const std::function<void()>& onLoaded) {
     using Status = KeyEditResult::Status;
-    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loaded) -> std::optional<KeyEditResult> {
-        const ClientEntry* client = loaded.settings->findClient(clientName);
+    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loadedConfig) -> std::optional<KeyEditResult> {
+        const ClientEntry* client = loadedConfig.settings->findClient(clientName);
         if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
         if (client->findKey(target) == nullptr) return makeEditFailure(Status::NotFound, "not a configured key");
-        if (auto editError = loaded.document->removeBlock({{"client", {clientName}}, {"key", {target}}})) {
+        if (auto editError = loadedConfig.document->removeBlock({{"client", {clientName}}, {"key", {target}}})) {
             return makeEditFailure(Status::InvalidConfig, editError->message);
         }
         return std::nullopt;
