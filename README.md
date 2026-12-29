@@ -46,6 +46,7 @@ Three HCL files, with commented examples in [`config/`](config/):
 | [`state.hcl`](config/state.hcl) | server (edited live) | per client and group mute, deaf, volume; unknown clients |
 
 Fields left out keep their defaults; a bad value is reported as `config: <file>:<line>: <message>`.
+v1 config/state files are not read by v2.
 The server reloads `server.hcl` on change or on the RELOAD command (see
 [Reload](docs/configuration.md#reload)). Field reference: [docs/configuration.md](docs/configuration.md).
 
