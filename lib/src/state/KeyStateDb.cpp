@@ -190,6 +190,16 @@ std::optional<std::string> writeClientEntries(hcl::HclDocument& document, const 
 
 } // namespace
 
+KeyRemoval removeConfigKeyKeepingState(KeyStateDb& db, const std::string& configPath, const std::string& clientName,
+                                       const std::string& target, const DocumentSaveFunction& saveFunction) {
+    KeyRemoval removal;
+    removal.configEdit = removeConfigKey(configPath, clientName, target, saveFunction);
+    if (removal.configEdit.isOk()) {
+        removal.stateError = db.demoteKey(*removal.configEdit.previousSettings, clientName, target);
+    }
+    return removal;
+}
+
 KeyState getAdhocDefault(TargetKind kind) {
     return {kind == TargetKind::Client, false, 100, true};
 }

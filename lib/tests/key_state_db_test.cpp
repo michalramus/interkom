@@ -294,6 +294,37 @@ client "Cleo" {
     CHECK(hasText(readText(file.path), "key \"Stage\" {\n    volume = 90\n    hear = false\n"));
 }
 
+void removeKeyEditsConfigFirst() {
+    TempFile configFile;
+    TempFile stateFile;
+    writeText(configFile.path, kConfigText);
+    const ServerSettings settings = parseSettings(kConfigText);
+    KeyStateDb db = loadOk(stateFile.str());
+    CHECK(!db.setHear(settings, "Anna", "Stage", false));
+    const std::string stateBefore = readText(stateFile.path);
+
+    const DocumentSaveFunction failingSave = [](const hcl::HclDocument&, const std::string&) {
+        return std::optional<hcl::HclError>(hcl::HclError{hcl::HclError::Kind::Io, "disk full", 0, false});
+    };
+    KeyRemoval failed = removeConfigKeyKeepingState(db, configFile.str(), "Anna", "Stage", failingSave);
+    CHECK(failed.configEdit.status == KeyEditResult::Status::WriteFailed && !failed.stateError);
+    CHECK(readText(configFile.path) == kConfigText && readText(stateFile.path) == stateBefore);
+    CHECK(db.findStoredState("Anna", "Stage") == (KeyState{false, false, 100, false}));
+
+    KeyRemoval removed = removeConfigKeyKeepingState(db, configFile.str(), "Anna", "Stage");
+    CHECK(removed.configEdit.isOk() && !removed.stateError);
+    CHECK(!hasText(readText(configFile.path), "key \"Stage\""));
+    // Stage was hear false, the group adhoc default; nothing is kept.
+    CHECK(!db.findStoredState("Anna", "Stage"));
+
+    KeyRemoval keptState = removeConfigKeyKeepingState(db, configFile.str(), "Anna", "Ben");
+    CHECK(keptState.configEdit.isOk());
+    // Ben was hear false, unlike the client adhoc default; it stays as an adhoc key.
+    CHECK(db.findStoredState("Anna", "Ben") == (KeyState{false, false, 100, true}));
+    KeyRemoval missing = removeConfigKeyKeepingState(db, configFile.str(), "Anna", "Stage");
+    CHECK(missing.configEdit.status == KeyEditResult::Status::NotFound);
+}
+
 void cleanUpFollowsConfig() {
     TempFile file;
     writeText(file.path, std::string(R"(# kept comment
@@ -434,6 +465,7 @@ int main() {
     invalidRequestsChangeNothing();
     demoteKeepsChangedState();
     missingAttributesFallBack();
+    removeKeyEditsConfigFirst();
     cleanUpFollowsConfig();
     strictParseErrors();
     saveFailureKeepsMemory();

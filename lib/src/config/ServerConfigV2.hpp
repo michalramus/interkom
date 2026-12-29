@@ -139,6 +139,7 @@ struct KeyEditResult {
     enum class Status { Ok, NotFound, Conflict, InvalidArgument, InvalidConfig, WriteFailed };
     Status status = Status::Ok;
     std::optional<ServerSettings> settings; // the loaded edited config when Ok
+    std::optional<ServerSettings> previousSettings; // the config before the edit when Ok
     std::string error; // set unless Ok; with Ok, a save problem after the file was replaced
 
     bool isOk() const { return status == Status::Ok; }

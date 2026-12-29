@@ -57,6 +57,18 @@ struct KeyStateError {
 };
 
 struct KeyStateLoadResult;
+class KeyStateDb;
+
+// Outcome of removing a configured key together with its state.
+struct KeyRemoval {
+    KeyEditResult configEdit;
+    std::optional<KeyStateError> stateError; // the demote failed after the config was edited
+};
+
+// Removes the client's key from the config file first, then demotes it in the state with the settings from before the edit.
+// If the config edit fails, the state is not touched.
+KeyRemoval removeConfigKeyKeepingState(KeyStateDb& db, const std::string& configPath, const std::string& clientName,
+                                       const std::string& target, const DocumentSaveFunction& saveFunction = {});
 
 // The live state file. Every write is saved at once; if the save fails nothing changes.
 // Not thread-safe: the owner serializes calls.
@@ -84,7 +96,7 @@ public:
     // Percent 0..200; only on an existing key.
     std::optional<KeyStateError> setVolume(const ServerSettings& settings, const std::string& clientName,
                                            const std::string& target, int volumePercent);
-    // Before a configured key is removed from the config: keeps its state as a new adhoc key unless it equals the adhoc default.
+    // After a configured key was removed from the config, with the settings from before: keeps its state as a new adhoc key unless it equals the adhoc default.
     std::optional<KeyStateError> demoteKey(const ServerSettings& previousSettings, const std::string& clientName,
                                            const std::string& target);
 

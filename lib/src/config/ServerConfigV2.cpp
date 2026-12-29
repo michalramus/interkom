@@ -457,7 +457,9 @@ KeyEditResult editConfigFile(const std::string& path, const DocumentSaveFunction
         if (onLoaded) onLoaded();
         if (auto failure = applyEdit(loaded)) return *failure;
         if (getFileHash(path) == loaded.contentHash) {
-            return saveEditedConfig(*loaded.document, path, saveFunction);
+            KeyEditResult result = saveEditedConfig(*loaded.document, path, saveFunction);
+            if (result.isOk()) result.previousSettings = std::move(loaded.settings);
+            return result;
         }
     }
     return makeEditFailure(KeyEditResult::Status::InvalidConfig, path + ": changed while editing");
