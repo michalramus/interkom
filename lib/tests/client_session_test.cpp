@@ -609,6 +609,28 @@ void testServerVolumeAndGainAreSaved() {
     CHECK(savedText.find("# my settings") != std::string::npos);
 }
 
+void testVolumeSaveFailureAnswers500() {
+    TempClientConfig tempConfig;
+    ClientConfigFile::LoadResult loaded = ClientConfigFile::loadFile(tempConfig.path);
+    CHECK(loaded.isOk());
+    namespace fs = std::filesystem;
+    fs::permissions(tempConfig.path, fs::perms::owner_read);
+    fs::permissions(tempConfig.directory, fs::perms::owner_read | fs::perms::owner_exec);
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    ClientSession session(ioContext, makeSessionConfig(server), events, &*loaded.file);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.isRegistered(); }));
+    server.sendRequest(makeRequest("SET-VOLUME", 2, 1, {{"volume", "80"}}));
+    CHECK(runUntil(ioContext, [&] { return server.receivedResponses.size() == 1; }));
+    fs::permissions(tempConfig.directory, fs::perms::owner_all);
+    CHECK(*server.receivedResponses[0].responseCode == 500);
+    CHECK(server.receivedResponses[0].getArg("error") != nullptr);
+    CHECK((events.volumes == std::vector<std::uint32_t>{80}));
+    CHECK(!events.errors.empty());
+}
+
 void testServerByeReconnects() {
     SessionFixture fixture;
     fixture.server.sendRequest(makeRequest("BYE", 1, 3, {{"clientId", kAnna}, {"reason", "shutdown"}}));
@@ -752,6 +774,7 @@ int main() {
     testServerAlarmEvent();
     testSendAlarm();
     testServerVolumeAndGainAreSaved();
+    testVolumeSaveFailureAnswers500();
     testServerByeReconnects();
     testUnknownServerCommandGets501();
     testStopSendsBye();

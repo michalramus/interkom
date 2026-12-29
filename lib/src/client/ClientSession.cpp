@@ -13,6 +13,7 @@ using SteadyClock = std::chrono::steady_clock;
 constexpr std::uint32_t kConflict = 409;
 constexpr std::uint32_t kInvalidArgument = 422;
 constexpr std::uint32_t kNoSession = 440;
+constexpr std::uint32_t kInternalError = 500;
 constexpr std::uint32_t kMaxPercent = 200;
 constexpr std::uint32_t kMaxAlarmSeconds = 60;
 
@@ -466,16 +467,20 @@ std::optional<protocol::Frame> ClientSession::answerServerSetting(const protocol
     const std::string* valueText = request.getArg(argName);
     const auto percent = valueText != nullptr ? parseUint(*valueText) : std::nullopt;
     if (!percent || *percent > kMaxPercent) return makeErrorFrame(request, kInvalidArgument, argName + " must be 0..200");
+    std::optional<protocol::Frame> saveFailure;
     if (configFile_ != nullptr) {
         const auto saveError = isVolume ? configFile_->saveVolume(*percent) : configFile_->saveGain(*percent);
-        if (saveError) events_.onError("saving " + argName + ": " + *saveError);
+        if (saveError) {
+            events_.onError("saving " + argName + ": " + *saveError);
+            saveFailure = makeErrorFrame(request, kInternalError, "saving " + argName + ": " + *saveError);
+        }
     }
     if (isVolume) {
         events_.onVolume(*percent);
     } else {
         events_.onGain(*percent);
     }
-    return std::nullopt;
+    return saveFailure;
 }
 
 std::optional<protocol::Frame> ClientSession::answerServerAlarm(const protocol::Frame& request) {
