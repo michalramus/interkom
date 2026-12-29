@@ -49,6 +49,10 @@ public:
     void setRoutingChangedCallback(std::function<void()> onRoutingChanged) { onRoutingChanged_ = std::move(onRoutingChanged); }
     // Loads and validates the config file; on success applies it and sends CONF-CHG to every session. Returns the error if invalid.
     std::optional<std::string> reloadSettings();
+    // Sends SET-VOLUME to the client's session; false without session.
+    bool sendSetVolume(const std::string& clientName, std::uint32_t volumePercent);
+    // Sends SET-GAIN to the client's session; false without session.
+    bool sendSetGain(const std::string& clientName, std::uint32_t gainPercent);
 
 private:
     using Args = std::vector<std::pair<std::string, std::string>>;
@@ -59,6 +63,9 @@ private:
     protocol::Frame handleReload(const protocol::Frame& request);
     protocol::Frame handleKeyEdit(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleAlarm(const SessionV2& session, const protocol::Frame& request);
+    // Sends a device command with one percent arg; false without session.
+    bool sendDeviceCommand(const std::string& clientName, const char* command, std::uint32_t commandId, const char* argName,
+                           std::uint32_t percent);
     protocol::Frame handleBye(const SessionV2& session, const protocol::Frame& request);
     protocol::Frame handleStateCommand(const SessionV2& session, const protocol::Frame& request);
     void endSession(const SessionV2& session);

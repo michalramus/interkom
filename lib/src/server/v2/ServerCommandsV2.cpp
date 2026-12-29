@@ -333,6 +333,32 @@ protocol::Frame ServerCommandsV2::makeKeyStateResponse(const protocol::Frame& re
     return response;
 }
 
+bool ServerCommandsV2::sendSetVolume(const std::string& clientName, std::uint32_t volumePercent) {
+    return sendDeviceCommand(clientName, "SET-VOLUME", 1, "volume", volumePercent);
+}
+
+bool ServerCommandsV2::sendSetGain(const std::string& clientName, std::uint32_t gainPercent) {
+    return sendDeviceCommand(clientName, "SET-GAIN", 2, "gain", gainPercent);
+}
+
+bool ServerCommandsV2::sendDeviceCommand(const std::string& clientName, const char* command, std::uint32_t commandId,
+                                         const char* argName, std::uint32_t percent) {
+    const SessionV2* session = sessionTable_.findSessionByName(clientName);
+    if (session == nullptr) return false;
+    protocol::Frame request;
+    request.command = command;
+    request.commandClass = kClassDevice;
+    request.commandId = commandId;
+    request.args = {{argName, std::to_string(percent)}};
+    requestSender_.sendRequest(session->key, std::move(request), protocol::Delivery::Resend,
+                               [this, clientName, command = std::string(command)](std::optional<protocol::Frame> response) {
+                                   if (!response || response->responseCode == protocol::code::kOk) return;
+                                   options_.writeLog("client " + clientName + " refused " + command + ": " +
+                                                     std::to_string(response->responseCode.value_or(0)));
+                               });
+    return true;
+}
+
 protocol::Frame ServerCommandsV2::handleBye(const SessionV2& session, const protocol::Frame& request) {
     std::optional<SessionV2> removedSession = sessionTable_.removeSession(session.key);
     if (removedSession) endSession(*removedSession);

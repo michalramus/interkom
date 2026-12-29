@@ -374,6 +374,19 @@ void testAlarmForwardsAndRefuses() {
           "RAPTOR:2:2|403~ALARM-4-3-1~error:unknown client");
 }
 
+void testSetVolumeAndGainFrames() {
+    Fixture fixture;
+    fixture.registerAnna();
+    CHECK(fixture.server->sendSetVolume("Anna", 80));
+    CHECK(fixture.sender.getLatestText().ends_with("|SET-VOLUME-4-1-1~volume:80"));
+    CHECK(fixture.sender.sentRequests.back().delivery == protocol::Delivery::Resend);
+    CHECK(fixture.server->sendSetGain("Anna", 120));
+    CHECK(fixture.sender.getLatestText().ends_with("|SET-GAIN-4-2-1~gain:120"));
+    CHECK(fixture.sender.sentRequests.back().session.clientId == kAnnaId);
+    CHECK(!fixture.server->sendSetVolume("Ben", 80));
+    CHECK(!fixture.server->sendSetGain("Monitors", 80));
+}
+
 } // namespace
 
 int main() {
@@ -392,5 +405,6 @@ int main() {
     testRemoveKeyKeepsChangedStateAsAdhoc();
     testRemoveKeyWriteFailureChangesNothing();
     testAlarmForwardsAndRefuses();
+    testSetVolumeAndGainFrames();
     std::puts("server_v2_test: all passed");
 }
