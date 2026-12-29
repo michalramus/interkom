@@ -275,7 +275,7 @@ void addKeyKeepsComments() {
     KeyEditResult added = addConfigKey(file.str(), "Anna", "FOH", 2);
     CHECK(added.isOk() && added.error.empty());
     const ClientEntry* anna = added.settings->findClient("Anna");
-    CHECK(anna->keys.size() == 3 && anna->keys[1].target == "FOH" && !anna->keys[1].autoJoin);
+    CHECK(anna->keys.size() == 3 && anna->keys[1].target == "FOH" && anna->keys[1].autoJoin && !anna->keys[1].autoTalk);
     std::string expectedText = kBaseText;
     expectedText.insert(expectedText.find("  # direct line"), "  key \"FOH\" {\n  }\n");
     CHECK(readText(file.path) == expectedText);

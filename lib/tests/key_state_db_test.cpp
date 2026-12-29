@@ -28,8 +28,12 @@ client "Anna" {
   key "Stage" {
     autoJoin = true
   }
-  key "FOH" {}
-  key "Ben" {}
+  key "FOH" {
+    autoJoin = false
+  }
+  key "Ben" {
+    autoJoin = false
+  }
 }
 client "Ben" {
   id = "22222222-2222-4222-8222-222222222222"
@@ -230,8 +234,8 @@ void demoteKeepsChangedState() {
 
     std::string reducedText = kConfigText;
     reducedText.erase(reducedText.find("  key \"Stage\""), std::string("  key \"Stage\" {\n    autoJoin = true\n  }\n").size());
-    reducedText.erase(reducedText.find("  key \"FOH\" {}\n"), std::string("  key \"FOH\" {}\n").size());
-    reducedText.erase(reducedText.find("  key \"Ben\" {}\n"), std::string("  key \"Ben\" {}\n").size());
+    reducedText.erase(reducedText.find("  key \"FOH\" {\n    autoJoin = false\n  }\n"), std::string("  key \"FOH\" {\n    autoJoin = false\n  }\n").size());
+    reducedText.erase(reducedText.find("  key \"Ben\" {\n    autoJoin = false\n  }\n"), std::string("  key \"Ben\" {\n    autoJoin = false\n  }\n").size());
     const ServerSettings reducedSettings = parseSettings(reducedText);
     CHECK(!db.cleanUp(reducedSettings));
     const std::vector<ClientKey> keys = db.getKeys(reducedSettings, "Anna");
@@ -287,7 +291,7 @@ unknown ")") + kUuidStranger + R"(" {
 }
 )");
     std::string configText = kConfigText;
-    configText.replace(configText.find("  key \"Ben\" {}\n"), std::string("  key \"Ben\" {}\n").size(), "  key \"Cam\" {}\n");
+    configText.replace(configText.find("  key \"Ben\" {\n    autoJoin = false\n  }\n"), std::string("  key \"Ben\" {\n    autoJoin = false\n  }\n").size(), "  key \"Cam\" {\n    autoJoin = false\n  }\n");
     const ServerSettings settings = parseSettings(configText);
     KeyStateDb db = loadOk(file.str());
     CHECK(!db.cleanUp(settings));

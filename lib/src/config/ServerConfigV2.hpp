@@ -37,7 +37,7 @@ struct ServerBlock {
 // A `key "<target>"` block of a client.
 struct KeyEntry {
     std::string target; // group or client name
-    bool autoJoin = false;
+    bool autoJoin = true;
     bool autoTalk = false;
     int line = 0;
 };

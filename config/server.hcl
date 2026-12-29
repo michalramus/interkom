@@ -162,7 +162,7 @@ client "Anna" {
       }
     }
   }
-  # Keys in display order: a group or another client. autoJoin and autoTalk are the start state, default false.
+  # Keys in display order: a group or another client. autoJoin and autoTalk are the start state; autoJoin defaults to true, autoTalk to false.
   key "Stage" {
     autoJoin = true
   }
@@ -187,5 +187,7 @@ client "Cleo" {
   key "FOH" {
     autoJoin = true
   }
-  key "Anna" {}
+  key "Anna" {
+    autoJoin = false
+  }
 }
