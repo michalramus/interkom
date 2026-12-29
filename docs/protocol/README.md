@@ -159,12 +159,14 @@ Any other character after `\` is a bad frame (400). Example: the group name
 - A frame is at most 8192 bytes, trailing LF included. A UDP receiver reads
   with a larger buffer; a longer datagram is answered with 413 and frame id 0.
   Senders MUST NOT build longer frames.
-- When it loads a config the server checks the worst case for every client: a
-  frame with all client config keys, every group and every other client as a
-  key, `serverRtpPort`, `versions`, `keysRev` and a `target` and `volume` arg,
-  every uint at 10 digits. Over 8192 bytes: the config is refused (460).
-- The server refuses a JOIN, LEAVE or TALK whose new adhoc key would make a key
-  state frame exceed 8192 bytes (461); nothing changes.
+- When it loads a config the server checks the worst case for every client, in
+  escaped bytes. The config is refused (460) if either frame is over 8192 bytes:
+  - a key state frame with all client config keys, every group and every other
+    client as a key (this covers every adhoc key too, a target has one key),
+    `serverRtpPort`, `versions`, `keysRev` and a `target` and `volume` arg,
+    every uint at 10 digits;
+  - a TALKERS frame with a record for every other client, each in its larger
+    form (`via:group` with the longest group name, or `via:direct`).
 - The server shortens an `error` text so its frame fits.
 - Values may be empty (`name:` is an arg with an empty value, not an absent arg).
 
@@ -265,7 +267,6 @@ it by its hundreds: 4xx = the request was wrong, 5xx = the receiver failed.
 | 422 | Invalid argument | required arg missing, wrong type, out of range, target is the sender, target of the wrong kind |
 | 440 | No session | `clientId` and `instance` name no live session: it never registered, its session ended, or it registered with another `instance` |
 | 460 | Config invalid | RELOAD, ADD-KEY, REMOVE-KEY: the config does not load or validate (also over the frame limit, see [Limits](#limits)); the old config stays |
-| 461 | Too many keys | JOIN, LEAVE, TALK: the new adhoc key would make a key state frame exceed 8192 bytes; nothing changed |
 | 480 | Target offline | ALARM: the target client has no session |
 | 500 | Internal error | unexpected failure on the receiver, e.g. writing a file |
 | 501 | Unknown command | class/id pair not known, or not accepted in this direction |

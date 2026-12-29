@@ -190,7 +190,6 @@ this client. Delivery, slots and crossing: [State commands](README.md#state-comm
 | 403 | the sender is an unknown client |
 | 404 | `target` is no group or client name; SET-LISTEN-VOLUME on a target that is not a key |
 | 422 | `target` is the sender itself; `volume` out of range |
-| 461 | the new adhoc key would make a key state frame exceed 8192 bytes |
 
 JOIN Cam (not a key: adhoc), an unknown name, an escaped name, LEAVE FOH, then
 LEAVE Cleo (not a key: an adhoc key with hear 0 mutes her direct talk). The
@@ -302,7 +301,7 @@ Args: `clientId` and `instance`, optional, both or none. Response 0: no args.
 | Code | When |
 |---|---|
 | 403 | the session's client is unknown |
-| 460 | the config does not load or validate (also: the worst-case key state frame of some client would exceed 8192 bytes, see [Limits](README.md#limits)); `error` is `<file>:<line>: <message>` |
+| 460 | the config does not load or validate (also: the worst-case key state or TALKERS frame of some client would exceed 8192 bytes, see [Limits](README.md#limits)); `error` is `<file>:<line>: <message>` |
 
 ```
 RAPTOR:2:18|RELOAD-3-2-0
