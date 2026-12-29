@@ -6,8 +6,8 @@
 #include <functional>
 #include <memory>
 
-// Mic and Speaker. The backend (CoreAudio or PulseAudio) is picked at compile
-// time; each lives in one file, coreaudio.cpp or pulseaudio.cpp.
+// Mic and Speaker. The backend (CoreAudio, PulseAudio or WASAPI) is picked at compile
+// time; each lives in one file: coreaudio.cpp, pulseaudio.cpp or wasapi.cpp.
 
 // Captures the default input device.
 class Mic {
