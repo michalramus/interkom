@@ -79,6 +79,7 @@ struct ReceivedPacket {
     std::int16_t firstSample = 0;
     bool isTalkspurtStart = false;
     std::uint16_t sourcePort = 0;
+    std::uint32_t timestamp = 0;
 };
 
 // The server end: receives the client's SSRC and sends a mix back.
@@ -87,11 +88,12 @@ class FakeServer {
     FakeServer() : receiver_(1) {
         CHECK(receiver_.start(kLoopback, 0));
         CHECK(receiver_.registerSsrc(
-            kClientSsrc, [this](std::uint32_t, const std::int16_t* samples, std::uint16_t frames,
+            kClientSsrc, [this](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
                                 bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint) {
                 std::lock_guard lock(mutex_);
                 packets_.push_back({frames, frames > 0 ? samples[0] : std::int16_t{0},
-                                    isTalkspurtStart, RtpDemuxReceiver::getPort(sourceEndpoint)});
+                                    isTalkspurtStart, RtpDemuxReceiver::getPort(sourceEndpoint),
+                                    timestamp});
             }));
     }
 
@@ -272,6 +274,35 @@ void alarmToneChangesPitch() {
     CHECK(std::abs(crossingCounts[0] - crossingCounts[2]) <= 2);
 }
 
+void fullSenderRingKeepsTimestampsOnSampleClock() {
+    FakeServer server;
+    FakeAudioDevice device;
+    ClientMedia media{device, makeConfig()};
+    CHECK(media.start(makeEndpoints(server)));
+    constexpr int kRingChunks = 64;
+    constexpr int kDroppedChunks = 10;
+    media.setSenderPaused(true);
+    for (int chunkIndex = 0; chunkIndex < kRingChunks + kDroppedChunks; ++chunkIndex) {
+        device.captureSamples(std::vector<std::int32_t>(32, 1000));
+    }
+    CHECK(media.getDroppedChunkCount() == kDroppedChunks);
+    media.setSenderPaused(false);
+    CHECK(waitUntil([&] { return server.countPackets(true) == kRingChunks; }));
+    std::this_thread::sleep_for(50ms);
+    device.captureSamples(std::vector<std::int32_t>(32, 1000));
+    CHECK(waitUntil([&] { return server.countPackets(true) == kRingChunks + 1; }));
+    std::vector<ReceivedPacket> audioPackets;
+    for (const ReceivedPacket& packet : server.getPackets()) {
+        if (packet.frames > 0) {
+            audioPackets.push_back(packet);
+        }
+    }
+    CHECK(audioPackets[kRingChunks - 1].timestamp == (kRingChunks - 1) * 32);
+    CHECK(!audioPackets[kRingChunks - 1].isTalkspurtStart);
+    CHECK(audioPackets[kRingChunks].timestamp == (kRingChunks + kDroppedChunks) * 32);
+    CHECK(audioPackets[kRingChunks].isTalkspurtStart);
+}
+
 void reconfigureRestartsOnSamePort() {
     FakeServer server;
     FakeAudioDevice device;
@@ -319,6 +350,7 @@ int main() {
     receivedMixPlaysWithVolume();
     alarmPlaysForItsDurationThenStops();
     alarmToneChangesPitch();
+    fullSenderRingKeepsTimestampsOnSampleClock();
     reconfigureRestartsOnSamePort();
     stoppedReconfigureOnlyStores();
     std::cout << "client_media: all tests passed\n";

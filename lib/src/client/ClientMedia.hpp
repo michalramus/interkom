@@ -66,6 +66,11 @@ class ClientMedia {
     // failed.
     bool reconfigure(const AudioConfig& audio, const JitterConfig& jitter);
 
+    // Mic chunks dropped because the sender fell behind, 0 when stopped.
+    std::uint64_t getDroppedChunkCount() const;
+    // Test hook: holds the sender thread back while true.
+    void setSenderPaused(bool isPaused);
+
     // The jitter buffer's numbers, all zero when stopped.
     JitterBuffer::Stats getJitterStats() const;
 

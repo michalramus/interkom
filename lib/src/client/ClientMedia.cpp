@@ -80,13 +80,18 @@ struct ClientMedia::Streams {
         }
     }
 
-    // Capture thread. Drops the chunk if the sender is that far behind.
+    // Capture thread. Drops the chunk if the sender is that far behind; the next queued chunk
+    // tells the sender how many were dropped before it.
     void pushChunk() {
         const std::uint32_t writeIndex = writeCount.load(std::memory_order_relaxed);
         if (writeIndex - readCount.load(std::memory_order_acquire) >= kSenderSlots) {
+            ++chunksDroppedSincePush;
+            droppedChunkCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         SenderSlot& slot = senderSlots[writeIndex % kSenderSlots];
+        slot.droppedBefore = chunksDroppedSincePush;
+        chunksDroppedSincePush = 0;
         slot.isMuted = controls.isMuted.load(std::memory_order_relaxed);
         if (!slot.isMuted) {
             std::copy_n(captureChunk.begin(), framesPerChunk, slot.samples.begin());
@@ -144,6 +149,10 @@ struct ClientMedia::Streams {
         while (true) {
             const bool hasChunk =
                 readySlots.try_acquire_until(lastPacketTime + config.keepaliveInterval);
+            while (isSenderPaused.load(std::memory_order_relaxed) &&
+                   !isStopping.load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             if (isStopping.load(std::memory_order_relaxed)) {
                 return;
             }
@@ -157,10 +166,13 @@ struct ClientMedia::Streams {
         }
     }
 
-    // Sender thread. A muted chunk only moves the timestamp on.
+    // Sender thread. A muted or dropped chunk only moves the timestamp on.
     void sendChunk(std::chrono::steady_clock::time_point& lastPacketTime) {
         const std::uint32_t readIndex = readCount.load(std::memory_order_relaxed);
         const SenderSlot& slot = senderSlots[readIndex % kSenderSlots];
+        for (std::uint32_t droppedIndex = 0; droppedIndex < slot.droppedBefore; ++droppedIndex) {
+            packetizer.skipChunk();
+        }
         if (slot.isMuted) {
             packetizer.skipChunk();
         } else if (socket.send(packetizer.buildAudio(slot.samples.data()))) {
@@ -174,6 +186,7 @@ struct ClientMedia::Streams {
     struct SenderSlot {
         std::array<std::int32_t, kMaxFrames> samples{};
         bool isMuted = false;
+        std::uint32_t droppedBefore = 0; // chunks dropped just before this one
     };
 
     const ClientMediaConfig config;
@@ -189,11 +202,14 @@ struct ClientMedia::Streams {
     std::atomic<std::uint32_t> readCount{0};
     std::counting_semaphore<kSenderSlots + 1> readySlots{0}; // one more for the stop wakeup
     std::atomic<bool> isStopping{false};
+    std::atomic<bool> isSenderPaused{false};
+    std::atomic<std::uint64_t> droppedChunkCount{0};
     std::thread senderThread;
 
     // Capture thread only.
     std::array<std::int32_t, kMaxFrames> captureChunk{};
     std::uint16_t capturedFrames = 0;
+    std::uint32_t chunksDroppedSincePush = 0;
 
     // Playback thread only.
     std::array<std::int32_t, kMaxFrames> playbackChunk{};
@@ -277,6 +293,16 @@ bool ClientMedia::reconfigure(const AudioConfig& audio, const JitterConfig& jitt
     restartEndpoints.localPort = getLocalPort(); // the server may be sending to this port
     stop();
     return start(restartEndpoints);
+}
+
+std::uint64_t ClientMedia::getDroppedChunkCount() const {
+    return streams_ ? streams_->droppedChunkCount.load(std::memory_order_relaxed) : 0;
+}
+
+void ClientMedia::setSenderPaused(bool isPaused) {
+    if (streams_) {
+        streams_->isSenderPaused.store(isPaused, std::memory_order_relaxed);
+    }
 }
 
 JitterBuffer::Stats ClientMedia::getJitterStats() const {
