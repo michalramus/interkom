@@ -4,18 +4,15 @@ add_library(interkom_core STATIC
     src/audio/ChunkReader.cpp
     src/config/ConfigReader.cpp
     src/config/DspConfigReader.cpp
-    src/config/ServerConfigFile.cpp
     src/config/ServerConfigV2.cpp
     src/config/ClientConfigFile.cpp
     src/config/ConfigWatcher.cpp
-    src/state/StateDb.cpp
     src/state/IsoTime.cpp
     src/state/KeyStateDb.cpp
     src/jitter/JitterBuffer.cpp
     src/Input.cpp
     src/Mixer.cpp
     src/mix/Routing.cpp
-    src/mix/RoutingInput.cpp
     src/mix/MixEngine.cpp
     src/jitter/Playout.cpp
     src/Subtractor.cpp
