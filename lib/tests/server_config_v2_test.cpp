@@ -340,6 +340,28 @@ void keyEditErrorsLeaveFileUnchanged() {
     CHECK(addConfigKey(missingFile.str(), "Anna", "FOH", std::nullopt).status == Status::InvalidConfig);
 }
 
+void keyEditRetriesWhenFileChanged() {
+    using Status = KeyEditResult::Status;
+    TempFile file;
+    writeText(file.path, kBaseText);
+    int loadCount = 0;
+    const std::function<void()> changeOnce = [&]() {
+        if (++loadCount == 1) writeText(file.path, kBaseText + "# edited elsewhere\n");
+    };
+    KeyEditResult retried = addConfigKey(file.str(), "Anna", "FOH", std::nullopt, {}, changeOnce);
+    CHECK(retried.isOk() && loadCount == 2);
+    CHECK(hasText(readText(file.path), "# edited elsewhere\n") && hasText(readText(file.path), "key \"FOH\""));
+
+    writeText(file.path, kBaseText);
+    loadCount = 0;
+    const std::function<void()> changeAlways = [&]() {
+        writeText(file.path, kBaseText + "# edit " + std::to_string(++loadCount) + "\n");
+    };
+    KeyEditResult failed = removeConfigKey(file.str(), "Anna", "Ben", {}, changeAlways);
+    CHECK(failed.status == Status::InvalidConfig && hasText(failed.error, "changed") && !failed.settings);
+    CHECK(loadCount == 2 && readText(file.path) == kBaseText + "# edit 2\n");
+}
+
 } // namespace
 
 int main() {
@@ -353,6 +375,7 @@ int main() {
     addKeyKeepsComments();
     removeKeyKeepsComments();
     keyEditErrorsLeaveFileUnchanged();
+    keyEditRetriesWhenFileChanged();
     std::printf("server config v2 tests passed\n");
     return 0;
 }

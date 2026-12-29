@@ -144,11 +144,14 @@ struct KeyEditResult {
     bool isOk() const { return status == Status::Ok; }
 };
 
+// Both redo the edit once if the file changed between load and save, then fail with InvalidConfig.
+// `onLoaded` runs after each load; for tests.
 // Adds `key "<target>"` to the client's block at a 1-based place among its keys, or last; then validates and saves.
 KeyEditResult addConfigKey(const std::string& path, const std::string& clientName, const std::string& target,
-                           std::optional<std::size_t> position, const DocumentSaveFunction& saveFunction = {});
+                           std::optional<std::size_t> position, const DocumentSaveFunction& saveFunction = {},
+                           const std::function<void()>& onLoaded = {});
 // Removes the client's `key "<target>"` block; then validates and saves.
 KeyEditResult removeConfigKey(const std::string& path, const std::string& clientName, const std::string& target,
-                              const DocumentSaveFunction& saveFunction = {});
+                              const DocumentSaveFunction& saveFunction = {}, const std::function<void()>& onLoaded = {});
 
 } // namespace v2

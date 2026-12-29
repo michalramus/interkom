@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <utility>
@@ -388,7 +390,19 @@ struct LoadedConfig {
     std::optional<hcl::HclDocument> document;
     std::optional<ServerSettings> settings;
     std::string error;
+    std::size_t contentHash = 0; // of the file text as loaded
 };
+
+// The hash of the file's bytes, or nothing if it cannot be read.
+std::optional<std::size_t> getFileHash(const std::string& path) {
+    std::ifstream input(hcl::getPathFromUtf8(path), std::ios::binary);
+    if (!input) {
+        return std::nullopt;
+    }
+    std::ostringstream content;
+    content << input.rdbuf();
+    return std::hash<std::string>{}(content.str());
+}
 
 LoadedConfig loadValidConfig(const std::string& path) {
     LoadedConfig loaded;
@@ -406,6 +420,7 @@ LoadedConfig loadValidConfig(const std::string& path) {
         loaded.error = *error;
         return loaded;
     }
+    loaded.contentHash = std::hash<std::string>{}(parsed.document->toString());
     loaded.document = std::move(parsed.document);
     loaded.settings = std::move(settingsResult.settings);
     return loaded;
@@ -429,6 +444,23 @@ KeyEditResult saveEditedConfig(const hcl::HclDocument& document, const std::stri
     result.settings = std::move(settingsResult.settings);
     result.error = saveError ? saveError->message : "";
     return result;
+}
+
+// Loads the config, applies the edit and saves; if the file changed meanwhile, once more on the new content.
+KeyEditResult editConfigFile(const std::string& path, const DocumentSaveFunction& saveFunction,
+                             const std::function<void()>& onLoaded,
+                             const std::function<std::optional<KeyEditResult>(LoadedConfig&)>& applyEdit) {
+    constexpr int kMaxAttempts = 2;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        LoadedConfig loaded = loadValidConfig(path);
+        if (!loaded.settings) return makeEditFailure(KeyEditResult::Status::InvalidConfig, loaded.error);
+        if (onLoaded) onLoaded();
+        if (auto failure = applyEdit(loaded)) return *failure;
+        if (getFileHash(path) == loaded.contentHash) {
+            return saveEditedConfig(*loaded.document, path, saveFunction);
+        }
+    }
+    return makeEditFailure(KeyEditResult::Status::InvalidConfig, path + ": changed while editing");
 }
 
 } // namespace
@@ -712,47 +744,48 @@ std::string describeServerSettings(const ServerSettings& settings) {
 }
 
 KeyEditResult addConfigKey(const std::string& path, const std::string& clientName, const std::string& target,
-                           std::optional<std::size_t> position, const DocumentSaveFunction& saveFunction) {
+                           std::optional<std::size_t> position, const DocumentSaveFunction& saveFunction,
+                           const std::function<void()>& onLoaded) {
     using Status = KeyEditResult::Status;
-    LoadedConfig loaded = loadValidConfig(path);
-    if (!loaded.settings) return makeEditFailure(Status::InvalidConfig, loaded.error);
-    const ClientEntry* client = loaded.settings->findClient(clientName);
-    if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
-    if (!loaded.settings->findTargetKind(target)) {
-        return makeEditFailure(Status::NotFound, "no group or client \"" + target + "\"");
-    }
-    if (target == clientName) return makeEditFailure(Status::InvalidArgument, "a client cannot have a key of itself");
-    if (client->findKey(target) != nullptr) return makeEditFailure(Status::Conflict, "already a key");
-    const std::size_t keyCount = client->keys.size();
-    const std::size_t keyPosition = position.value_or(keyCount + 1);
-    if (keyPosition < 1 || keyPosition > keyCount + 1) {
-        return makeEditFailure(Status::InvalidArgument, "position must be 1.." + std::to_string(keyCount + 1));
-    }
-    const hcl::BlockPath clientPath{{"client", {clientName}}};
-    std::optional<hcl::HclError> editError;
-    if (keyPosition == keyCount + 1) {
-        editError = loaded.document->addBlock(clientPath, "key", {target});
-    } else {
-        hcl::BlockPath siblingPath = clientPath;
-        siblingPath.push_back({"key", {client->keys[keyPosition - 1].target}});
-        editError = loaded.document->addBlockBefore(siblingPath, "key", {target});
-    }
-    if (editError) return makeEditFailure(Status::InvalidConfig, editError->message);
-    return saveEditedConfig(*loaded.document, path, saveFunction);
+    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loaded) -> std::optional<KeyEditResult> {
+        const ClientEntry* client = loaded.settings->findClient(clientName);
+        if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
+        if (!loaded.settings->findTargetKind(target)) {
+            return makeEditFailure(Status::NotFound, "no group or client \"" + target + "\"");
+        }
+        if (target == clientName) return makeEditFailure(Status::InvalidArgument, "a client cannot have a key of itself");
+        if (client->findKey(target) != nullptr) return makeEditFailure(Status::Conflict, "already a key");
+        const std::size_t keyCount = client->keys.size();
+        const std::size_t keyPosition = position.value_or(keyCount + 1);
+        if (keyPosition < 1 || keyPosition > keyCount + 1) {
+            return makeEditFailure(Status::InvalidArgument, "position must be 1.." + std::to_string(keyCount + 1));
+        }
+        const hcl::BlockPath clientPath{{"client", {clientName}}};
+        std::optional<hcl::HclError> editError;
+        if (keyPosition == keyCount + 1) {
+            editError = loaded.document->addBlock(clientPath, "key", {target});
+        } else {
+            hcl::BlockPath siblingPath = clientPath;
+            siblingPath.push_back({"key", {client->keys[keyPosition - 1].target}});
+            editError = loaded.document->addBlockBefore(siblingPath, "key", {target});
+        }
+        if (editError) return makeEditFailure(Status::InvalidConfig, editError->message);
+        return std::nullopt;
+    });
 }
 
 KeyEditResult removeConfigKey(const std::string& path, const std::string& clientName, const std::string& target,
-                              const DocumentSaveFunction& saveFunction) {
+                              const DocumentSaveFunction& saveFunction, const std::function<void()>& onLoaded) {
     using Status = KeyEditResult::Status;
-    LoadedConfig loaded = loadValidConfig(path);
-    if (!loaded.settings) return makeEditFailure(Status::InvalidConfig, loaded.error);
-    const ClientEntry* client = loaded.settings->findClient(clientName);
-    if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
-    if (client->findKey(target) == nullptr) return makeEditFailure(Status::NotFound, "not a configured key");
-    if (auto editError = loaded.document->removeBlock({{"client", {clientName}}, {"key", {target}}})) {
-        return makeEditFailure(Status::InvalidConfig, editError->message);
-    }
-    return saveEditedConfig(*loaded.document, path, saveFunction);
+    return editConfigFile(path, saveFunction, onLoaded, [&](LoadedConfig& loaded) -> std::optional<KeyEditResult> {
+        const ClientEntry* client = loaded.settings->findClient(clientName);
+        if (client == nullptr) return makeEditFailure(Status::NotFound, "no client \"" + clientName + "\"");
+        if (client->findKey(target) == nullptr) return makeEditFailure(Status::NotFound, "not a configured key");
+        if (auto editError = loaded.document->removeBlock({{"client", {clientName}}, {"key", {target}}})) {
+            return makeEditFailure(Status::InvalidConfig, editError->message);
+        }
+        return std::nullopt;
+    });
 }
 
 } // namespace v2
