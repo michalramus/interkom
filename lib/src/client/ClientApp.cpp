@@ -51,6 +51,7 @@ void ClientApp::start() {
     workGuard_.emplace(asio::make_work_guard(ioContext_));
     session_ = std::make_unique<ClientSession>(ioContext_, sessionConfig, *this, &configFile_);
     ioThread_ = std::thread{[this] { ioContext_.run(); }};
+    notifyStateChanged();
     session_->start();
 }
 

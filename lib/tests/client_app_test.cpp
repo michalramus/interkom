@@ -26,6 +26,7 @@ public:
 struct RecordingEvents : ClientAppEvents {
     void onStateChanged(const ClientAppState& state) override {
         latestState = state;
+        stateSnapshots.push_back(state);
         ++stateChangeCount;
     }
     void onLog(const std::string& line) override { logLines.push_back(line); }
@@ -35,6 +36,7 @@ struct RecordingEvents : ClientAppEvents {
     void onError(const std::string& message) override { errorMessages.push_back(message); }
 
     ClientAppState latestState;
+    std::vector<ClientAppState> stateSnapshots;
     int stateChangeCount = 0;
     std::vector<std::string> logLines;
     std::vector<ClientAlarm> alarms;
@@ -204,7 +206,10 @@ void appRestartsAfterStop() {
     app.stop();
     CHECK(app.getState().connectionState == ClientConnectionState::Stopped);
     events.logLines.clear();
+    events.stateSnapshots.clear();
     app.start();
+    CHECK(!events.stateSnapshots.empty());
+    CHECK(events.stateSnapshots.front().connectionState == ClientConnectionState::Connecting);
     app.setMute(std::nullopt, true);
     app.stop();
     CHECK(app.getState().connectionState == ClientConnectionState::Stopped);

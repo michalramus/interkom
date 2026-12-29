@@ -46,6 +46,7 @@ struct ClientAppState {
 class ClientAppEvents {
 public:
     virtual ~ClientAppEvents() = default;
+    // Must not block or wait on another thread (called under a lock).
     virtual void onStateChanged(const ClientAppState&) {}
     // A human-readable activity line, like "[conn] connected".
     virtual void onLog(const std::string& /*line*/) {}
