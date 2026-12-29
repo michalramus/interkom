@@ -97,7 +97,6 @@ class MixEngine : public AudioGraph {
         std::unique_ptr<Source> source;
         std::unique_ptr<Listener> listener;
         std::unique_ptr<Snapshot> snapshot;
-        std::unique_ptr<UdpEndpoint> endpoint;
     };
 
     // Builds every listener's layout from the latest routing; false, nothing published, if a mixer is busy.

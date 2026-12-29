@@ -366,7 +366,7 @@ void testOtherIpIsRejected() {
     const std::uint64_t rejectedCount = server.runOnControl([&] { return server.engine->getRejectedPacketCount(kAnna); });
     CHECK(rejectedCount > 0 && rejectedCount <= strangerSequence);
     const std::optional<UdpEndpoint> annaEndpoint = server.runOnControl([&] { return server.core->getListenerEndpoint(kAnna); });
-    CHECK(annaEndpoint.has_value() && RtpDemuxReceiver::getPort(*annaEndpoint) == anna.rtpSocket.local_endpoint().port());
+    CHECK(annaEndpoint.has_value() && getEndpointPort(*annaEndpoint) == anna.rtpSocket.local_endpoint().port());
 }
 
 // Reads lines from the control socket until one contains the text, or the time is up.

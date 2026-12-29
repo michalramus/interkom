@@ -25,9 +25,8 @@ ctest --test-dir build/debug --output-on-failure
 
 Binaries land in `build/debug/server/` and `build/debug/client/`.
 
-- Fetched by CMake at configure time: uvgRTP (v4.0.1, without Crypto++; an installed
-  copy found by `find_package(uvgrtp)` is used instead), standalone asio, tree-sitter and
-  tree-sitter-hcl.
+- Fetched by CMake at configure time: standalone asio, tree-sitter and tree-sitter-hcl.
+  RTP is our own small code on plain UDP sockets, no RTP library.
 - `interkom-server` is always built.
 - `interkom-client-cli` is built when an audio backend is found: CoreAudio on macOS,
   libpulse on Linux (`libpulse-dev`; PipeWire works through its pulse layer).
@@ -176,7 +175,7 @@ Each gets a `0~...` response; the ALARM needs the second client registered in an
 | `lib/src/jitter/` | `JitterBuffer`, `Playout` |
 | `lib/src/mix/` | `Routing` (who hears whom), `MixEngine` (per-listener mix) |
 | `lib/src/Mixer.*`, `Input.*`, `Subtractor.*` | the `Input` pull graph |
-| `lib/src/rtp/` | uvgRTP sender/receiver, `RtpDemuxReceiver` (server: one port, SSRC demux), `ClientRtpSocket` |
+| `lib/src/rtp/` | `UdpSocket` (asio, IPv4), RTP header parse and `RtpPacketizer`, `RtpDemuxReceiver` (server: one port, SSRC demux), `ClientRtpSocket` |
 | `lib/src/dsp/` | int32 fixed-point `Biquad`, `Eq`, `Compressor`, `Limiter`, `DspChain` |
 | `lib/src/control/`, `lib/src/protocol/` | `ControlServer` (TCP + WebSocket), RAPTOR frame codec |
 | `lib/src/server/`, `lib/src/client/` | server core and commands; client session, media, app, tray menu model |
@@ -196,7 +195,8 @@ samples (32 at 12 kHz = 2.67 ms); one `pull()` yields exactly one chunk.
 - A client opens a session with REGISTER (`ssrc`, `link`); the response carries its effective
   config. It then PINGs every second; the session ends with BYE, a new REGISTER of the same
   client id, or `sessionTimeoutS` without PING. A dropped TCP connection alone keeps it.
-- The server listens for RTP on one UDP port and tells clients apart by SSRC. It sends a client's
+- RTP is IPv4 only. The server listens on one UDP port and tells clients apart by SSRC; a client
+  takes any packet from the server's address whatever its SSRC. It sends a client's
   mix, with a random server SSRC, to the source address and port of that client's latest RTP
   packet (symmetric RTP, so NATs work and a changed port is followed). Until the first packet
   the client gets nothing.

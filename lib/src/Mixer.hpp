@@ -14,7 +14,7 @@
 // The sum is not clipped: it is accumulated in int64 and only saturated to
 // int32, which no real mix reaches. Headroom: 128 full-scale inputs at the
 // maximum weight peak at 2^23 per level, far within int32.
-// Clipping to int16 happens on the way out (RTPSender, Speaker).
+// Clipping to int16 happens on the way out (RtpPacketizer, Speaker).
 //
 // Mix-minus is one Mixer of everyone plus a Subtractor per listener, which
 // takes the listener's own input back out of the sum, exactly.

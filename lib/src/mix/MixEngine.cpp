@@ -1,8 +1,7 @@
 #include "mix/MixEngine.hpp"
 
 #include "Converters.hpp"
-#include "rtp/EndpointCell.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -23,16 +22,15 @@ struct MixEngine::Source {
         : jitter(audio, jitterConfig), dsp(jitter, audio.sampleRate), ssrc(sourceSsrc), peerAddress(sourcePeerAddress) {}
 
     // Receive thread. Drops packets from other IPs, learns the endpoint, feeds audio unless it is a keepalive.
-    void receivePacket(std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames, bool isTalkspurtStart,
-                       const UdpEndpoint& sourceEndpoint) {
-        if (!RtpDemuxReceiver::isSameAddress(sourceEndpoint, peerAddress)) {
-            rejectedEndpoint.store(sourceEndpoint);
+    void receivePacket(const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
+        if (!isSameAddress(sourceEndpoint, peerAddress)) {
+            rejectedEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_relaxed);
             rejectedPacketCount.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        latestEndpoint.store(sourceEndpoint);
-        if (frames > 0) {
-            jitter.add(timestamp, samples, frames, isTalkspurtStart);
+        latestEndpoint.store(packEndpoint(sourceEndpoint), std::memory_order_relaxed);
+        if (packet.frames > 0) {
+            jitter.add(packet.timestamp, packet.samples.data(), packet.frames, packet.isTalkspurtStart);
         }
     }
 
@@ -40,8 +38,8 @@ struct MixEngine::Source {
     DspChain dsp;
     std::uint32_t ssrc;
     const UdpEndpoint peerAddress;
-    EndpointCell latestEndpoint;
-    EndpointCell rejectedEndpoint;
+    std::atomic<std::uint64_t> latestEndpoint{0};   // packed endpoint, 0 for none
+    std::atomic<std::uint64_t> rejectedEndpoint{0}; // packed endpoint, 0 for none
     std::atomic<std::uint64_t> rejectedPacketCount{0};
 };
 
@@ -53,8 +51,7 @@ struct MixEngine::Listener {
 
     Mixer mixer;
     DspChain output;
-    std::unique_ptr<UdpEndpoint> latestEndpoint;  // control thread owns it
-    std::atomic<const UdpEndpoint*> endpoint{nullptr}; // what the mix thread sends to, null for nowhere
+    std::atomic<std::uint64_t> endpoint{0}; // packed endpoint the mix thread sends to, 0 for nowhere
     std::uint32_t serverSsrc;
     std::vector<Mixer::Entry> publishedLayout; // control thread
     std::atomic<bool> isSilent{true};
@@ -83,10 +80,8 @@ bool MixEngine::addSource(const std::string& clientId, std::uint32_t ssrc, const
     auto source = std::make_unique<Source>(config_.audio, jitterConfig, ssrc, peerAddress);
     source->dsp.setConfig(inputDsp); // a fresh chain always has free slots
     Source* receivingSource = source.get();
-    if (!receiver_.registerSsrc(ssrc, [receivingSource](std::uint32_t timestamp, const std::int16_t* samples,
-                                                        std::uint16_t frames, bool isTalkspurtStart,
-                                                        const UdpEndpoint& sourceEndpoint) {
-            receivingSource->receivePacket(timestamp, samples, frames, isTalkspurtStart, sourceEndpoint);
+    if (!receiver_.registerSsrc(ssrc, [receivingSource](const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
+            receivingSource->receivePacket(packet, sourceEndpoint);
         })) {
         return false;
     }
@@ -126,8 +121,7 @@ bool MixEngine::addListener(const std::string& clientId, const std::optional<Udp
     }
     auto listener = std::make_unique<Listener>(config_.audio, serverSsrc, config_.payloadType);
     if (endpoint) {
-        listener->latestEndpoint = std::make_unique<UdpEndpoint>(*endpoint);
-        listener->endpoint.store(listener->latestEndpoint.get(), std::memory_order_release);
+        listener->endpoint.store(packEndpoint(*endpoint), std::memory_order_release);
     }
     listener->output.setConfig(outputDsp); // a fresh chain always has free slots
     listenersById_.emplace(clientId, std::move(listener));
@@ -158,24 +152,18 @@ bool MixEngine::setListenerEndpoint(const std::string& clientId, const UdpEndpoi
     if (listenerIt == listenersById_.end()) {
         return false;
     }
-    Listener& listener = *listenerIt->second;
-    auto nextEndpoint = std::make_unique<UdpEndpoint>(endpoint);
-    listener.endpoint.store(nextEndpoint.get(), std::memory_order_release);
-    std::unique_ptr<UdpEndpoint> previousEndpoint = std::exchange(listener.latestEndpoint, std::move(nextEndpoint));
-    if (previousEndpoint) {
-        retire({.endpoint = std::move(previousEndpoint)});
-    }
+    listenerIt->second->endpoint.store(packEndpoint(endpoint), std::memory_order_release);
     return true;
 }
 
 std::optional<UdpEndpoint> MixEngine::getSourceEndpoint(const std::string& clientId) const {
     auto sourceIt = sourcesById_.find(clientId);
-    return sourceIt == sourcesById_.end() ? std::nullopt : sourceIt->second->latestEndpoint.load();
+    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->latestEndpoint.load(std::memory_order_relaxed));
 }
 
 std::optional<UdpEndpoint> MixEngine::getRejectedSourceEndpoint(const std::string& clientId) const {
     auto sourceIt = sourcesById_.find(clientId);
-    return sourceIt == sourcesById_.end() ? std::nullopt : sourceIt->second->rejectedEndpoint.load();
+    return sourceIt == sourcesById_.end() ? std::nullopt : unpackEndpoint(sourceIt->second->rejectedEndpoint.load(std::memory_order_relaxed));
 }
 
 std::uint64_t MixEngine::getRejectedPacketCount(const std::string& clientId) const {
@@ -230,8 +218,8 @@ void MixEngine::tick() {
 void MixEngine::sendMix(Listener& listener, std::uint64_t tickNumber) {
     // Pulled even when silent, so mixer and DSP updates settle.
     const std::int32_t* chunk = listener.output.pull(tickNumber);
-    const UdpEndpoint* endpoint = listener.endpoint.load(std::memory_order_acquire);
-    if (endpoint == nullptr || listener.isSilent.load(std::memory_order_acquire)) {
+    const std::optional<UdpEndpoint> endpoint = unpackEndpoint(listener.endpoint.load(std::memory_order_acquire));
+    if (!endpoint || listener.isSilent.load(std::memory_order_acquire)) {
         listener.packetizer.skipChunk(); // time goes on while nothing is sent
         return;
     }

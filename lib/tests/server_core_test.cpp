@@ -73,10 +73,9 @@ control::Session makeSession(const std::string& clientId, std::uint32_t ssrc, co
 }
 
 bool isSameEndpoint(const UdpEndpoint& endpoint, const std::string& address, std::uint16_t port) {
-    const auto expectedEndpoint = RtpDemuxReceiver::resolveEndpoint(address, port);
+    const auto expectedEndpoint = resolveEndpoint(address, port);
     CHECK(expectedEndpoint.has_value());
-    return endpoint.length == expectedEndpoint->length &&
-           std::memcmp(endpoint.storage.data(), expectedEndpoint->storage.data(), endpoint.length) == 0;
+    return endpoint == *expectedEndpoint;
 }
 
 std::vector<std::string> getMixIds(const FakeGraph& graph, const std::string& listenerId) {
@@ -272,7 +271,7 @@ control::Session makeLearnedSession(const std::string& clientId, std::uint32_t s
 }
 
 void setSourceEndpoint(FakeGraph& graph, const std::string& clientId, const std::string& address, std::uint16_t port) {
-    graph.sources.at(clientId).latestEndpoint = RtpDemuxReceiver::resolveEndpoint(address, port);
+    graph.sources.at(clientId).latestEndpoint = resolveEndpoint(address, port);
 }
 
 void testLearnedSessionGetsEndpointFromRtp() {
@@ -349,14 +348,14 @@ void testRejectedSourceIsLoggedOncePerSession() {
     fixture.core.onSessionStarted(makeLearnedSession(kAnna, 1001));
     fixture.core.updateListenerEndpoints();
     CHECK(fixture.logLines.empty());
-    fixture.graph.sources.at(kAnna).rejectedEndpoint = RtpDemuxReceiver::resolveEndpoint("10.9.9.9", 7000);
+    fixture.graph.sources.at(kAnna).rejectedEndpoint = resolveEndpoint("10.9.9.9", 7000);
     fixture.core.updateListenerEndpoints();
     fixture.core.updateListenerEndpoints();
     CHECK(fixture.logLines.size() == 1);
     CHECK(fixture.logLines[0] == "client " + kAnna + ": RTP from 10.9.9.9:7000 rejected, expected 127.0.0.1");
     fixture.core.onSessionEnded(makeLearnedSession(kAnna, 1001), control::SessionEndReason::Replaced);
     fixture.core.onSessionStarted(makeLearnedSession(kAnna, 2002));
-    fixture.graph.sources.at(kAnna).rejectedEndpoint = RtpDemuxReceiver::resolveEndpoint("10.9.9.9", 7000);
+    fixture.graph.sources.at(kAnna).rejectedEndpoint = resolveEndpoint("10.9.9.9", 7000);
     fixture.core.updateListenerEndpoints();
     CHECK(fixture.logLines.size() == 2);
 }

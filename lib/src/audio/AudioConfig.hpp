@@ -10,7 +10,7 @@ constexpr std::uint16_t kMaxFrames{960}; // how many samples per chunk maximally
 // Config fields are uint32 so any realistic value can be assigned; validate()
 // (Config.hpp) enforces the limits below, and each component narrows with an
 // asserted cast. These are realistic caps, far inside every internal type.
-constexpr std::uint32_t kMaxSampleRate = 192'000;    // fits the int of uvgRTP's RCC_CLOCK_RATE
+constexpr std::uint32_t kMaxSampleRate = 192'000;    // highest supported sample rate
 constexpr std::uint32_t kMaxDeviceChunks = 64;       // playout/minreq/capture, each
 constexpr std::uint32_t kMaxFramesPerSlice = 16'384; // CoreAudio
 

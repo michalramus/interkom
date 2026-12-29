@@ -78,7 +78,7 @@ the same without `device`. One `JitterConfig` per server client.
 
 | Field | Default | Unit | Meaning |
 |---|---|---|---|
-| `bindAddress` | `0.0.0.0` | address | local address RTP receives on; not empty |
+| `bindAddress` | `0.0.0.0` | address | local IPv4 address RTP receives on; `::` is rejected |
 | `statsInterval` | 1 | s | period of the stats print; > 0 |
 | `rtPriorityOffset` | 10 | priority | added to the base real-time priority of the RTP and mixing threads; 0..98 |
 

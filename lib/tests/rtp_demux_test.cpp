@@ -1,4 +1,4 @@
-// One UDP port for many RTP senders: SSRC demux, unknown SSRC drop, runtime register/unregister.
+// One UDP port for many RTP senders: SSRC demux, unknown SSRC drop, bad packets dropped, runtime register/unregister.
 
 #include "check.hpp"
 #include "rtp/RtpDemuxReceiver.hpp"
@@ -11,13 +11,6 @@
 #include <memory>
 #include <thread>
 #include <vector>
-
-#ifndef _WIN32
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -67,22 +60,21 @@ struct StreamRecord {
 };
 
 RtpDemuxReceiver::Callback makeRecorder(StreamRecord& record) {
-    return [&record](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                     bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint) {
+    return [&record](const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
         CHECK(!record.isRetired.load());
-        record.lastSourcePort.store(RtpDemuxReceiver::getPort(sourceEndpoint));
+        record.lastSourcePort.store(getEndpointPort(sourceEndpoint));
         record.isLastSourceLoopback.store(
-            RtpDemuxReceiver::isSameAddress(sourceEndpoint, *RtpDemuxReceiver::resolveEndpoint(kLoopback, 0)));
-        record.lastIsTalkspurtStart.store(isTalkspurtStart);
-        record.lastTimestamp.store(timestamp);
-        record.firstSample.store(frames > 0 ? samples[0] : 0);
-        record.lastFrames.store(frames);
+            isSameAddress(sourceEndpoint, *resolveEndpoint(kLoopback, 0)));
+        record.lastIsTalkspurtStart.store(packet.isTalkspurtStart);
+        record.lastTimestamp.store(packet.timestamp);
+        record.firstSample.store(packet.frames > 0 ? packet.samples[0] : 0);
+        record.lastFrames.store(packet.frames);
         record.packetCount.fetch_add(1);
     };
 }
 
 UdpEndpoint getEndpointOf(const RtpDemuxReceiver& receiver) {
-    std::optional<UdpEndpoint> endpoint = RtpDemuxReceiver::resolveEndpoint(kLoopback, receiver.getLocalPort());
+    std::optional<UdpEndpoint> endpoint = resolveEndpoint(kLoopback, receiver.getLocalPort());
     CHECK(endpoint.has_value());
     return *endpoint;
 }
@@ -95,15 +87,15 @@ void sendersWithDistinctSsrcsShareOnePort() {
 
     std::vector<std::uint32_t> ssrcs{1001, 2002, 3003};
     std::vector<std::unique_ptr<StreamRecord>> records;
-    std::vector<std::unique_ptr<RtpDemuxReceiver>> senders;
+    std::vector<std::unique_ptr<UdpSocket>> senders;
     for (std::uint32_t ssrc : ssrcs) {
         records.push_back(std::make_unique<StreamRecord>());
         CHECK(server.registerSsrc(ssrc, makeRecorder(*records.back())));
-        senders.push_back(std::make_unique<RtpDemuxReceiver>(1));
-        CHECK(senders.back()->start(kLoopback, 0));
+        senders.push_back(std::make_unique<UdpSocket>());
+        CHECK(senders.back()->open(kLoopback, 0));
     }
-    RtpDemuxReceiver strangerSender(1);
-    CHECK(strangerSender.start(kLoopback, 0));
+    UdpSocket strangerSender;
+    CHECK(strangerSender.open(kLoopback, 0));
 
     for (std::uint16_t sequence = 0; sequence < 5; ++sequence) {
         for (std::size_t senderIndex = 0; senderIndex < ssrcs.size(); ++senderIndex) {
@@ -132,8 +124,8 @@ void markerBitIsPassedOn() {
     CHECK(server.start(kLoopback, 0));
     StreamRecord record;
     CHECK(server.registerSsrc(88, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
+    UdpSocket sender;
+    CHECK(sender.open(kLoopback, 0));
     std::vector<std::uint8_t> markedPacket = buildPacket(88, 0, 0, {5});
     markedPacket[1] |= 0x80;
     CHECK(sender.sendTo(getEndpointOf(server), markedPacket));
@@ -144,58 +136,29 @@ void markerBitIsPassedOn() {
     CHECK(!record.lastIsTalkspurtStart.load());
 }
 
-// Sending never waits; normal sends arrive and none is counted as dropped.
-void sendDoesNotDropNormally() {
-    RtpDemuxReceiver server(2);
-    CHECK(server.start(kLoopback, 0));
-    StreamRecord record;
-    CHECK(server.registerSsrc(99, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
-    for (std::uint16_t sequence = 0; sequence < 20; ++sequence) {
-        CHECK(sender.sendTo(getEndpointOf(server), buildPacket(99, sequence, sequence, {5})));
-    }
-    CHECK(waitUntil([&] { return record.packetCount == 20; }));
-    CHECK(sender.getSendDroppedCount() == 0);
-}
-
 // An RTP packet without payload is a keepalive: delivered with zero frames and its source.
 void keepaliveIsDeliveredWithSource() {
     RtpDemuxReceiver server(2);
     CHECK(server.start(kLoopback, 0));
     StreamRecord record;
     CHECK(server.registerSsrc(55, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
+    UdpSocket sender;
+    CHECK(sender.open(kLoopback, 0));
     CHECK(sender.sendTo(getEndpointOf(server), buildPacket(55, 0, 0, {})));
     CHECK(waitUntil([&] { return record.packetCount == 1; }));
     CHECK(record.lastFrames == 0);
     CHECK(record.lastSourcePort == sender.getLocalPort());
     CHECK(record.isLastSourceLoopback.load());
-    CHECK(server.getMalformedCount() == 0);
 }
 
-void endpointHelpersCompareAndFormat() {
-    const UdpEndpoint ipv4Endpoint = *RtpDemuxReceiver::resolveEndpoint("127.0.0.1", 5004);
-    const UdpEndpoint mappedEndpoint = *RtpDemuxReceiver::resolveEndpoint("::ffff:127.0.0.1", 6000);
-    const UdpEndpoint otherEndpoint = *RtpDemuxReceiver::resolveEndpoint("127.0.0.2", 5004);
-    CHECK(RtpDemuxReceiver::isSameAddress(ipv4Endpoint, mappedEndpoint));
-    CHECK(!RtpDemuxReceiver::isSameAddress(ipv4Endpoint, otherEndpoint));
-    CHECK(RtpDemuxReceiver::isSameEndpoint(ipv4Endpoint, *RtpDemuxReceiver::resolveEndpoint("::ffff:127.0.0.1", 5004)));
-    CHECK(!RtpDemuxReceiver::isSameEndpoint(ipv4Endpoint, mappedEndpoint));
-    CHECK(RtpDemuxReceiver::getPort(mappedEndpoint) == 6000);
-    CHECK(RtpDemuxReceiver::formatEndpoint(ipv4Endpoint) == "127.0.0.1:5004");
-    CHECK(RtpDemuxReceiver::formatEndpoint(mappedEndpoint) == "127.0.0.1:6000");
-    CHECK(RtpDemuxReceiver::formatEndpoint(*RtpDemuxReceiver::resolveEndpoint("::1", 7)) == "[::1]:7");
-}
-
-void malformedPacketsAreDroppedAndCounted() {
+// Malformed packets never reach a callback; the next valid one does.
+void malformedPacketsAreDropped() {
     RtpDemuxReceiver server(2);
     CHECK(server.start(kLoopback, 0));
     StreamRecord record;
     CHECK(server.registerSsrc(77, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
+    UdpSocket sender;
+    CHECK(sender.open(kLoopback, 0));
     UdpEndpoint serverEndpoint = getEndpointOf(server);
 
     std::vector<std::uint8_t> shortPacket{0x80, 96, 0, 1};
@@ -208,8 +171,10 @@ void malformedPacketsAreDroppedAndCounted() {
     CHECK(sender.sendTo(serverEndpoint, oddPayload));
     CHECK(sender.sendTo(serverEndpoint, buildPacket(77, 1, 0, {5})));
 
-    CHECK(waitUntil([&] { return server.getMalformedCount() == 3 && record.packetCount == 1; }));
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
     CHECK(record.firstSample == 5);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(record.packetCount == 1);
 }
 
 void registrationRejectsDuplicatesAndFullTable() {
@@ -229,8 +194,8 @@ void ssrcsComeAndGoWhilePacketsFlow() {
     RtpDemuxReceiver server(4);
     CHECK(server.start(kLoopback, 0));
     UdpEndpoint serverEndpoint = getEndpointOf(server);
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
+    UdpSocket sender;
+    CHECK(sender.open(kLoopback, 0));
 
     std::atomic<bool> isSending{true};
     std::thread senderThread([&] {
@@ -272,106 +237,32 @@ void ssrcsComeAndGoWhilePacketsFlow() {
     server.stop();
 }
 
-// The socket gets the requested receive buffer, or what the OS allows.
-void receiveBufferIsEnlarged() {
-    RtpDemuxReceiver server(1);
-    CHECK(server.getReceiveBufferBytes() == 0);
-    RtpDemuxConfig config;
-    config.receiveBufferBytes = 1 << 20;
-    CHECK(server.start(kLoopback, 0, config));
-    CHECK(server.getReceiveBufferBytes() >= (1 << 19));
-}
-
-// A datagram over the size limit is dropped as malformed, even when its header is valid.
+// A datagram over the size limit is dropped, even when its header is valid.
 void oversizedDatagramIsDropped() {
     RtpDemuxReceiver server(1);
     CHECK(server.start(kLoopback, 0));
     StreamRecord record;
     CHECK(server.registerSsrc(5, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
+    UdpSocket sender;
+    CHECK(sender.open(kLoopback, 0));
 
-    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(5, 0, 0, std::vector<std::int16_t>(1494, 7))));
-    CHECK(waitUntil([&] { return server.getMalformedCount() == 1; }));
-    CHECK(record.packetCount == 0);
+    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(5, 0, 0, std::vector<std::int16_t>(1494, 1))));
     CHECK(sender.sendTo(getEndpointOf(server), buildPacket(5, 1, 0, std::vector<std::int16_t>(32, 7))));
     CHECK(waitUntil([&] { return record.packetCount == 1; }));
-    CHECK(server.getMalformedCount() == 1);
+    CHECK(record.firstSample == 7);
+    CHECK(record.lastFrames == 32);
 }
-
-#ifndef _WIN32
-// Replies leave from the receiving port, so a client sees one server address.
-void checkSendToLeavesFromTheBoundPort(const char* bindAddress) {
-    RtpDemuxReceiver server(1);
-    CHECK(server.start(bindAddress, 0));
-
-    int clientSocket = ::socket(AF_INET, SOCK_DGRAM, 0);
-    CHECK(clientSocket >= 0);
-    sockaddr_in clientAddress{};
-    clientAddress.sin_family = AF_INET;
-    clientAddress.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CHECK(::bind(clientSocket, reinterpret_cast<sockaddr*>(&clientAddress), sizeof(clientAddress)) == 0);
-    socklen_t addressLength = sizeof(clientAddress);
-    CHECK(::getsockname(clientSocket, reinterpret_cast<sockaddr*>(&clientAddress), &addressLength) == 0);
-
-    std::optional<UdpEndpoint> clientEndpoint =
-        RtpDemuxReceiver::resolveEndpoint(kLoopback, ntohs(clientAddress.sin_port));
-    CHECK(clientEndpoint.has_value());
-    std::vector<std::uint8_t> packet = buildPacket(9, 0, 0, {3});
-    CHECK(server.sendTo(*clientEndpoint, packet));
-
-    std::array<std::uint8_t, 64> receiveBuffer{};
-    sockaddr_in senderAddress{};
-    socklen_t senderLength = sizeof(senderAddress);
-    ssize_t receivedSize = ::recvfrom(clientSocket, receiveBuffer.data(), receiveBuffer.size(), 0,
-                                      reinterpret_cast<sockaddr*>(&senderAddress), &senderLength);
-    CHECK(receivedSize == static_cast<ssize_t>(packet.size()));
-    CHECK(ntohs(senderAddress.sin_port) == server.getLocalPort());
-    ::close(clientSocket);
-}
-
-void sendToLeavesFromTheBoundPort() { checkSendToLeavesFromTheBoundPort(kLoopback); }
-
-// A dual-stack socket takes IPv4 senders and sends to IPv4 endpoints; skipped without IPv6.
-void dualStackSocketServesIpv4Peers() {
-    RtpDemuxReceiver probe(1);
-    if (!probe.start("::", 0)) {
-        std::cout << "rtp_demux: no IPv6, dual-stack test skipped\n";
-        return;
-    }
-    probe.stop();
-    checkSendToLeavesFromTheBoundPort("::");
-
-    RtpDemuxReceiver server(1);
-    CHECK(server.start("::", 0));
-    StreamRecord record;
-    CHECK(server.registerSsrc(6, makeRecorder(record)));
-    RtpDemuxReceiver sender(1);
-    CHECK(sender.start(kLoopback, 0));
-    CHECK(sender.sendTo(getEndpointOf(server), buildPacket(6, 0, 0, {1, 2, 3})));
-    CHECK(waitUntil([&] { return record.packetCount == 1; }));
-    CHECK(record.isLastSourceLoopback.load());
-    CHECK(record.lastSourcePort == sender.getLocalPort());
-}
-#endif
 
 } // namespace
 
 int main() {
     sendersWithDistinctSsrcsShareOnePort();
     markerBitIsPassedOn();
-    sendDoesNotDropNormally();
     keepaliveIsDeliveredWithSource();
-    endpointHelpersCompareAndFormat();
-    malformedPacketsAreDroppedAndCounted();
+    malformedPacketsAreDropped();
     registrationRejectsDuplicatesAndFullTable();
     ssrcsComeAndGoWhilePacketsFlow();
     oversizedDatagramIsDropped();
-    receiveBufferIsEnlarged();
-#ifndef _WIN32
-    sendToLeavesFromTheBoundPort();
-    dualStackSocketServesIpv4Peers();
-#endif
     std::cout << "rtp_demux: ok\n";
     return 0;
 }

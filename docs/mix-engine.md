@@ -118,25 +118,31 @@ plan is its section 11.
 
 `RtpDemuxReceiver` (`lib/src/rtp/RtpDemuxReceiver.hpp`) is the server's one UDP
 port for all clients. A receive thread reads each datagram, decodes L16 and
-calls the callback registered for its SSRC; unknown SSRCs and malformed
-packets are dropped and counted. `sendTo()` sends from the same socket, so
+calls the callback registered for its SSRC; packets with an unknown SSRC are
+dropped and counted, malformed ones are dropped. `sendTo()` sends from the same socket, so
 clients (and their NATs) see one server address and port.
 The receiver has 256 stream slots (`2 * Mixer::kMaxInputs`) regardless of the client count.
 
-- **Why not uvgRTP multiplexing.** uvgRTP does share one local port between
-  several media streams with `RCC_REMOTE_SSRC`, but a spike showed that with
-  only one stream installed it hands that stream every packet, unknown SSRCs
-  included. Its receive thread also reads the hook map without the lock taken
-  by stream creation, so adding clients while packets flow races, and frames
-  of unknown SSRCs pile up in an internal queue nobody drains.
+- **Why no RTP library.** uvgRTP was used until phase 19. Its one-port
+  multiplexing handed a lone stream every packet, unknown SSRCs included, and its
+  receive thread raced with stream creation. We need only a fixed L16 mono
+  payload, so the code is small: `UdpSocket` (`lib/src/rtp/UdpSocket.hpp`), the
+  header parse and `RtpPacketizer` (`lib/src/rtp/RtpPacket.hpp`). A packet with
+  CSRCs, a header extension or padding is rejected; we never send them.
 - **Threads.** `registerSsrc()` / `unregisterSsrc()` run on the control thread.
   The receive thread scans a fixed slot table with atomics only. A dispatch
   sequence counter is odd while a callback runs; `unregisterSsrc()` deactivates
   the slot and waits out a dispatch in progress, so after it returns the
   callback is never called again and what it captures may be destroyed.
-- **Socket.** `RtpDemuxConfig` sets the receive buffer (default 4 MiB, a warning if the OS grants less) and the
-  receive thread's real-time priority offset. An IPv6 bind is dual-stack: IPv4 clients work, and `sendTo()`
-  maps IPv4 endpoints to `::ffff:a.b.c.d`. Datagrams over 2048 bytes are dropped as malformed. `sendTo()` may be
-  called from one thread at a time, but not while `stop()` runs. The socket is non-blocking: a send into a
-  full buffer is dropped and counted (`getSendDroppedCount()`), so `tick()` never waits.
+- **Socket.** IPv4 only: `bindAddress` must be an IPv4 address, `::` is a config error. `UdpSocket` wraps
+  an asio UDP socket, non-blocking, with a 4 MiB receive buffer (a warning if the OS grants less); the
+  receive loop polls it for 20 ms at a time, with no asio async operations. `RtpReceiveConfig` sets the
+  receive thread's real-time priority offset. Datagrams over 2048 bytes are dropped. `sendTo()` may be
+  called from one thread at a time, but not while `stop()` runs. A send into a full buffer is dropped and
+  counted (`getSendDroppedCount()`), so `tick()` never waits.
+- **Endpoints.** `UdpEndpoint` is an IPv4 address and port. A source's learned endpoint and a listener's
+  endpoint are one packed `uint64` atomic each (0 for none), so the receive thread and the mix thread
+  never lock or allocate for them.
+- **Client socket.** `ClientRtpSocket` takes any packet from the server's IP and port whatever its SSRC;
+  the jitter buffer copes with a timestamp jump, and the marker bit is passed on.
 - **Stop.** The receive loop polls for 20 ms at a time, so it notices `stop()`.

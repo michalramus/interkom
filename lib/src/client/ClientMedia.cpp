@@ -4,7 +4,7 @@
 #include "ThreadPriority.hpp"
 #include "client/WakeSignal.hpp"
 #include "rtp/ClientRtpSocket.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,10 +38,9 @@ struct ClientMedia::Streams {
           framesPerChunk(narrowed<std::uint16_t>(mediaConfig.audio.framesPerChunk)),
           jitter(mediaConfig.audio, mediaConfig.jitter),
           packetizer(ssrc, mediaConfig.payloadType, framesPerChunk),
-          socket([this](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                        bool isTalkspurtStart) {
-              if (frames > 0) {
-                  jitter.add(timestamp, samples, frames, isTalkspurtStart);
+          socket([this](const RtpPacket& packet) {
+              if (packet.frames > 0) {
+                  jitter.add(packet.timestamp, packet.samples.data(), packet.frames, packet.isTalkspurtStart);
               }
           }),
           senderSlots(kSenderSlots) {}
@@ -238,7 +237,7 @@ ClientMedia::~ClientMedia() {
 bool ClientMedia::start(const ClientMediaEndpoints& endpoints) {
     stop();
     auto streams = std::make_unique<Streams>(config_, endpoints.ssrc, controls_);
-    RtpDemuxConfig socketConfig;
+    RtpReceiveConfig socketConfig;
     socketConfig.rtPriorityOffset = config_.rtPriorityOffset;
     socketConfig.chunkPeriodNs = streams->getChunkPeriodNs();
     if (!streams->socket.start(endpoints.localAddress, endpoints.localPort, endpoints.serverAddress,

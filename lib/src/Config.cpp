@@ -3,6 +3,8 @@
 #include "audio/AudioConfig.hpp"
 #include "jitter/JitterBuffer.hpp"
 
+#include <asio/ip/address_v4.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -10,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -30,10 +33,17 @@ std::optional<std::string> first(const Check (&checks)[N]) {
     return std::nullopt;
 }
 
+bool isIpv4Address(const std::string& address) {
+    std::error_code error;
+    asio::ip::make_address_v4(address, error);
+    return !error;
+}
+
 std::optional<std::string> common(const std::string& bindAddress,
                                   std::chrono::seconds statsInterval, int rtPriorityOffset) {
     return first({
         {bindAddress.empty(), "bindAddress must not be empty"},
+        {!isIpv4Address(bindAddress), "bindAddress must be an IPv4 address"},
         {statsInterval.count() <= 0, "statsInterval must be > 0"},
         {rtPriorityOffset < 0, "rtPriorityOffset must be >= 0"},
         // SCHED_FIFO priorities are 1..99 and the base is 1.

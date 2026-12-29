@@ -5,7 +5,7 @@
 #include "client/AudioDevice.hpp"
 #include "client/ClientMedia.hpp"
 #include "rtp/RtpDemuxReceiver.hpp"
-#include "rtp/RtpPacketizer.hpp"
+#include "rtp/RtpPacket.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -88,12 +88,10 @@ class FakeServer {
     FakeServer() : receiver_(1) {
         CHECK(receiver_.start(kLoopback, 0));
         CHECK(receiver_.registerSsrc(
-            kClientSsrc, [this](std::uint32_t timestamp, const std::int16_t* samples, std::uint16_t frames,
-                                bool isTalkspurtStart, const UdpEndpoint& sourceEndpoint) {
+            kClientSsrc, [this](const RtpPacket& packet, const UdpEndpoint& sourceEndpoint) {
                 std::lock_guard lock(mutex_);
-                packets_.push_back({frames, frames > 0 ? samples[0] : std::int16_t{0},
-                                    isTalkspurtStart, RtpDemuxReceiver::getPort(sourceEndpoint),
-                                    timestamp});
+                packets_.push_back({packet.frames, packet.frames > 0 ? packet.samples[0] : std::int16_t{0},
+                                    packet.isTalkspurtStart, getEndpointPort(sourceEndpoint), packet.timestamp});
             }));
     }
 
@@ -122,7 +120,7 @@ class FakeServer {
     void sendMix(std::uint16_t clientPort, RtpPacketizer& packetizer, std::int32_t sampleValue,
                  std::uint16_t frames) {
         const std::vector<std::int32_t> samples(frames, sampleValue);
-        CHECK(receiver_.sendTo(*RtpDemuxReceiver::resolveEndpoint(kLoopback, clientPort),
+        CHECK(receiver_.sendTo(*resolveEndpoint(kLoopback, clientPort),
                                packetizer.buildAudio(samples.data())));
     }
 
