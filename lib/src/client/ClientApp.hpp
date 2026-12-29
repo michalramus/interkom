@@ -69,7 +69,7 @@ public:
     ClientApp(const ClientApp&) = delete;
     ClientApp& operator=(const ClientApp&) = delete;
 
-    // Starts the asio thread and connects; reconnects until stop().
+    // Starts the asio thread and connects; reconnects until stop(). Can be called again after stop().
     void start();
     // Stops the session, waits up to the timeout for it, then stops the media and the asio thread.
     void stop(std::chrono::milliseconds timeout = std::chrono::seconds{3});
@@ -114,6 +114,7 @@ private:
     std::unique_ptr<ClientSession> session_;
     std::thread ioThread_;
 
+    std::recursive_mutex notifyMutex_; // keeps snapshots delivered in the order they were taken
     mutable std::mutex mutex_; // guards everything below
     std::condition_variable stateChanged_;
     std::unique_ptr<ClientMedia> media_;

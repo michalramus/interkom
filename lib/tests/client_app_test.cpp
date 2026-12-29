@@ -5,8 +5,12 @@
 #include "client/ClientApp.hpp"
 #include "config/ClientConfigFile.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -167,6 +171,48 @@ void commandsBeforeStartAreIgnored() {
     app.stop();
 }
 
+// Delays every snapshot, so a newer one could overtake it.
+struct SlowEvents : RecordingEvents {
+    void onStateChanged(const ClientAppState& state) override {
+        if (isFirstCall.exchange(false)) std::this_thread::sleep_for(std::chrono::milliseconds{150});
+        std::lock_guard lock{deliveryMutex};
+        RecordingEvents::onStateChanged(state);
+    }
+    std::atomic<bool> isFirstCall{true};
+    std::mutex deliveryMutex;
+};
+
+void snapshotsAreDeliveredInOrder() {
+    ClientConfigFile configFile = loadConfig("order.hcl");
+    FakeAudioDevice device;
+    SlowEvents events;
+    ClientApp app{configFile, device, events};
+    std::thread volumeThread{[&] { app.setVolume(50); }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{30});
+    app.onGroupStateChanged({makeGroup("g1", true)});
+    volumeThread.join();
+    CHECK(events.latestState.volumePercent == 50);
+    CHECK(events.latestState.groups.size() == 1);
+}
+
+void appRestartsAfterStop() {
+    ClientConfigFile configFile = loadConfig("restart.hcl");
+    FakeAudioDevice device;
+    RecordingEvents events;
+    ClientApp app{configFile, device, events};
+    app.start();
+    app.stop();
+    CHECK(app.getState().connectionState == ClientConnectionState::Stopped);
+    events.logLines.clear();
+    app.start();
+    app.setMute(std::nullopt, true);
+    app.stop();
+    CHECK(app.getState().connectionState == ClientConnectionState::Stopped);
+    bool isConnecting = false;
+    for (const std::string& line : events.logLines) isConnecting = isConnecting || line == "[conn] reconnecting";
+    CHECK(isConnecting);
+}
+
 } // namespace
 
 int main() {
@@ -179,5 +225,7 @@ int main() {
     errorIsForwarded();
     rtpTargetStartsTheMedia();
     commandsBeforeStartAreIgnored();
+    snapshotsAreDeliveredInOrder();
+    appRestartsAfterStop();
     return 0;
 }

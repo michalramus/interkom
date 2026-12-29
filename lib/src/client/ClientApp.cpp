@@ -43,6 +43,11 @@ void ClientApp::start() {
     sessionConfig.serverHost = settings.serverHost;
     sessionConfig.serverPort = static_cast<std::uint16_t>(settings.serverPort);
     if (settings.fixedRtpPort) sessionConfig.fixedRtpPort = static_cast<std::uint16_t>(settings.rtpPort);
+    {
+        std::lock_guard lock{mutex_};
+        state_.connectionState = ClientConnectionState::Connecting;
+    }
+    ioContext_.restart();
     workGuard_.emplace(asio::make_work_guard(ioContext_));
     session_ = std::make_unique<ClientSession>(ioContext_, sessionConfig, *this, &configFile_);
     ioThread_ = std::thread{[this] { ioContext_.run(); }};
@@ -263,7 +268,10 @@ void ClientApp::setLocalLevel(bool isVolume, std::uint32_t percent) {
     notifyStateChanged();
 }
 
-void ClientApp::notifyStateChanged() { events_.onStateChanged(getState()); }
+void ClientApp::notifyStateChanged() {
+    std::lock_guard lock{notifyMutex_};
+    events_.onStateChanged(getState());
+}
 
 void ClientApp::logLines(const std::vector<std::string>& lines) {
     for (const std::string& line : lines) events_.onLog(line);
