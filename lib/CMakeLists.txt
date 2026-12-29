@@ -23,6 +23,7 @@ add_library(interkom_core STATIC
     src/dsp/Limiter.cpp
     src/dsp/DspChain.cpp
     src/ThreadPriority.cpp
+    src/rtp/UdpSocket.cpp
     src/rtp/RtpDemuxReceiver.cpp
     src/rtp/RtpPacketizer.cpp
     src/rtp/ClientRtpSocket.cpp

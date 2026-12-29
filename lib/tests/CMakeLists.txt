@@ -61,6 +61,11 @@ target_link_libraries(routing_test PRIVATE interkom_core)
 target_compile_options(routing_test PRIVATE ${INTERKOM_WARNINGS})
 add_test(NAME routing COMMAND routing_test)
 
+add_executable(udp_socket_test udp_socket_test.cpp)
+target_link_libraries(udp_socket_test PRIVATE interkom_core)
+target_compile_options(udp_socket_test PRIVATE ${INTERKOM_WARNINGS})
+add_test(NAME udp_socket COMMAND udp_socket_test)
+
 add_executable(rtp_demux_test rtp_demux_test.cpp)
 target_link_libraries(rtp_demux_test PRIVATE interkom_core Threads::Threads)
 target_compile_options(rtp_demux_test PRIVATE ${INTERKOM_WARNINGS})

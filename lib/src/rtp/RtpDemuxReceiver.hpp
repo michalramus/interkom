@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rtp/UdpSocket.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -12,11 +14,6 @@
 #include <thread>
 #include <utility>
 
-// A resolved UDP destination, built by RtpDemuxReceiver::resolveEndpoint().
-struct UdpEndpoint {
-    std::array<std::byte, 128> storage{}; // a sockaddr_in or sockaddr_in6
-    std::uint32_t length = 0;
-};
 
 // Receiver settings for RtpDemuxReceiver::start().
 struct RtpDemuxConfig {
