@@ -118,12 +118,84 @@ void followsOneSsrcUntilMarker() {
     CHECK(record.lastIsTalkspurtStart);
 }
 
+void sendMixPackets(RtpDemuxReceiver& server, const UdpEndpoint& clientEndpoint, RtpPacketizer& packetizer,
+                    int packetCount, std::int32_t sampleValue) {
+    for (int packetIndex = 0; packetIndex < packetCount; ++packetIndex) {
+        CHECK(server.sendTo(clientEndpoint, packetizer.buildAudio(makeSamples(sampleValue).data())));
+    }
+}
+
+void takesOverAfterEightPacketsInARow() {
+    RtpDemuxReceiver server(1);
+    CHECK(server.start(kLoopback, 0));
+    ReceivedRecord record;
+    ClientRtpSocket clientSocket{makeRecorder(record)};
+    CHECK(clientSocket.start(kLoopback, 0, kLoopback, server.getLocalPort()));
+    const UdpEndpoint clientEndpoint = getClientEndpoint(clientSocket);
+
+    RtpPacketizer firstPacketizer{500, 96, 4};
+    sendMixPackets(server, clientEndpoint, firstPacketizer, 1, 1);
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    RtpPacketizer secondPacketizer{600, 96, 4};
+    secondPacketizer.buildAudio(makeSamples(0).data()); // uses up the marker
+    sendMixPackets(server, clientEndpoint, secondPacketizer, 7, 2);
+    CHECK(waitUntil([&] { return clientSocket.getForeignPacketCount() == 7; }));
+    CHECK(record.packetCount == 1);
+    sendMixPackets(server, clientEndpoint, secondPacketizer, 1, 3);
+    CHECK(waitUntil([&] { return record.packetCount == 2; }));
+    CHECK(record.firstSample == 3);
+    CHECK(record.lastIsTalkspurtStart);
+}
+
+void doesNotTakeOverInterleavedPackets() {
+    RtpDemuxReceiver server(1);
+    CHECK(server.start(kLoopback, 0));
+    ReceivedRecord record;
+    ClientRtpSocket clientSocket{makeRecorder(record)};
+    CHECK(clientSocket.start(kLoopback, 0, kLoopback, server.getLocalPort()));
+    const UdpEndpoint clientEndpoint = getClientEndpoint(clientSocket);
+
+    RtpPacketizer firstPacketizer{500, 96, 4};
+    RtpPacketizer secondPacketizer{600, 96, 4};
+    secondPacketizer.buildAudio(makeSamples(0).data());
+    sendMixPackets(server, clientEndpoint, firstPacketizer, 1, 1);
+    for (int roundIndex = 0; roundIndex < 3; ++roundIndex) {
+        sendMixPackets(server, clientEndpoint, secondPacketizer, 3, 2);
+        sendMixPackets(server, clientEndpoint, firstPacketizer, 1, 1);
+    }
+    CHECK(waitUntil([&] { return record.packetCount == 4; }));
+    CHECK(clientSocket.getForeignPacketCount() == 9);
+    CHECK(record.firstSample == 1);
+}
+
+void takesOverAfterLockedSsrcIsSilent() {
+    RtpDemuxReceiver server(1);
+    CHECK(server.start(kLoopback, 0));
+    ReceivedRecord record;
+    ClientRtpSocket clientSocket{makeRecorder(record)};
+    CHECK(clientSocket.start(kLoopback, 0, kLoopback, server.getLocalPort()));
+    const UdpEndpoint clientEndpoint = getClientEndpoint(clientSocket);
+
+    RtpPacketizer firstPacketizer{500, 96, 4};
+    sendMixPackets(server, clientEndpoint, firstPacketizer, 1, 1);
+    CHECK(waitUntil([&] { return record.packetCount == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    RtpPacketizer secondPacketizer{600, 96, 4};
+    secondPacketizer.buildAudio(makeSamples(0).data());
+    sendMixPackets(server, clientEndpoint, secondPacketizer, 1, 2);
+    CHECK(waitUntil([&] { return record.packetCount == 2; }));
+    CHECK(record.firstSample == 2);
+}
+
 } // namespace
 
 int main() {
     sendsAndReceivesOnOnePort();
     ignoresOtherEndpoints();
     followsOneSsrcUntilMarker();
+    takesOverAfterEightPacketsInARow();
+    doesNotTakeOverInterleavedPackets();
+    takesOverAfterLockedSsrcIsSilent();
     std::cout << "client_rtp_socket: all tests passed\n";
     return 0;
 }
