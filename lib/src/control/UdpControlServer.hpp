@@ -3,6 +3,7 @@
 #include "control/ControlServer.hpp"
 #include "control/ControlTypes.hpp"
 #include "control/PeerRef.hpp"
+#include "control/RequestSender.hpp"
 #include "control/ResponseCache.hpp"
 #include "protocol/Frame.hpp"
 
@@ -22,11 +23,6 @@
 #include <vector>
 
 namespace control {
-
-// Called with the response, or with nothing when the request failed, was replaced or its session is gone.
-using DeliveryCallback = std::function<void(std::optional<protocol::Frame> response)>;
-// Names one pending server request across its resends.
-using RequestHandle = std::uint64_t;
 
 // Receives v2 requests from UDP and WebSocket peers, all on the control thread.
 class PeerHandler {
@@ -59,7 +55,7 @@ struct UdpControlServerConfig {
 };
 
 // v2 control server: one UDP socket plus WebSocket on TCP; everything runs on the io_context's thread.
-class UdpControlServer : private WebSocketMessageSink {
+class UdpControlServer : public RequestSender, private WebSocketMessageSink {
 public:
     UdpControlServer(asio::io_context& ioContext, UdpControlServerConfig config);
     ~UdpControlServer() override;
@@ -77,18 +73,18 @@ public:
     RequestHandle sendRequest(const SessionKey& session, protocol::Frame request, DeliveryCallback onResponse);
     // Sends a request to a session with an explicit delivery mode.
     RequestHandle sendRequest(const SessionKey& session, protocol::Frame request, protocol::Delivery delivery,
-                              DeliveryCallback onResponse);
+                              DeliveryCallback onResponse) override;
     // Stops resending a request; its callback is not called.
-    void cancelRequest(RequestHandle requestHandle);
+    void cancelRequest(RequestHandle requestHandle) override;
     // Ends every pending request to the session with an empty callback.
-    void dropSessionRequests(const SessionKey& session);
+    void dropSessionRequests(const SessionKey& session) override;
     std::size_t getPendingRequestCount() const { return pendingRequests_.size(); }
     // The frame id of the request's latest send, or 0 if it is not pending.
     std::uint32_t getLatestFrameId(RequestHandle requestHandle) const;
     // How many responses were dropped for a wrong command name or a wrong sender.
     std::size_t getIgnoredResponseCount() const { return ignoredResponseCount_; }
     // The handler calls this once it accepted a REGISTER; a new instance drops the old instances' cached responses.
-    void acceptSessionInstance(const SessionKey& session);
+    void acceptSessionInstance(const SessionKey& session) override;
     // Closes a WebSocket peer; UDP peers have nothing to close.
     void closePeer(const PeerRef& peer);
 
