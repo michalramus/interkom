@@ -101,7 +101,7 @@ runtime structs; see [Configuration](#configuration) and [HCL config](#hcl-confi
 
 `interkom-client-tray` is the beltpack in the system tray (Qt6 Widgets). It is built
 next to `interkom-client-cli` when Qt6 is found (`brew install qtbase` on macOS);
-`-DINTERKOM_BUILD_TRAY=OFF` skips it. On macOS it is an app bundle without a dock icon
+`-DINTERKOM_BUILD_TRAY=OFF` skips it, `=ON` fails when Qt6 is missing. On macOS it is an app bundle without a dock icon
 (`LSUIElement`), on Windows a GUI-subsystem program.
 
 ```sh

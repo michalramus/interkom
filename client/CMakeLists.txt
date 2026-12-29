@@ -25,12 +25,23 @@ target_include_directories(interkom-client-cli PRIVATE src)
 target_link_libraries(interkom-client-cli PRIVATE interkom_core ${INTERKOM_AUDIO_LIBS})
 target_compile_options(interkom-client-cli PRIVATE ${INTERKOM_WARNINGS})
 
-# Qt6 tray client, next to the CLI; skipped without Qt6.
-find_package(Qt6 QUIET COMPONENTS Widgets)
-option(INTERKOM_BUILD_TRAY "Build the Qt6 tray client" ${Qt6_FOUND})
-if(INTERKOM_BUILD_TRAY AND NOT Qt6_FOUND)
-    message(STATUS "interkom: Qt6 Widgets not found, skipping tray client")
-elseif(INTERKOM_BUILD_TRAY)
+# Qt6 tray client, next to the CLI. AUTO builds it when Qt6 is found; ON requires Qt6; OFF skips it.
+set(INTERKOM_BUILD_TRAY "AUTO" CACHE STRING "Build the Qt6 tray client: AUTO, ON or OFF")
+set_property(CACHE INTERKOM_BUILD_TRAY PROPERTY STRINGS AUTO ON OFF)
+set(INTERKOM_TRAY_ENABLED FALSE)
+if(NOT INTERKOM_BUILD_TRAY STREQUAL "OFF" AND NOT INTERKOM_BUILD_TRAY STREQUAL "0" AND NOT INTERKOM_BUILD_TRAY STREQUAL "FALSE")
+    if(INTERKOM_BUILD_TRAY STREQUAL "AUTO")
+        find_package(Qt6 QUIET COMPONENTS Widgets)
+    else()
+        find_package(Qt6 REQUIRED COMPONENTS Widgets)
+    endif()
+    if(Qt6_FOUND)
+        set(INTERKOM_TRAY_ENABLED TRUE)
+    else()
+        message(STATUS "interkom: Qt6 Widgets not found, skipping tray client")
+    endif()
+endif()
+if(INTERKOM_TRAY_ENABLED)
     add_executable(interkom-client-tray
         tray/tray_main.cpp
         tray/TrayController.cpp
