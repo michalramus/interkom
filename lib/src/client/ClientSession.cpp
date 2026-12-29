@@ -362,8 +362,13 @@ void ClientSession::onRegisterResponse(const protocol::Frame& response) {
         if (serverRtpPort && *serverRtpPort <= 65535) rtpTarget.serverRtpPort = static_cast<std::uint16_t>(*serverRtpPort);
     }
     rtpTarget.ssrc = ssrc_;
-    setConnectionState(ClientConnectionState::Registered);
     ClientEffectiveConfig registeredConfig = parseClientConfig(response);
+    if (const auto configError = validateClientConfig(registeredConfig)) {
+        events_.onError("REGISTER config invalid: " + *configError);
+        breakConnection("invalid config", config_.reconnectDelay);
+        return;
+    }
+    setConnectionState(ClientConnectionState::Registered);
     for (auto& [kind, slots] : stateSlots_) {
         std::erase_if(slots, [&](const auto& keyAndSlot) {
             return !keyAndSlot.first.empty() && std::ranges::none_of(registeredConfig.groups, [&](const auto& group) {
@@ -417,7 +422,7 @@ void ClientSession::onServerRequest(const protocol::Frame& request) {
     } else if (command == "DEAF" || command == "UNDEAF") {
         applyServerStateCommand(request, StateKind::Deaf, command == "DEAF");
     } else if (command == "CONF-CHG") {
-        applyServerConfig(parseClientConfig(request));
+        errorResponse = answerServerConfig(request);
     } else if (command == "SET-VOLUME" || command == "SET-GAIN") {
         errorResponse = answerServerSetting(request);
     } else if (command == "ALARM") {
@@ -442,6 +447,16 @@ void ClientSession::applyServerStateCommand(const protocol::Frame& request, Stat
         }
     }
     if (isChanged) emitGroupState();
+}
+
+std::optional<protocol::Frame> ClientSession::answerServerConfig(const protocol::Frame& request) {
+    ClientEffectiveConfig receivedConfig = parseClientConfig(request);
+    if (const auto configError = validateClientConfig(receivedConfig)) {
+        events_.onError("CONF-CHG config invalid: " + *configError);
+        return makeErrorFrame(request, kInvalidArgument, *configError);
+    }
+    applyServerConfig(std::move(receivedConfig));
+    return std::nullopt;
 }
 
 std::optional<protocol::Frame> ClientSession::answerServerSetting(const protocol::Frame& request) {

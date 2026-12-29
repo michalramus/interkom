@@ -146,6 +146,7 @@ private:
     void sendPing();
     void onServerRequest(const protocol::Frame& request);
     void applyServerStateCommand(const protocol::Frame& request, StateKind kind, bool value);
+    std::optional<protocol::Frame> answerServerConfig(const protocol::Frame& request);
     std::optional<protocol::Frame> answerServerSetting(const protocol::Frame& request);
     std::optional<protocol::Frame> answerServerAlarm(const protocol::Frame& request);
     // Takes a config from the server; groups with a pending slot keep the client's value.

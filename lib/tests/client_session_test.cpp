@@ -481,6 +481,44 @@ void testNoSessionOnCommandBreaksConnection() {
     CHECK(fixture.server.getRequests("SEND-TO").size() == 2);
 }
 
+void testInvalidConfChgIsRefused() {
+    SessionFixture fixture;
+    auto configArgs = fixture.server.getConfigArgs();
+    for (auto& [key, valueText] : configArgs) {
+        if (key == "audio.sampleRate") valueText = "0";
+    }
+    const std::uint32_t confFrameId = fixture.server.sendRequest(makeRequest("CONF-CHG", 3, 1, configArgs));
+    CHECK(runUntil(fixture.ioContext, [&] { return !fixture.server.receivedResponses.empty(); }));
+    CHECK(fixture.server.receivedResponses[0].frameId == confFrameId);
+    CHECK(*fixture.server.receivedResponses[0].responseCode == 422);
+    CHECK(fixture.server.receivedResponses[0].getArg("error") != nullptr);
+    CHECK(fixture.events.configs.size() == 1);
+    CHECK(fixture.events.configs[0].audio.sampleRate == 12000);
+    CHECK(!fixture.events.errors.empty());
+    CHECK(fixture.events.isRegistered());
+}
+
+void testInvalidRegisterConfigRetries() {
+    asio::io_context ioContext;
+    FakeRaptorServer server(ioContext);
+    RecordingEvents events;
+    bool isConfigSpoiled = true;
+    server.answer = [&](const protocol::Frame& request) -> std::optional<protocol::Frame> {
+        std::optional<protocol::Frame> response = server.answerDefault(request);
+        if (request.command == "REGISTER" && isConfigSpoiled) {
+            isConfigSpoiled = false;
+            response->args.emplace_back("jitter.storeChunks", "0");
+        }
+        return response;
+    };
+    ClientSession session(ioContext, makeSessionConfig(server), events);
+    session.start();
+    CHECK(runUntil(ioContext, [&] { return events.getRegisteredCount() == 1 && server.getRequests("REGISTER").size() == 2; }));
+    CHECK(events.configs.size() == 1);
+    CHECK(events.rtpTargets.size() == 1);
+    CHECK(!events.errors.empty());
+}
+
 void testServerAlarmEvent() {
     SessionFixture fixture;
     const std::uint32_t alarmFrameId = fixture.server.sendRequest(makeRequest("ALARM", 4, 3, {{"from", kBen}, {"duration", "5"}}));
@@ -686,6 +724,8 @@ int main() {
     testSendToResentAfterReregister();
     testSendToNotFoundClearsTalk();
     testNoSessionOnCommandBreaksConnection();
+    testInvalidConfChgIsRefused();
+    testInvalidRegisterConfigRetries();
     testServerAlarmEvent();
     testSendAlarm();
     testServerVolumeAndGainAreSaved();

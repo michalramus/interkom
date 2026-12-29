@@ -1,5 +1,6 @@
 #include "client/ClientEffectiveConfig.hpp"
 
+#include "Config.hpp"
 #include "config/ConfigReader.hpp"
 
 #include <charconv>
@@ -97,6 +98,11 @@ ClientEffectiveConfig parseClientConfig(const protocol::Frame& frame) {
         }
     }
     return config;
+}
+
+std::optional<std::string> validateClientConfig(const ClientEffectiveConfig& config) {
+    if (const auto audioError = validate(config.audio)) return audioError;
+    return validate(config.jitter);
 }
 
 std::vector<GroupFlag> parseGroupFlags(const protocol::Frame& frame, std::string_view flagName) {
