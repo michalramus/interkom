@@ -206,6 +206,19 @@ void testPingMovesPeerOnlyOnRisingFrameId() {
           "RAPTOR:2:6|440~PING-1-2-1~error:no session for this client and instance");
 }
 
+void testPeerMoveLogsAndNotifiesRouting() {
+    Fixture fixture;
+    fixture.registerAnna();
+    int routingChangeCount = 0;
+    fixture.server->setRoutingChangedCallback([&] { ++routingChangeCount; });
+    fixture.send(fixture.annaPeer, "RAPTOR:2:2|PING-1-2-2" + kIdsAnna);
+    CHECK(routingChangeCount == 0);
+    PeerRef movedPeer = asio::ip::udp::endpoint(asio::ip::make_address("10.0.0.9"), 50000);
+    fixture.send(movedPeer, "RAPTOR:2:3|PING-1-2-2" + kIdsAnna);
+    CHECK(routingChangeCount == 1);
+    CHECK(fixture.hasLogLine("client Anna: moved 10.0.0.1:40000 -> 10.0.0.9:50000"));
+}
+
 void testJoinAdhocLifecycle() {
     Fixture fixture;
     fixture.registerAnna();
@@ -474,6 +487,7 @@ int main() {
     testRegisterResponseMatchesExample();
     testUnknownClientAndSsrcConflict();
     testPingMovesPeerOnlyOnRisingFrameId();
+    testPeerMoveLogsAndNotifiesRouting();
     testJoinAdhocLifecycle();
     testTalkStopAllAndOlderCommandsSkipped();
     testTalkersFollowGroupTalk();

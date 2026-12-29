@@ -99,10 +99,17 @@ std::optional<protocol::Frame> ServerCommandsV2::onRequest(const control::PeerRe
     }
     const std::string* clientId = request.getArg("clientId");
     const std::string* instance = request.getArg("instance");
+    std::optional<control::PeerRef> previousPeer;
+    if (clientId != nullptr && instance != nullptr) previousPeer = getSessionPeer({*clientId, *instance});
     const SessionV2* session = clientId != nullptr && instance != nullptr
                                    ? sessionTable_.touchSession({*clientId, *instance}, peer, request.frameId, options_.getNow())
                                    : nullptr;
     if (session == nullptr) return makeErrorResponse(request, protocol::code::kNoSession, "no session for this client and instance");
+    if (previousPeer && *previousPeer != session->peer) {
+        options_.writeLog("client " + (session->isKnown ? session->name : session->key.clientId) + ": moved " +
+                          control::describePeer(*previousPeer) + " -> " + control::describePeer(session->peer));
+        notifyRoutingChanged();
+    }
     std::optional<protocol::Frame> response;
     if (request.commandClass == kClassSession && request.commandId == 3) {
         response = handleBye(*session, request);
