@@ -52,6 +52,9 @@ The server reloads `server.hcl` on change or on the RELOAD command (see
 
 ## Running
 
+Server speaks protocol v2 (UDP 7700); the CLI/tray clients still speak v1 until phase 22 — use
+the `nc -u` examples in [docs/protocol](docs/protocol/commands.md) for now.
+
 ```sh
 interkom-server --config <server.hcl>
 interkom-server --check-config <server.hcl>
@@ -144,27 +147,21 @@ runs the session and media and reports a state snapshot.
 ### Web test page
 
 [`tools/ws-test.html`](tools/ws-test.html) talks RAPTOR over WebSocket: open it in a browser,
-connect to `ws://<host>:<controlPort>/raptor`, send a frame, read the replies. Raw TCP works too:
-`nc <host> <controlPort>` and type frames (examples in [commands.md](docs/protocol/commands.md)). See
+connect to `ws://<host>:<controlPort>/raptor`, send a frame, read the replies. See
 [docs/control-server.md](docs/control-server.md) and [docs/protocol](docs/protocol/README.md).
 
 ### Try the protocol with nc
 
-With the server running on `config/server.hcl`, `nc <host> 7000` and type one frame per line
-(client ids are the ones in that file; the group is `stage`):
+With the server running on `config/server.hcl`, send one REGISTER over UDP and read the response
+and the TALKERS that follows:
 
-```
-RAPTOR:1:1|REGISTER-1-1-6~type:desktop~clientId:7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036
-RAPTOR:1:2|PING-1-2-1~clientId:7b0c3a52-6f1e-4d2a-9c58-3e1d0a4b9f10
-RAPTOR:1:3|MUTE-2-5-1~group:stage
-RAPTOR:1:4|UNMUTE-2-6-0
-RAPTOR:1:5|SEND-TO-4-1-2~client:c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01~exclusive:0
-RAPTOR:1:6|SEND-STOP-4-2-0
-RAPTOR:1:7|ALARM-4-3-2~client:c1f4e8d6-2b3a-4a7e-8d90-5f6a7b8c9d01~duration:5
+```sh
+(printf 'RAPTOR:2:1|REGISTER-1-1-6~type:hardware~clientId:3f2b8c1e-9d4a-4e7b-8f21-6c5d0a9b7e13~ssrc:2864434397~link:wifi~appVersion:2.0.0~instance:9c4e7a1b5d2f8036'; sleep 2) | nc -u 127.0.0.1 7700
 ```
 
-Each gets a `0~...` response; the ALARM needs the second client registered in another `nc`
-(else `480`). Details in [commands.md](docs/protocol/commands.md).
+This client id is not in `config/server.hcl`, so it registers as unknown (`known:0`); use a
+client id from that file to get its keys. The server records the unknown id in `config/state.hcl`;
+BSD `nc` may need ctrl-c to exit. More frames in [commands.md](docs/protocol/commands.md).
 
 ## Layout
 
